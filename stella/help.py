@@ -34,6 +34,8 @@ def _sections(p: str):
             f"▸ {p}ship <persona1> + <persona2> · {p}azar <mín> <máx>|dado|moneda.",
             f"▸ {p}verdad · {p}8ball <pregunta> · {p}elige <opciones> · {p}chiste · {p}frase · {p}reto.",
             f"▸ {p}puntos · {p}ranking · {p}daily|diario · {p}trabajar (cada 60 s, +5–15 puntos) · {p}pagar @usuario <cantidad|todo>.",
+            f"▸ {p}banco — Consulta tu saldo disponible, ahorro y patrimonio.",
+            f"▸ {p}banco depositar <cantidad|todo> · {p}banco retirar <cantidad|todo> — Mueve puntos entre tu cartera y el banco.",
             f"▸ {p}daily y {p}diario comparten una recompensa de 100 puntos cada 24 horas.",
             f"▸ {p}ruleta <cantidad|todo> <rojo|negro|par|impar|bajo|alto|0-36> — Ruleta europea.",
             f"▸ {p}apostar @usuario <puntos|todo> · {p}aceptarapuesta <ID> · {p}rechazarapuesta <ID> · {p}misapuestas — Retos de dados entre miembros.",
