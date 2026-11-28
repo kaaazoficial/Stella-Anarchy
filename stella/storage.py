@@ -191,6 +191,7 @@ class Store:
                     target_uid TEXT NOT NULL,
                     target_name TEXT NOT NULL,
                     stake INTEGER NOT NULL,
+                    stake_text TEXT NOT NULL DEFAULT '0',
                     status TEXT NOT NULL DEFAULT 'pending',
                     challenger_roll INTEGER,
                     target_roll INTEGER,
@@ -212,6 +213,10 @@ class Store:
             if "points_text" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN points_text TEXT NOT NULL DEFAULT '0'")
                 db.execute("UPDATE users SET points_text=CAST(points AS TEXT)")
+            wager_columns = {row["name"] for row in db.execute("PRAGMA table_info(point_wagers)")}
+            if "stake_text" not in wager_columns:
+                db.execute("ALTER TABLE point_wagers ADD COLUMN stake_text TEXT NOT NULL DEFAULT '0'")
+                db.execute("UPDATE point_wagers SET stake_text=CAST(stake AS TEXT) WHERE stake_text='0'")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_users_points_text ON users(length(points_text) DESC, points_text DESC)"
             )
@@ -473,7 +478,7 @@ class Store:
 
     def _expire_point_wagers(self, db: sqlite3.Connection, now: float) -> int:
         rows = db.execute(
-            "SELECT id,challenger_uid,stake FROM point_wagers WHERE status='pending' AND expires_at<=?",
+            "SELECT id,challenger_uid,stake,stake_text FROM point_wagers WHERE status='pending' AND expires_at<=?",
             (now,),
         ).fetchall()
         deltas: list[dict[str, Any]] = []
@@ -482,7 +487,7 @@ class Store:
                 "SELECT points,points_text FROM users WHERE uid=?", (str(row["challenger_uid"]),)
             ).fetchone()
             if user:
-                refund = int(row["stake"])
+                refund = int(row["stake_text"] or row["stake"])
                 Store._write_points(db, row["challenger_uid"], Store._read_points(user) + refund)
                 deltas.append({"uid": str(row["challenger_uid"]), "delta": refund})
             db.execute("UPDATE point_wagers SET status='expired',settled_at=? WHERE id=?", (now, int(row["id"])))
@@ -512,10 +517,10 @@ class Store:
                 return "insufficient", 0, balance
             self._write_points(db, challenger_uid, balance - stake, now=now)
             cursor = db.execute(
-                """INSERT INTO point_wagers(room_id,challenger_uid,challenger_name,target_uid,target_name,stake,created_at,expires_at)
-                   VALUES(?,?,?,?,?,?,?,?)""",
+                """INSERT INTO point_wagers(room_id,challenger_uid,challenger_name,target_uid,target_name,stake,stake_text,created_at,expires_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
                 (str(room_id), str(challenger_uid), str(challenger_name)[:80], str(target_uid),
-                 str(target_name)[:80], stake, now, now + 600),
+                 str(target_name)[:80], min(stake, 9_223_372_036_854_775_807), str(stake), now, now + 600),
             )
             wager_id = int(cursor.lastrowid)
             self._persist_economy(db, user_ids=[challenger_uid], wager_ids=[wager_id], event={"type": "wager_created", "summary": f"Reto de apuesta por {stake} puntos", "deltas": [{"uid": challenger_uid, "delta": -stake}]})
@@ -531,6 +536,7 @@ class Store:
             if not row:
                 return "missing", {}
             wager = dict(row)
+            wager["stake"] = int(wager.get("stake_text") or wager["stake"])
             if wager["status"] != "pending":
                 return "closed", wager
             if str(wager["target_uid"]) != str(target_uid):
@@ -538,7 +544,7 @@ class Store:
             target = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(target_uid),)).fetchone()
             if not target:
                 return "missing_user", wager
-            stake = int(wager["stake"])
+            stake = int(wager["stake_text"] or wager["stake"])
             target_balance = self._read_points(target)
             if target_balance < stake:
                 return "insufficient", wager
@@ -587,7 +593,7 @@ class Store:
                 return "not_target", wager
             user = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(wager["challenger_uid"]),)).fetchone()
             if user:
-                self._write_points(db, wager["challenger_uid"], self._read_points(user) + int(wager["stake"]))
+                self._write_points(db, wager["challenger_uid"], self._read_points(user) + int(wager.get("stake_text") or wager["stake"]))
             db.execute("UPDATE point_wagers SET status='rejected',settled_at=? WHERE id=?", (now, int(wager_id)))
             wager["status"] = "rejected"
             self._persist_economy(db, user_ids=[str(wager["challenger_uid"])], wager_ids=[wager_id], event={"type": "wager_rejected", "summary": f"Apuesta #{wager_id} rechazada", "deltas": [{"uid": str(wager["challenger_uid"]), "delta": int(wager["stake"])}]})
@@ -596,11 +602,11 @@ class Store:
     def point_wager_history(self, uid: str, limit: int = 5) -> list[dict[str, Any]]:
         with self._session(self.connect()) as db:
             rows = db.execute(
-                """SELECT id,challenger_name,target_name,stake,status,challenger_roll,target_roll,winner_uid,created_at
+                """SELECT id,challenger_name,target_name,stake,stake_text,status,challenger_roll,target_roll,winner_uid,created_at
                    FROM point_wagers WHERE challenger_uid=? OR target_uid=? ORDER BY id DESC LIMIT ?""",
                 (str(uid), str(uid), max(1, min(10, int(limit)))),
             ).fetchall()
-            return [dict(row) for row in rows]
+            return [{**dict(row), "stake": int(row["stake_text"] or row["stake"])} for row in rows]
 
     def settle_roulette(self, uid: str, wager: int, payout: int) -> tuple[str, int]:
         if wager <= 0 or payout < 0 or payout > wager * 36:
