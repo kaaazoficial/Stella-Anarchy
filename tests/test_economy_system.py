@@ -143,3 +143,38 @@ def test_owner_can_grant_points_to_replied_message_target(tmp_path):
 
     assert store.points_balance("reply-target") == 900000000
     assert "900000000 puntos" in bot.replies[-1]
+
+
+
+def test_owner_grant_is_idempotent_for_retried_anarchy_event(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    first = store.grant_points("member", "Miembro", 5000, operation_id="anarchy-event-123")
+    retry = store.grant_points("member", "Miembro", 5000, operation_id="anarchy-event-123")
+
+    assert first == ("ok", 5000)
+    assert retry == ("ok", 5000)
+    assert store.points_balance("member") == 5000
+
+
+def test_mentioned_user_accepts_anarchy_single_object_and_nested_variants(tmp_path):
+    bot = make_bot(make_store(tmp_path, (("owner", "Dueño", 0),)))
+    assert StellaBot._mentioned_user(bot, {
+        "mentions": {"uid": "target-1", "nickname": "Destino"}
+    }) == ("target-1", "Destino")
+    assert StellaBot._mentioned_user(bot, {
+        "mentionedUsers": [{"user": {"userId": "target-2", "displayName": "Otro"}}]
+    }) == ("target-2", "Otro")
+
+
+def test_owner_grant_command_does_not_duplicate_on_webhook_retry(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    bot = make_bot(store)
+    message = {
+        "target": ("member", "Miembro"),
+        "_stella_event_id": "delivery-unique-42",
+    }
+    asyncio.run(bot._give_points("room", "owner", "Dueño", "@Miembro 777", message))
+    asyncio.run(bot._give_points("room", "owner", "Dueño", "@Miembro 777", message))
+
+    assert store.points_balance("member") == 777
+    assert "777 puntos" in bot.replies[-1]
