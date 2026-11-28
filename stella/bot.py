@@ -1040,7 +1040,15 @@ class StellaBot:
     ) -> None:
         """Act as a room participant: consider natural moments, then let AI choose."""
         text = " ".join(str(content or "").split())
-        if not (is_clear_invitation(text) or is_socially_engageable(text)):
+        reply_keys = (
+            "replyMessageId", "reply_message_id", "replyToMessageId",
+            "reply_to_message_id", "referencedMessageId", "referenced_message_id",
+            "quotedMessageId", "quoted_message_id",
+        )
+        has_reply = bool(self._reply_reference_objects(message)) or any(
+            message.get(key) for key in reply_keys
+        )
+        if not (is_clear_invitation(text) or is_socially_engageable(text) or has_reply):
             return
 
         # Do not enter a message explicitly directed at another member.
