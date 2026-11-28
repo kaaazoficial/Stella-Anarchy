@@ -1705,7 +1705,7 @@ class StellaBot:
             value.get("nickname") or value.get("displayName")
             or value.get("username") or value.get("name") or "usuario"
         )
-        name = re.sub(r"[\\x00-\\x1f\\x7f@<>]", "", " ".join(str(raw_name).split()))[:48]
+        name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(str(raw_name).split()))[:48]
         return {"uid": uid, "name": name or "usuario"}
 
         def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
