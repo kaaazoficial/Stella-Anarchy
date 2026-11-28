@@ -474,18 +474,24 @@ class Store:
                 self._write_points(db, challenger_uid, challenger_balance + stake, now=now)
                 self._write_points(db, target_uid, target_balance, now=now)
                 winner_uid, status = None, "tie"
+                ledger_deltas = [{"uid": challenger_uid, "delta": stake}]
             else:
                 winner_uid = challenger_uid if challenger_roll > target_roll else str(target_uid)
                 winning_balance = challenger_balance if winner_uid == challenger_uid else target_balance - stake
                 self._write_points(db, winner_uid, winning_balance + stake * 2, now=now)
                 status = "settled"
+                ledger_deltas = (
+                    [{"uid": challenger_uid, "delta": stake * 2}, {"uid": str(target_uid), "delta": -stake}]
+                    if winner_uid == challenger_uid
+                    else [{"uid": str(target_uid), "delta": stake}]
+                )
             db.execute(
                 """UPDATE point_wagers SET status=?,challenger_roll=?,target_roll=?,winner_uid=?,settled_at=? WHERE id=?""",
                 (status, int(challenger_roll), int(target_roll), winner_uid, now, int(wager_id)),
             )
             wager.update({"status": status, "challenger_roll": int(challenger_roll),
                           "target_roll": int(target_roll), "winner_uid": winner_uid})
-            self._persist_economy(db, event={"type": "wager_" + status, "summary": f"Apuesta #{wager_id} resuelta: {status}", "deltas": []})
+            self._persist_economy(db, event={"type": "wager_" + status, "summary": f"Apuesta #{wager_id} resuelta: {status}", "deltas": ledger_deltas})
             return "ok", wager
 
     def reject_point_wager(self, room_id: str, wager_id: int, target_uid: str) -> tuple[str, dict[str, Any]]:
