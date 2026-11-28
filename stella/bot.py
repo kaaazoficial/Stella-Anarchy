@@ -2643,10 +2643,13 @@ class StellaBot:
             or message.get("mentioned_users") or message.get("mention") or []
         )
         if isinstance(raw_mentions, dict):
-            raw_mentions = (
-                raw_mentions.get("users") or raw_mentions.get("items")
-                or raw_mentions.get("data") or list(raw_mentions.values())
-            )
+            if any(key in raw_mentions for key in ("uid", "userId", "user_id", "id")):
+                raw_mentions = [raw_mentions]
+            else:
+                raw_mentions = (
+                    raw_mentions.get("users") or raw_mentions.get("items")
+                    or raw_mentions.get("data") or list(raw_mentions.values())
+                )
         if isinstance(raw_mentions, (list, tuple)):
             for item in raw_mentions:
                 target = self._mention_target_from_object(item)
