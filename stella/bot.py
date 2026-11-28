@@ -1072,24 +1072,8 @@ class StellaBot:
             except Exception as exc:
                 log.debug("Proactive room context unavailable (%s).", type(exc).__name__)
 
-        # Avoid intruding into direct conversations, even when no reply metadata
-        # is attached to the latest webhook. The recent room transcript is the
-        # source of truth for who is actually exchanging messages.
-        bot_identity = getattr(self.platform, "identity", {}) or {}
-        bot_uid = str(bot_identity.get("uid") or bot_identity.get("userId") or "").strip()
-        recent_humans: list[dict[str, Any]] = []
-        for item in recent:
-            if not isinstance(item, dict):
-                continue
-            event_kind = str(item.get("event_type") or "").casefold()
-            if event_kind and event_kind not in {"chat.message.in", "message.created", "message.create"}:
-                continue
-            actor = str(item.get("actor_uid") or "").strip()
-            body = " ".join(str(item.get("content") or "").split())
-            if actor and actor != bot_uid and body and not body.startswith(("!", "-", "/")):
-                recent_humans.append(item)
-        distinct = {str(item.get("actor_uid") or "") for item in recent_humans}
-        distinct.add(str(uid))
+        # A direct reply chain is private unless at least three members have
+        # participated in that same chain.
         # A direct reply chain is private unless at least three members have
         # participated in that same chain.
         reply_keys = (
