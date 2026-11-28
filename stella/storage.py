@@ -332,6 +332,50 @@ class Store:
                 operation = dict(row)
         memory.persist(db, user_ids=user_ids, wager_ids=wager_ids, event=event, operation=operation)
 
+    def remove_points(self, uid: str, amount: int | None = None) -> tuple[str, int]:
+        """Remove a positive amount (or clear one account) and mirror it to Qdrant."""
+        if not str(uid).strip():
+            return "invalid", 0
+        if amount is not None:
+            try:
+                value = int(amount)
+            except (TypeError, ValueError, OverflowError):
+                return "invalid", 0
+            if value <= 0:
+                return "invalid", 0
+        with self._session(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(uid),)).fetchone()
+            if row is None:
+                return "missing", 0
+            previous = self._read_points(row)
+            new_balance = 0 if amount is None else max(0, previous - value)
+            removed = previous - new_balance
+            self._write_points(db, str(uid), new_balance, now=time.time())
+            self._persist_economy(
+                db, user_ids=[str(uid)],
+                event={"type": "owner_remove", "summary": f"El propietario retiró {removed} puntos", "deltas": [{"uid": str(uid), "delta": -removed}]},
+            )
+            return "ok", new_balance
+
+    def clear_all_points(self) -> tuple[str, int]:
+        """Set every registered user's balance to zero as one durable economy operation."""
+        with self._session(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT uid,points,points_text FROM users").fetchall()
+            user_ids = [str(row["uid"]) for row in rows]
+            deltas = []
+            for row in rows:
+                balance = self._read_points(row)
+                if balance:
+                    self._write_points(db, str(row["uid"]), 0, now=time.time())
+                    deltas.append({"uid": str(row["uid"]), "delta": -balance})
+            self._persist_economy(
+                db, user_ids=user_ids,
+                event={"type": "owner_clear_all", "summary": f"El propietario reinició los puntos de {len(rows)} cuentas", "deltas": deltas},
+            )
+            return "ok", len(rows)
+
     def points_balance(self, uid: str) -> int:
         with self._session(self.connect()) as db:
             row = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(uid),)).fetchone()
