@@ -178,3 +178,32 @@ def test_owner_grant_command_does_not_duplicate_on_webhook_retry(tmp_path):
 
     assert store.points_balance("member") == 777
     assert "777 puntos" in bot.replies[-1]
+
+    
+def test_owner_can_grant_points_by_reply_with_thousands_separator(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    bot = make_bot(store)
+
+    async def resolve_reply_target(room_id, message, requester_uid):
+        assert room_id == "room"
+        assert requester_uid == "owner"
+        return {"uid": "reply-target", "name": "Persona citada"}
+
+    bot._resolve_reply_target = resolve_reply_target
+    message = {"replyMessageId": "quoted-message"}
+    asyncio.run(
+        bot._command("room", "owner", "Dueño", "regalarpuntos 10,000", message)
+    )
+
+    assert store.points_balance("reply-target") == 10000
+    assert "10000 puntos" in bot.replies[-1]
+
+
+def test_owner_grant_accepts_dot_thousands_separator(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    bot = make_bot(store)
+    message = {"target": ("member", "Miembro")}
+    asyncio.run(bot._give_points("room", "owner", "Dueño", "@Miembro 10.000", message))
+
+    assert store.points_balance("member") == 10000
+    assert "10000 puntos" in bot.replies[-1]
