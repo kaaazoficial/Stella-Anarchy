@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 import time
+import uuid
 from datetime import date
 from pathlib import Path
 from typing import Any
