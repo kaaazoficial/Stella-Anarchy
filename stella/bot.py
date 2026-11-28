@@ -2434,7 +2434,7 @@ class StellaBot:
             "calcular": self._calculate,
             "fecha": self._date_time, "zona": self._date_time,
             "perfil": self._profile, "bio": self._bio, "miestado": self._my_status,
-            "puntos": self._points, "saldo": self._points, "ranking": self._ranking,
+            "puntos": self._points, "saldo": self._points, "ranking": self._ranking, "banco": self._bank,
             "regalarpuntos": self._give_points, "darpuntos": self._give_points,
             "darmepuntos": self._give_self_points, "quitarpuntos": self._remove_points,
             "ruleta": self._roulette, "apostar": self._bet_challenge,
@@ -3025,7 +3025,15 @@ class StellaBot:
         await self._reply(room_id, "Estado actualizado." if value else "Estado eliminado.", message)
 
     async def _points(self, room_id, uid, name, args, message):
-        await self._reply(room_id, f"💰 {name}, tienes {self.store.points_balance(uid)} puntos.", message)
+        wallet, bank = await asyncio.gather(
+            asyncio.to_thread(self.store.points_balance, uid),
+            asyncio.to_thread(self.store.bank_balance, uid),
+        )
+        await self._reply(
+            room_id,
+            f"💰 {name}, tienes {wallet} puntos disponibles y {bank} en el banco. Total: {wallet + bank}.",
+            message,
+        )
 
     async def _ranking(self, room_id, uid, name, args, message):
         rows = self.store.points_ranking()
@@ -3345,35 +3353,110 @@ class StellaBot:
 
     async def _pay(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
-        amount_text = str(args or "").strip().split()[-1].casefold() if str(args or "").strip() else ""
-        if not target or not (amount_text == "todo" or re.fullmatch(r"(?:\d{1,3}(?:[.,]\d{3})+|\d+)", amount_text)):
-            prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
+        clean_args = "".join(
+            char for char in str(args or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
+        amount_match = re.search(
+            r"(?:^|\s)(todo|\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
+            clean_args,
+            re.IGNORECASE,
+        )
+        if target is None and amount_match is not None:
+            recipient_text = clean_args[:amount_match.start()].strip()
+            if recipient_text.startswith("@"):
+                visible_label = self._normalize_member_label(recipient_text[1:].strip())
+                resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
+                if visible_label and callable(resolver):
+                    matches = await asyncio.to_thread(resolver, visible_label)
+                    if len(matches) == 1:
+                        target = (matches[0]["uid"], matches[0]["nickname"][:80])
+        prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
+        if not target or amount_match is None:
             await self._reply(
                 room_id,
-                f"Uso: {prefix}pagar @usuario <cantidad positiva>. "
-                "También puedes responder al mensaje de la persona e indicar solo la cantidad.",
+                f"Uso: {prefix}pagar @usuario <cantidad|todo>. También puedes responder al mensaje de la persona e indicar solo la cantidad.",
                 message,
             )
             return
-        amount = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(re.sub(r"[.,]", "", amount_text))
+        amount_text = amount_match.group(1).casefold()
+        amount = (
+            await asyncio.to_thread(self.store.points_balance, uid)
+            if amount_text == "todo"
+            else int(re.sub(r"[.,\s]", "", amount_text))
+        )
         if amount <= 0:
-            await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
+            await self._reply(room_id, "No tienes puntos disponibles para transferir; la cantidad debe ser mayor que cero.", message)
             return
         if target[0] == uid:
             await self._reply(room_id, "No puedes transferirte puntos a ti mismo.", message)
             return
-        result = await asyncio.to_thread(self.store.transfer_points, uid, target[0], amount)
+        operation_id = str(message.get("_stella_event_id") or "").strip() or None
+        result = await asyncio.to_thread(
+            self.store.transfer_points, uid, target[0], amount, operation_id=operation_id
+        )
         labels = {
             "ok": f"💸 Transferencia realizada: {amount} puntos para {target[1]}.",
             "missing": "No encontré el perfil de origen o destino. Comprueba que ambas personas tengan perfil.",
-            "insufficient": f"No tienes suficientes puntos para transferir {amount}. Tu saldo actual es {self.store.points_balance(uid)}.",
+            "insufficient": f"No tienes suficientes puntos disponibles. Tu saldo actual es {await asyncio.to_thread(self.store.points_balance, uid)}.",
             "invalid": "La transferencia no es válida. Comprueba la cantidad y el destinatario.",
         }
         if result == "ok":
-            response = labels["ok"] + f"\nTu saldo actual: {self.store.points_balance(uid)} puntos."
+            balance = await asyncio.to_thread(self.store.points_balance, uid)
+            response = labels["ok"] + f"\nTu saldo disponible: {balance} puntos."
         else:
             response = labels.get(result, "No pude completar la transferencia. No se descontaron puntos.")
         await self._reply(room_id, response, message)
+
+    async def _bank(self, room_id, uid, name, args, message):
+        parts = str(args or "").strip().split()
+        action = parts[0].casefold() if parts else "estado"
+        amount_text = parts[1].casefold() if len(parts) > 1 else "todo"
+        amount_match = re.fullmatch(r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)", amount_text)
+        amount = int(re.sub(r"[.,\s]", "", amount_text)) if amount_match else None
+        if action in {"", "estado", "saldo", "ver"}:
+            wallet, bank = await asyncio.gather(
+                asyncio.to_thread(self.store.points_balance, uid),
+                asyncio.to_thread(self.store.bank_balance, uid),
+            )
+            await self._reply(
+                room_id,
+                f"🏦 BANCO DE STELLA · {name}\n"
+                f"Disponible: {wallet} puntos\nAhorro: {bank} puntos\n"
+                f"Patrimonio total: {wallet + bank} puntos\n"
+                f"Usa {getattr(getattr(self, 'settings', None), 'command_prefix', '!')}banco depositar|retirar <cantidad|todo>.",
+                message,
+            )
+            return
+        if action not in {"depositar", "deposito", "ingresar", "retirar", "sacar"}:
+            await self._reply(room_id, "Uso: !banco [estado|depositar <cantidad|todo>|retirar <cantidad|todo>].", message)
+            return
+        if len(parts) > 2 or (amount_text != "todo" and amount is None):
+            await self._reply(room_id, "Indica una cantidad válida o 'todo'. Ejemplo: !banco depositar 1.000.", message)
+            return
+        is_deposit = action in {"depositar", "deposito", "ingresar"}
+        operation_id = str(message.get("_stella_event_id") or "").strip() or None
+        method = self.store.deposit_points if is_deposit else self.store.withdraw_points
+        status, wallet, bank = await asyncio.to_thread(
+            method, uid, amount, operation_id=operation_id
+        )
+        if status == "ok":
+            verb = "depositaste" if is_deposit else "retiraste"
+            await self._reply(
+                room_id,
+                f"🏦 Operación completada: {verb} {amount if amount is not None else 'todo'} puntos.\n"
+                f"Disponible: {wallet} · Banco: {bank} · Total: {wallet + bank}.",
+                message,
+            )
+        elif status == "insufficient":
+            label = "disponibles" if is_deposit else "en el banco"
+            await self._reply(room_id, f"No tienes suficientes puntos {label}. Disponible: {wallet} · Banco: {bank}.", message)
+        elif status == "empty":
+            await self._reply(room_id, "No tienes puntos para realizar esta operación.", message)
+        elif status == "missing":
+            await self._reply(room_id, "Primero necesitas crear tu perfil con !perfil.", message)
+        else:
+            await self._reply(room_id, "La cantidad debe ser un número positivo.", message)
 
     async def _gift(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
