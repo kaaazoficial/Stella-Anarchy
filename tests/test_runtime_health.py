@@ -13,6 +13,7 @@ def test_health_reports_component_status_without_exposing_secrets(monkeypatch):
         "verify_sqlite_database",
         lambda path: {"ok": True, "integrity": "ok"},
     )
+    monkeypatch.setattr(main, "store", SimpleNamespace(economy_memory=SimpleNamespace(ready=True, status="Qdrant activo", diagnostics={})))
     monkeypatch.setattr(
         main,
         "settings",
