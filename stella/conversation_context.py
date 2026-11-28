@@ -32,7 +32,7 @@ _INVITATION_RE = (
     # Explicit invitations addressed to the whole room.
     re.compile(
         r"\b(?:alguien|algun[oa]s?|ustedes|que opinan|que piensan|que creen)\b.*"
-        r"\b(?:sabe|conoce|recomienda|opina|piensa|cree|ayuda|sugiere|consejo|idea|propuesta)\b",
+        r"\b(?:sabe|conoce|recomienda|opina|piensa|cree|conviene|ayuda|sugiere|consejo|idea|propuesta)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -53,7 +53,7 @@ _OPEN_QUESTION_RE = (
     ),
     re.compile(
         r"\b(?:que les parece|que tal les parece|con cual se quedan|"
-        r"cual elegirian|como lo ven|que opcion prefieren)\b",
+        r"cual elegirian|como lo ven|que opcion prefieren|que opcion les parece)\b",
         re.IGNORECASE,
     ),
 )
