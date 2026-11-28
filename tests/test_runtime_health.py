@@ -92,6 +92,7 @@ def test_readiness_requires_platform_credentials_and_healthy_database(monkeypatc
             webhook_secret="configured",
         ),
     )
+    monkeypatch.setattr(main, "store", SimpleNamespace(economy_memory=SimpleNamespace(ready=True)))
 
     response = asyncio.run(main.readiness())
 
@@ -121,6 +122,7 @@ def test_readiness_reports_missing_credentials_without_values(monkeypatch):
     assert b"ANARCHY_BOT_TOKEN" in response.body
     assert b"ANARCHY_WEBHOOK_SECRET" in response.body
     assert b"database" in response.body
+    assert b"qdrant_economy" in response.body
     assert b"configured" not in response.body
 
 
