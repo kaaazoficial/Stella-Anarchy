@@ -3182,19 +3182,24 @@ class StellaBot:
             await self._reply(room_id, "Este comando está reservado al propietario de Stella.", message)
             return
         target = self._mentioned_user(message)
-        amount_match = re.search(r"(?:^|\s)(\d+)\s*$", str(args or ""))
+        # Accept plain integers and Spanish-style thousands separators
+        # (10.000 / 10,000 / 10 000) without interpreting decimals.
+        amount_match = re.search(
+            r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
+            str(args or ""),
+        )
         if not target or not amount_match:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
                 room_id,
-                f"Uso: {prefix}regalarpuntos @usuario <cantidad>. Puedes regalar una cantidad arbitrariamente grande de puntos.",
+                f"Uso: {prefix}regalarpuntos @usuario <cantidad>. También puedes responder al mensaje de alguien e indicar solo la cantidad (ej. 10.000).",
                 message,
             )
             return
         if target[0] == uid:
             await self._reply(room_id, "No puedes regalarte puntos a ti mismo.", message)
             return
-        amount = int(amount_match.group(1))
+        amount = int(re.sub(r"[.,\s]", "", amount_match.group(1)))
         if amount <= 0:
             await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
             return
