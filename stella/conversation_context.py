@@ -138,6 +138,12 @@ _PERSONAL_SHARING_RE = re.compile(
     r"estoy escuchando|termine)\b",
     re.IGNORECASE,
 )
+_COMMUNITY_INVITATION_RE = re.compile(
+    r"\\b(?:podriamos|podemos|deberiamos)\\s+(?:hacer|organizar|preparar|montar)\\s+"
+    r"(?:algo|una actividad|un evento|una noche|un juego|una reunion)\\b"
+    r"|\\b(?:organizamos|organicemos|retomemos)\\s+(?:una actividad|un evento|algo)\\b",
+    re.IGNORECASE,
+)
 
 
 def is_socially_engageable(content: str) -> bool:
@@ -153,6 +159,7 @@ def is_socially_engageable(content: str) -> bool:
     return len(text) >= 12 and bool(
         _SOCIAL_REACTION_RE.search(normalized)
         or _PERSONAL_SHARING_RE.search(normalized)
+        or _COMMUNITY_INVITATION_RE.search(normalized)
     )
 
 
