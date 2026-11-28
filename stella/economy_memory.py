@@ -482,12 +482,17 @@ class QdrantEconomyMemory:
                     and point["payload"].get("kind") in {"user", "wager", "operation"}
                     for point in existing
                 )
-                if has_economy_records:
+                with store._session(store.connect()) as db:
+                    local_users = int(db.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+                if has_economy_records and local_users == 0:
+                    # A fresh Render filesystem can still recover an interrupted/older
+                    # Qdrant bootstrap instead of overwriting remote balances with empty SQLite.
                     restored = self._restore_to_sqlite(store, existing)
                     counts = {key: restored.get(key, 0) for key in ("users", "wagers", "operations")}
                     self.last_restore_mode = "restored_existing"
                     result: dict[str, Any] = {"mode": "restored_existing", **restored}
                 else:
+                    # If SQLite still has data, it wins over an incomplete first bootstrap.
                     counts = self._bootstrap_from_sqlite(store)
                     self.last_restore_mode = "bootstrap"
                     result = {"mode": "bootstrap", **counts}
