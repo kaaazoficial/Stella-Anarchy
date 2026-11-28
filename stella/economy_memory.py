@@ -173,13 +173,16 @@ class QdrantEconomyMemory:
         exact = str(row["points_text"] or "0")
         if exact == "0" and int(row["points"] or 0) != 0:
             exact = str(int(row["points"]))
+        bank_exact = str(row["bank_points_text"] or "0")
+        if bank_exact == "0" and int(row["bank_points"] or 0) != 0:
+            bank_exact = str(int(row["bank_points"]))
         payload = {
             "schema": 1,
             "kind": "user",
             "uid": str(row["uid"]),
             "nickname": str(row["nickname"] or "Usuario")[:80],
             "points_text": exact,
-            "bank_points_text": str(row["bank_points_text"] or row["bank_points"] or "0"),
+            "bank_points_text": bank_exact,
             "created_at": float(row["created_at"]),
             "last_seen": float(row["last_seen"]),
             "reward_claims": {
