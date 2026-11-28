@@ -497,7 +497,7 @@ class Store:
 
     def create_point_wager(self, room_id: str, challenger_uid: str, challenger_name: str,
                            target_uid: str, target_name: str, stake: int) -> tuple[str, int, int]:
-        if stake < 10 or stake > 10_000_000 or str(challenger_uid) == str(target_uid):
+        if stake < 10 or str(challenger_uid) == str(target_uid):
             return "invalid", 0, self.points_balance(challenger_uid)
         now = time.time()
         with self._session(self.connect()) as db:
@@ -603,7 +603,7 @@ class Store:
             return [dict(row) for row in rows]
 
     def settle_roulette(self, uid: str, wager: int, payout: int) -> tuple[str, int]:
-        if wager <= 0 or payout < 0 or wager > 10_000_000 or payout > 360_000_000:
+        if wager <= 0 or payout < 0 or payout > wager * 36:
             return "invalid", self.points_balance(uid)
         with self._session(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")

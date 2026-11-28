@@ -347,3 +347,29 @@ def test_roulette_accepts_stake_above_old_limit(tmp_path):
     status, balance = store.settle_roulette("owner", 5_000_000, 10_000_000)
     assert status == "ok"
     assert balance == 15_000_000
+
+
+def test_roulette_accepts_entire_very_large_balance(tmp_path):
+    huge = 10**30
+    store = make_store(tmp_path, (("owner", "Dueño", huge),))
+    status, balance = store.settle_roulette("owner", huge, huge * 2)
+    assert status == "ok"
+    assert balance == huge * 2
+
+
+def test_point_wager_accepts_entire_balance_above_previous_cap(tmp_path):
+    huge = 10**30
+    store = make_store(tmp_path, (("owner", "Dueño", huge), ("target", "Objetivo", huge)))
+    status, wager_id, balance = store.create_point_wager("room", "owner", "Dueño", "target", "Objetivo", huge)
+    assert status == "ok"
+    assert wager_id > 0
+    assert balance == 0
+
+
+def test_transfer_can_send_entire_balance_above_previous_cap(tmp_path):
+    huge = 10**30
+    store = make_store(tmp_path, (("owner", "Dueño", huge), ("target", "Objetivo", 5)))
+    result = store.transfer_points("owner", "target", huge)
+    assert result == "ok"
+    assert store.points_balance("owner") == 0
+    assert store.points_balance("target") == huge + 5
