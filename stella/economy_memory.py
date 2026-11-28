@@ -165,7 +165,9 @@ class QdrantEconomyMemory:
             "SELECT action,claimed_at FROM reward_claims WHERE uid=?",
             (str(uid),),
         ).fetchall()
-        exact = str(row["points_text"] or row["points"] or "0")
+        exact = str(row["points_text"] or "0")
+        if exact == "0" and int(row["points"] or 0) != 0:
+            exact = str(int(row["points"]))
         payload = {
             "schema": 1,
             "kind": "user",
