@@ -72,13 +72,25 @@ def test_qdrant_economy_bootstraps_and_restores_exact_unbounded_balances(tmp_pat
         for point in client.points.values()
     )
 
+    # A live mutation writes the exact snapshot and append-only transaction to Qdrant.
+    source.economy_memory = memory
+    updated_balance = huge_balance + 777
+    assert source.grant_points(
+        "member-1", "Miembro", 777, operation_id="grant-live-1"
+    ) == ("ok", updated_balance)
+    assert any(
+        point["payload"].get("kind") == "transaction"
+        and point["payload"].get("operation_id") == "grant-live-1"
+        for point in client.points.values()
+    )
+
     restored = Store(tmp_path / "restored.sqlite3")
     restored.initialize()
     second_memory = QdrantEconomyMemory(client=client)
     result = second_memory.restore_or_bootstrap(restored)
 
     assert result["mode"] == "restored"
-    assert restored.points_balance("member-1") == huge_balance
+    assert restored.points_balance("member-1") == updated_balance
     assert restored.get_profile("member-1")["nickname"] == "Miembro"
     assert second_memory.ready is True
     memory.close()
