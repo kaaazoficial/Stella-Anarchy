@@ -235,3 +235,27 @@ def test_owner_grant_accepts_nested_mention_payload_aliases(tmp_path):
 
     assert store.points_balance("target-nested") == 2500
     assert "2500 puntos" in bot.replies[-1]
+
+
+def test_owner_grant_resolves_formatted_mention_from_message_text(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0), ("member-uid", "╚»►hawks.◄«╝", 0)))
+    bot = make_bot(store)
+    message = {
+        "content": "!regalarpuntos ‎‏@╚»►hawks.◄«╝ ‌‬‭1000",
+        "mentions": [],
+    }
+    asyncio.run(bot._give_points("room", "owner", "Dueño", "‎‏@╚»►hawks.◄«╝ ‌‬‭1000", message))
+
+    assert store.points_balance("member-uid") == 1000
+    assert store.points_ranking()[0]["nickname"] == "╚»►hawks.◄«╝"
+    assert "Nuevo saldo: 1000 puntos" in bot.replies[-1]
+
+
+def test_owner_grant_ignores_invisible_unicode_in_amount(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    bot = make_bot(store)
+    message = {"target": ("member", "Miembro")}
+    asyncio.run(bot._give_points("room", "owner", "Dueño", "‎‏1,000 ‌‬‭", message))
+
+    assert store.points_balance("member") == 1000
+    assert store.points_ranking()[0]["points"] == 1000
