@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 import uuid
 from typing import Any
 from urllib.parse import quote
@@ -57,6 +58,9 @@ class QdrantEconomyMemory:
         self.last_restore_mode = "not_started"
         self.last_error = ""
         self._embedding_cache: dict[str, list[float]] = {}
+        self._semantic_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="stella-economy-embeddings"
+        )
 
     @property
     def configured(self) -> bool:
@@ -278,8 +282,11 @@ class QdrantEconomyMemory:
             records[record["id"]] = record
 
         self._upsert(list(records.values()))
-        if transaction_record is not None:
-            self._index_semantic_event(transaction_record["payload"])
+        if transaction_record is not None and self.gemini_key:
+            # Embedding is auxiliary: never block a confirmed ledger write on Gemini latency.
+            self._semantic_executor.submit(
+                self._index_semantic_event, transaction_record["payload"]
+            )
 
     def _scroll_all(self) -> list[dict[str, Any]]:
         points: list[dict[str, Any]] = []
@@ -611,5 +618,6 @@ class QdrantEconomyMemory:
             )
 
     def close(self) -> None:
+        self._semantic_executor.shutdown(wait=True, cancel_futures=False)
         if self._owns_client:
             self.client.close()
