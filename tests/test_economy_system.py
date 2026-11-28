@@ -293,3 +293,40 @@ def test_owner_grant_resolves_formatted_at_label_from_command_args(tmp_path):
         "points": 10000,
     }
     assert "Nuevo saldo: 10000 puntos" in bot.replies[-1]
+
+
+def test_owner_can_grant_points_to_self(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 25),))
+    bot = make_bot(store)
+    asyncio.run(bot._give_self_points("room", "owner", "Dueño", "10,000", {}))
+    assert store.points_balance("owner") == 10025
+    assert store.points_ranking()[0]["points"] == 10025
+    assert "10025" in bot.replies[-1]
+
+
+def test_non_owner_cannot_grant_points_to_self(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 25),))
+    bot = make_bot(store)
+    asyncio.run(bot._give_self_points("room", "member", "Miembro", "1000", {}))
+    assert store.points_balance("member") == 25
+    assert "reservado al propietario" in bot.replies[-1]
+
+
+def test_owner_can_remove_points_from_one_user(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0), ("target", "Objetivo", 500)))
+    bot = make_bot(store)
+    bot._mentioned_user = lambda message: ("target", "Objetivo")
+    asyncio.run(bot._remove_points("room", "owner", "Dueño", "500", {}))
+    assert store.points_balance("target") == 0
+    assert store.points_ranking()[0]["points"] == 0
+
+
+def test_owner_can_clear_all_points_only_with_confirmation(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 100), ("target", "Objetivo", 500)))
+    bot = make_bot(store)
+    asyncio.run(bot._remove_points("room", "owner", "Dueño", "todos", {}))
+    assert store.points_balance("owner") == 100
+    assert store.points_balance("target") == 500
+    asyncio.run(bot._remove_points("room", "owner", "Dueño", "todos CONFIRMAR", {}))
+    assert store.points_balance("owner") == 0
+    assert store.points_balance("target") == 0
