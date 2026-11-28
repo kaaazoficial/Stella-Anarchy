@@ -259,3 +259,37 @@ def test_owner_grant_ignores_invisible_unicode_in_amount(tmp_path):
 
     assert store.points_balance("member") == 1000
     assert store.points_ranking()[0]["points"] == 1000
+
+
+def test_owner_grant_resolves_formatted_at_label_from_command_args(tmp_path):
+    store = make_store(
+        tmp_path,
+        (("owner", "Dueño", 0), ("member-uid", "╚»►hawks.◄«╝", 0)),
+    )
+    bot = make_bot(store)
+
+    async def no_reply_target(room_id, message, requester_uid):
+        return None
+
+    bot._resolve_reply_target = no_reply_target
+    message = {
+        "content": "!regalarpuntos ‎‏@╚»►hawks.◄«╝ ‌‬‭10,000",
+        "mentions": [],
+        "_stella_event_id": "explicit-mention-event-100",
+    }
+    asyncio.run(
+        bot._command(
+            "room",
+            "owner",
+            "Dueño",
+            "regalarpuntos ‎‏@╚»►hawks.◄«╝ ‌‬‭10,000",
+            message,
+        )
+    )
+
+    assert store.points_balance("member-uid") == 10000
+    assert store.points_ranking()[0] == {
+        "nickname": "╚»►hawks.◄«╝",
+        "points": 10000,
+    }
+    assert "Nuevo saldo: 10000 puntos" in bot.replies[-1]
