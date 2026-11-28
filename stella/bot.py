@@ -1682,13 +1682,21 @@ class StellaBot:
 
     @staticmethod
     def _mention_target_from_object(value: Any) -> dict[str, str] | None:
+        if isinstance(value, str):
+            candidate = value.strip()
+            return {"uid": candidate, "name": "usuario"} if candidate and len(candidate) <= 160 else None
         if not isinstance(value, dict):
             return None
-        nested = value.get("user") or value.get("author") or value.get("member")
+        nested = (
+            value.get("user") or value.get("author") or value.get("member")
+            or value.get("mention") or value.get("target") or value.get("profile")
+        )
         if isinstance(nested, dict):
-            value = nested
+            value = {**value, **nested}
         uid = str(
             value.get("uid") or value.get("userId") or value.get("user_id")
+            or value.get("mentionedUserId") or value.get("mentioned_user_id")
+            or value.get("memberId") or value.get("member_id")
             or value.get("id") or ""
         ).strip()
         if not uid or len(uid) > 160:
@@ -1697,10 +1705,10 @@ class StellaBot:
             value.get("nickname") or value.get("displayName")
             or value.get("username") or value.get("name") or "usuario"
         )
-        name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(str(raw_name).split()))[:48]
+        name = re.sub(r"[\\x00-\\x1f\\x7f@<>]", "", " ".join(str(raw_name).split()))[:48]
         return {"uid": uid, "name": name or "usuario"}
 
-    def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
+        def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
         targets: list[dict[str, str]] = []
         seen: set[str] = set()
         excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
@@ -2403,6 +2411,12 @@ class StellaBot:
         parts = raw.split(maxsplit=1)
         command = parts[0].casefold().translate(str.maketrans("áéíóúüñ", "aeiouun"))
         args = parts[1].strip() if len(parts) > 1 else ""
+        # Accept the spaced spelling users naturally type as well.
+        if command == "regalar" and args.casefold().startswith("puntos"):
+            remainder = args[6:]
+            if not remainder or remainder[0].isspace():
+                command = "regalarpuntos"
+                args = remainder.strip()
         routes = {
             "ayuda": self._help_command, "help": self._help_command, "comandos": self._help_command, "menu": self._help_command,
             "amistad": self._affinity, "daily": self._daily, "calc": self._calculate,
@@ -2637,34 +2651,51 @@ class StellaBot:
         return normalize_author(author or quoted)
 
     def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
-        """Accept Anarchy mention payload variants and the author of a quoted reply."""
+        """Resolve mention metadata from Anarchy webhook variants and quoted replies."""
         raw_mentions: Any = (
             message.get("mentions") or message.get("mentionedUsers")
             or message.get("mentioned_users") or message.get("mention") or []
         )
+        candidates: list[Any] = []
         if isinstance(raw_mentions, dict):
-            if any(key in raw_mentions for key in ("uid", "userId", "user_id", "id")):
-                raw_mentions = [raw_mentions]
+            if any(key in raw_mentions for key in (
+                "uid", "userId", "user_id", "mentionedUserId", "mentioned_user_id",
+                "memberId", "member_id", "id",
+            )):
+                candidates.append(raw_mentions)
             else:
-                raw_mentions = (
-                    raw_mentions.get("users") or raw_mentions.get("items")
-                    or raw_mentions.get("data") or list(raw_mentions.values())
-                )
-        if isinstance(raw_mentions, (list, tuple)):
-            for item in raw_mentions:
-                target = self._mention_target_from_object(item)
-                if target:
-                    return target["uid"], target["name"][:80]
-        elif isinstance(raw_mentions, dict):
-            target = self._mention_target_from_object(raw_mentions)
+                # Some Anarchy payloads index mentions by UID instead of
+                # returning an array of user objects.
+                for key, value in raw_mentions.items():
+                    if isinstance(value, dict):
+                        candidates.append({"uid": key, **value})
+                    elif isinstance(value, str):
+                        candidates.append({"uid": key, "name": value})
+                    else:
+                        candidates.append(value)
+                for collection_key in ("users", "items", "data", "mentions"):
+                    nested = raw_mentions.get(collection_key)
+                    if isinstance(nested, (list, tuple)):
+                        candidates.extend(nested)
+        elif isinstance(raw_mentions, (list, tuple)):
+            candidates.extend(raw_mentions)
+
+        for item in candidates:
+            target = self._mention_target_from_object(item)
             if target:
                 return target["uid"], target["name"][:80]
+
         reply_target = message.get("_stella_reply_target")
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
             target_name = str(reply_target.get("name") or target_uid).strip()
             if target_uid:
                 return target_uid, target_name[:80]
+        for quoted in self._reply_reference_objects(message):
+            author = quoted.get("author") or quoted.get("sender") or quoted.get("user")
+            target = self._mention_target_from_object(author or quoted)
+            if target:
+                return target["uid"], target["name"][:80]
         return None
 
     async def _playlist(self, room_id, uid, name, args, message):
