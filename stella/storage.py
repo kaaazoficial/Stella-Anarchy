@@ -221,6 +221,10 @@ class Store:
             if "bank_points_text" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN bank_points_text TEXT NOT NULL DEFAULT '0'")
                 db.execute("UPDATE users SET bank_points_text=CAST(bank_points AS TEXT)")
+            db.execute(
+                "UPDATE users SET bank_points_text=CAST(bank_points AS TEXT) "
+                "WHERE bank_points_text='0' AND bank_points<>0"
+            )
             wager_columns = {row["name"] for row in db.execute("PRAGMA table_info(point_wagers)")}
             if "stake_text" not in wager_columns:
                 db.execute("ALTER TABLE point_wagers ADD COLUMN stake_text TEXT NOT NULL DEFAULT '0'")
