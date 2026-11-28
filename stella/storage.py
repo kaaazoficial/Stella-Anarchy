@@ -587,16 +587,17 @@ class Store:
             if not row:
                 return "missing", {}
             wager = dict(row)
+            wager["stake"] = int(wager.get("stake_text") or wager["stake"])
             if wager["status"] != "pending":
                 return "closed", wager
             if str(wager["target_uid"]) != str(target_uid):
                 return "not_target", wager
             user = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(wager["challenger_uid"]),)).fetchone()
             if user:
-                self._write_points(db, wager["challenger_uid"], self._read_points(user) + int(wager.get("stake_text") or wager["stake"]))
+                self._write_points(db, wager["challenger_uid"], self._read_points(user) + wager["stake"])
             db.execute("UPDATE point_wagers SET status='rejected',settled_at=? WHERE id=?", (now, int(wager_id)))
             wager["status"] = "rejected"
-            self._persist_economy(db, user_ids=[str(wager["challenger_uid"])], wager_ids=[wager_id], event={"type": "wager_rejected", "summary": f"Apuesta #{wager_id} rechazada", "deltas": [{"uid": str(wager["challenger_uid"]), "delta": int(wager.get("stake_text") or wager["stake"])}]})
+            self._persist_economy(db, user_ids=[str(wager["challenger_uid"])], wager_ids=[wager_id], event={"type": "wager_rejected", "summary": f"Apuesta #{wager_id} rechazada", "deltas": [{"uid": str(wager["challenger_uid"]), "delta": int(wager["stake"])}]})
             return "ok", wager
 
     def point_wager_history(self, uid: str, limit: int = 5) -> list[dict[str, Any]]:
