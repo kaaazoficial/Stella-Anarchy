@@ -86,7 +86,7 @@ _PRIVATE_ADMIN_COMMANDS = AI_ADMIN_COMMANDS | frozenset({
     "respuesta", "respuestas", "perfilbot", "avatarbot",
     "eliminarmensajes", "historial",
     "idbot", "botid", "identidadbot", "salas",
-    "silenciarchat", "hablarchat", "despertar", "mencionar", "mention",
+    "silenciarchat", "hablarchat", "despertar",
     "regalarpuntos", "darpuntos",
 })
 
@@ -2504,13 +2504,16 @@ class StellaBot:
         # the command lacks explicit arguments.
         target_commands = social_actions | {
             "roast", "afinidad", "amistad", "reputacion", "duelo",
-            "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
+            "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos", "mencionar", "mention",
         }
         needs_reply_target = (
             not args
             or (
                 command in {"pagar", "transferir", "regalarpuntos", "darpuntos"}
                 and not self._mentioned_user(message)
+            ) or (
+                command in {"mencionar", "mention"}
+                and not (message.get("mentions") or self._reply_reference_objects(message))
             )
         )
         if command in target_commands and needs_reply_target:
