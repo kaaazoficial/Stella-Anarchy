@@ -145,6 +145,41 @@ _COMMUNITY_INVITATION_RE = re.compile(
     re.IGNORECASE,
 )
 
+_OPINION_CUE_RE = re.compile(
+    r"\\b(?:yo creo|creo que|pienso que|opino que|para mi|en mi opinion|"
+    r"la verdad|me parece|no me parece|me gusta|no me gusta|prefiero|"
+    r"no estoy de acuerdo|tengo dudas|me sorprende|me llama la atencion|"
+    r"me da curiosidad|que interesante|que raro|que fuerte)\\b",
+    re.IGNORECASE,
+)
+
+
+def is_conversation_worthy(content: str) -> bool:
+    """Decide locally which ordinary room messages deserve an AI social review.
+
+    This is intentionally broader than an explicit invitation detector: useful
+    opinions, stories and substantive observations may be good entry points.
+    It still rejects commands, roleplay, filler and very short status fragments.
+    """
+    text = " ".join(str(content or "").split())
+    if not text or len(text) < 12 or len(text) > 700:
+        return False
+    if text.startswith(("!", "-", "/")) or _LOW_SIGNAL_RE.fullmatch(text):
+        return False
+    if _ROLEPLAY_RE.search(text):
+        return False
+    if is_clear_invitation(text) or is_socially_engageable(text):
+        return True
+    tokens = _tokens(text)
+    if len(tokens) < 3:
+        return False
+    normalized = _normalize(text)
+    if _OPINION_CUE_RE.search(normalized):
+        return True
+    # A complete, substantive statement can be considered even without a
+    # predefined phrase. The language model still decides whether to speak.
+    return len(tokens) >= 5 and bool(re.search(r"[.!?¿¡]", text))
+
 
 def is_socially_engageable(content: str) -> bool:
     """Require a genuine social cue; ordinary status updates are not invitations."""
