@@ -3063,12 +3063,16 @@ class StellaBot:
                 message,
             )
             return
-        if not re.fullmatch(r"\d+", parts[0]):
-            await self._reply(room_id, f"Indica una cantidad válida. Ejemplo: {prefix}ruleta 25 rojo.", message)
+        amount_token = parts[0].casefold()
+        if amount_token == "todo":
+            wager = await asyncio.to_thread(self.store.points_balance, uid)
+        elif re.fullmatch(r"\d+", amount_token):
+            wager = int(amount_token)
+        else:
+            await self._reply(room_id, f"Indica una cantidad válida o 'todo'. Ejemplo: {prefix}ruleta todo rojo.", message)
             return
-        wager = int(parts[0])
-        if not 1 <= wager <= 10_000_000:
-            await self._reply(room_id, "La apuesta debe estar entre 1 y 10.000.000 puntos.", message)
+        if wager <= 0:
+            await self._reply(room_id, "No tienes puntos disponibles para apostar.", message)
             return
         bet = parts[1]
         valid = {"rojo", "negro", "par", "impar", "bajo", "alto"}
@@ -3117,11 +3121,11 @@ class StellaBot:
 
     async def _bet_challenge(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
-        amounts = re.findall(r"\d+", str(args or ""))
-        if not target or not amounts:
-            await self._reply(room_id, "Uso: !apostar @usuario <puntos>. Reto de dados a 10 rondas; la otra persona debe aceptar.", message)
+        amount_text = str(args or "").strip().split()[-1].casefold() if str(args or "").strip() else ""
+        if not target or not amount_text:
+            await self._reply(room_id, "Uso: !apostar @usuario <puntos|todo>. Reto de dados a 10 rondas; la otra persona debe aceptar.", message)
             return
-        stake = int(amounts[-1])
+        stake = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else (int(amount_text) if re.fullmatch(r"\d+", amount_text) else 0)
         if target[0] == uid:
             await self._reply(room_id, "No puedes retarte a ti mismo.", message)
             return
@@ -3129,7 +3133,7 @@ class StellaBot:
             self.store.create_point_wager, room_id, uid, name, target[0], target[1], stake
         )
         if status == "invalid":
-            await self._reply(room_id, "La apuesta debe ser de 10 a 10.000.000 puntos.", message)
+            await self._reply(room_id, "La apuesta debe ser de al menos 10 puntos y no superar tu saldo disponible.", message)
         elif status == "missing":
             await self._reply(room_id, "Ambas personas necesitan tener un perfil y saldo registrado. Usa !puntos primero.", message)
         elif status == "insufficient":
@@ -3353,8 +3357,8 @@ class StellaBot:
 
     async def _pay(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
-        amount_text = str(args or "").strip().split()[-1] if str(args or "").strip() else ""
-        if not target or not re.fullmatch(r"\d+", amount_text):
+        amount_text = str(args or "").strip().split()[-1].casefold() if str(args or "").strip() else ""
+        if not target or not (amount_text == "todo" or re.fullmatch(r"\d+", amount_text)):
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
                 room_id,
@@ -3363,12 +3367,9 @@ class StellaBot:
                 message,
             )
             return
-        amount = int(amount_text)
+        amount = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(amount_text)
         if amount <= 0:
-            await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
-            return
-        if amount > 100000:
-            await self._reply(room_id, "El límite por transferencia es de 100.000 puntos.", message)
+            await self._reply(room_id, "No tienes puntos disponibles para transferir.", message)
             return
         if target[0] == uid:
             await self._reply(room_id, "No puedes transferirte puntos a ti mismo.", message)
