@@ -20,6 +20,7 @@ from stella.boot import IMPORT_STARTED_AT
 from stella.config import Settings, get_gemini_api_key
 from stella.platform import AnarchyClient
 from stella.storage import Store
+from stella.economy_memory import QdrantEconomyMemory
 from stella.metrics import render_prometheus_metrics
 from stella.storage_manager import verify_sqlite_database
 
@@ -96,6 +97,12 @@ async def _memory_maintenance_loop() -> None:
 async def lifespan(_: FastAPI):
     store.initialize()
     store.cleanup_expired()
+    # Economy balances and reward cooldowns are restored from the dedicated,
+    # non-expiring Qdrant collection before webhook processing starts.
+    economy_memory = QdrantEconomyMemory()
+    await asyncio.to_thread(economy_memory.restore_or_bootstrap, store)
+    store.economy_memory = economy_memory
+    log.info("Permanent economy storage ready: %s", economy_memory.status)
     maintenance_task = asyncio.create_task(
         _memory_maintenance_loop(),
         name="stella-memory-maintenance",
@@ -124,6 +131,7 @@ async def lifespan(_: FastAPI):
             )
         finally:
             await bot.close()
+            economy_memory.close()
 
 
 docs_enabled = os.getenv("API_DOCS_ENABLED", "").strip().casefold() in {"1", "true", "yes", "on"}
@@ -323,6 +331,8 @@ async def health() -> JSONResponse:
             "ai_providers": ai_diagnostics,
             "vector_memory": vector_status,
             "vector_memory_diagnostics": vector_diagnostics,
+            "economy_storage": getattr(getattr(store, "economy_memory", None), "status", "not restored"),
+            "economy_storage_diagnostics": getattr(getattr(store, "economy_memory", None), "diagnostics", {}),
             "room_archive": room_archive_status,
             "room_archive_diagnostics": (
                 getattr(room_archive, "diagnostics", {})
