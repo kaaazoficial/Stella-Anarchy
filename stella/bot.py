@@ -1708,7 +1708,7 @@ class StellaBot:
         name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(str(raw_name).split()))[:48]
         return {"uid": uid, "name": name or "usuario"}
 
-        def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
+    def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
         targets: list[dict[str, str]] = []
         seen: set[str] = set()
         excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
@@ -2696,7 +2696,25 @@ class StellaBot:
             target = self._mention_target_from_object(author or quoted)
             if target:
                 return target["uid"], target["name"][:80]
+
+        # Anarchy sometimes includes a visible @nickname but omits structured mentions.
+        raw_content = str(message.get("content") or message.get("text") or message.get("body") or "")
+        normalized_content = self._normalize_member_label(raw_content)
+        resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
+        if normalized_content and callable(resolver):
+            matches = resolver(normalized_content)
+            if len(matches) == 1:
+                return matches[0]["uid"], matches[0]["nickname"][:80]
         return None
+
+    @staticmethod
+    def _normalize_member_label(value: Any) -> str:
+        normalized = unicodedata.normalize("NFKD", str(value or "")).casefold()
+        normalized = "".join(
+            char for char in normalized
+            if unicodedata.category(char) not in {"Mn", "Cf", "Cc"}
+        )
+        return "".join(char for char in normalized if char.isalnum())
 
     async def _playlist(self, room_id, uid, name, args, message):
         action, _, rest = args.partition(" ")
@@ -3215,9 +3233,13 @@ class StellaBot:
         target = self._mentioned_user(message)
         # Accept plain integers and Spanish-style thousands separators
         # (10.000 / 10,000 / 10 000) without interpreting decimals.
+        clean_args = "".join(
+            char for char in str(args or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
         amount_match = re.search(
             r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
-            str(args or ""),
+            clean_args,
         )
         if not target or not amount_match:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
