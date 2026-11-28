@@ -11,7 +11,7 @@ def make_store(tmp_path, balances=(("owner", "Dueño", 0), ("challenger", "Reto"
     for uid, name, points in balances:
         store.touch_user(uid, name)
         with store._session(store.connect()) as db:
-            db.execute("UPDATE users SET points=? WHERE uid=?", (points, uid))
+            Store._write_points(db, uid, points)
     return store
 
 
