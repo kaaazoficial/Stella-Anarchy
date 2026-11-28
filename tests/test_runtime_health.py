@@ -176,6 +176,7 @@ def test_health_head_endpoint_reflects_health_status(monkeypatch):
         "verify_sqlite_database",
         lambda path: {"ok": True, "integrity": "ok"},
     )
+    monkeypatch.setattr(main, "store", SimpleNamespace(economy_memory=SimpleNamespace(ready=True, status="Qdrant activo", diagnostics={})))
     monkeypatch.setattr(
         main,
         "settings",
