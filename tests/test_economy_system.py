@@ -373,3 +373,25 @@ def test_transfer_can_send_entire_balance_above_previous_cap(tmp_path):
     assert result == "ok"
     assert store.points_balance("owner") == 0
     assert store.points_balance("target") == huge + 5
+
+
+def test_work_cooldown_is_one_minute_and_reward_is_moderate(tmp_path, monkeypatch):
+    store = make_store(tmp_path, (("member", "Miembro", 0),))
+    bot = make_bot(store)
+    monkeypatch.setattr(random, "randint", lambda low, high: 10)
+    asyncio.run(bot._work("room", "member", "Miembro", "", {}))
+    assert store.points_balance("member") == 10
+    ok, remaining = store.claim_reward("member", "work", 10, 60)
+    assert ok is False
+    assert 0 < remaining <= 60
+
+
+def test_huge_all_in_wager_is_stored_without_sqlite_integer_overflow(tmp_path):
+    huge = 10**30
+    store = make_store(tmp_path, (("owner", "Dueño", huge), ("target", "Objetivo", huge)))
+    status, wager_id, balance = store.create_point_wager("room", "owner", "Dueño", "target", "Objetivo", huge)
+    assert status == "ok"
+    assert wager_id > 0
+    assert balance == 0
+    row = store.point_wager_history("owner")[0]
+    assert row["stake"] == huge
