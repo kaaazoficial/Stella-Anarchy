@@ -160,7 +160,8 @@ class QdrantEconomyMemory:
 
     def _user_record(self, db, uid: str) -> dict[str, Any] | None:
         row = db.execute(
-            "SELECT uid,nickname,points,points_text,created_at,last_seen FROM users WHERE uid=?",
+            "SELECT uid,nickname,points,points_text,bank_points,bank_points_text,created_at,last_seen "
+            "FROM users WHERE uid=?",
             (str(uid),),
         ).fetchone()
         if not row:
@@ -172,12 +173,16 @@ class QdrantEconomyMemory:
         exact = str(row["points_text"] or "0")
         if exact == "0" and int(row["points"] or 0) != 0:
             exact = str(int(row["points"]))
+        bank_exact = str(row["bank_points_text"] or "0")
+        if bank_exact == "0" and int(row["bank_points"] or 0) != 0:
+            bank_exact = str(int(row["bank_points"]))
         payload = {
             "schema": 1,
             "kind": "user",
             "uid": str(row["uid"]),
             "nickname": str(row["nickname"] or "Usuario")[:80],
             "points_text": exact,
+            "bank_points_text": bank_exact,
             "created_at": float(row["created_at"]),
             "last_seen": float(row["last_seen"]),
             "reward_claims": {
@@ -239,6 +244,11 @@ class QdrantEconomyMemory:
             "deltas": [
                 {"uid": str(item.get("uid") or ""), "delta": str(int(item.get("delta", 0)))}
                 for item in event.get("deltas", [])
+                if isinstance(item, dict) and str(item.get("uid") or "")
+            ],
+            "bank_deltas": [
+                {"uid": str(item.get("uid") or ""), "delta": str(int(item.get("delta", 0)))}
+                for item in event.get("bank_deltas", [])
                 if isinstance(item, dict) and str(item.get("uid") or "")
             ],
             "created_at": created_at,
@@ -371,13 +381,17 @@ class QdrantEconomyMemory:
                     if not uid:
                         continue
                     exact = str(payload.get("points_text") or "0")
+                    bank_exact = str(payload.get("bank_points_text") or "0")
                     db.execute(
-                        """INSERT INTO users(uid,nickname,points,points_text,created_at,last_seen)
-                           VALUES(?,?,?,?,?,?)
+                        """INSERT INTO users(
+                           uid,nickname,points,points_text,bank_points,bank_points_text,created_at,last_seen
+                           ) VALUES(?,?,?,?,?,?,?,?)
                            ON CONFLICT(uid) DO UPDATE SET
                              nickname=excluded.nickname,
                              points=excluded.points,
                              points_text=excluded.points_text,
+                             bank_points=excluded.bank_points,
+                             bank_points_text=excluded.bank_points_text,
                              created_at=excluded.created_at,
                              last_seen=excluded.last_seen""",
                         (
@@ -385,6 +399,8 @@ class QdrantEconomyMemory:
                             str(payload.get("nickname") or "Usuario")[:80],
                             self._legacy_points(exact),
                             exact,
+                            self._legacy_points(bank_exact),
+                            bank_exact,
                             float(payload.get("created_at") or time.time()),
                             float(payload.get("last_seen") or time.time()),
                         ),

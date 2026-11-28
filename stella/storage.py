@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import json
 import sys
 import time
 import unicodedata
@@ -54,6 +55,8 @@ class Store:
                     status TEXT NOT NULL DEFAULT '',
                     points INTEGER NOT NULL DEFAULT 0,
                     points_text TEXT NOT NULL DEFAULT '0',
+                    bank_points INTEGER NOT NULL DEFAULT 0,
+                    bank_points_text TEXT NOT NULL DEFAULT '0',
                     created_at REAL NOT NULL,
                     last_seen REAL NOT NULL,
                     profile_updated_at REAL
@@ -213,6 +216,15 @@ class Store:
             if "points_text" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN points_text TEXT NOT NULL DEFAULT '0'")
                 db.execute("UPDATE users SET points_text=CAST(points AS TEXT)")
+            if "bank_points" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN bank_points INTEGER NOT NULL DEFAULT 0")
+            if "bank_points_text" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN bank_points_text TEXT NOT NULL DEFAULT '0'")
+                db.execute("UPDATE users SET bank_points_text=CAST(bank_points AS TEXT)")
+            db.execute(
+                "UPDATE users SET bank_points_text=CAST(bank_points AS TEXT) "
+                "WHERE bank_points_text='0' AND bank_points<>0"
+            )
             wager_columns = {row["name"] for row in db.execute("PRAGMA table_info(point_wagers)")}
             if "stake_text" not in wager_columns:
                 db.execute("ALTER TABLE point_wagers ADD COLUMN stake_text TEXT NOT NULL DEFAULT '0'")
@@ -238,6 +250,32 @@ class Store:
         else:
             db.execute(
                 "UPDATE users SET points=?,points_text=?,last_seen=? WHERE uid=?",
+                (legacy, str(exact), float(now), str(uid)),
+            )
+
+    @staticmethod
+    def _read_bank_points(row: sqlite3.Row | dict[str, Any]) -> int:
+        keys = row.keys()
+        exact = str(row["bank_points_text"]) if "bank_points_text" in keys else "0"
+        legacy = int(row["bank_points"]) if "bank_points" in keys else 0
+        if exact == "0" and legacy != 0:
+            return legacy
+        return int(exact or "0")
+
+    @staticmethod
+    def _write_bank_points(
+        db: sqlite3.Connection, uid: str, value: int, *, now: float | None = None
+    ) -> None:
+        exact = int(value)
+        legacy = min(exact, MAX_SQLITE_INTEGER)
+        if now is None:
+            db.execute(
+                "UPDATE users SET bank_points=?,bank_points_text=? WHERE uid=?",
+                (legacy, str(exact), str(uid)),
+            )
+        else:
+            db.execute(
+                "UPDATE users SET bank_points=?,bank_points_text=?,last_seen=? WHERE uid=?",
                 (legacy, str(exact), float(now), str(uid)),
             )
 
@@ -293,13 +331,15 @@ class Store:
     def get_profile(self, uid: str) -> dict[str, Any] | None:
         with self._session(self.connect()) as db:
             row = db.execute(
-                "SELECT uid,nickname,bio,status,points,points_text,created_at,last_seen FROM users WHERE uid=?",
+                "SELECT uid,nickname,bio,status,points,points_text,"
+                "bank_points,bank_points_text,created_at,last_seen FROM users WHERE uid=?",
                 (str(uid),),
             ).fetchone()
             if not row:
                 return None
             profile = dict(row)
             profile["points"] = self._read_points(row)
+            profile["bank_points"] = self._read_bank_points(row)
             return profile
 
     def update_profile(self, uid: str, *, bio: str | None = None, status: str | None = None) -> bool:
@@ -382,9 +422,138 @@ class Store:
             return "ok", len(rows)
 
     def points_balance(self, uid: str) -> int:
+        """Return the spendable wallet balance; banked points are deliberately excluded."""
         with self._session(self.connect()) as db:
             row = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(uid),)).fetchone()
             return self._read_points(row) if row else 0
+
+    def bank_balance(self, uid: str) -> int:
+        with self._session(self.connect()) as db:
+            row = db.execute(
+                "SELECT bank_points,bank_points_text FROM users WHERE uid=?",
+                (str(uid),),
+            ).fetchone()
+            return self._read_bank_points(row) if row else 0
+
+    def total_points_balance(self, uid: str) -> int:
+        with self._session(self.connect()) as db:
+            row = db.execute(
+                "SELECT points,points_text,bank_points,bank_points_text FROM users WHERE uid=?",
+                (str(uid),),
+            ).fetchone()
+            return self._read_points(row) + self._read_bank_points(row) if row else 0
+
+    def deposit_points(
+        self, uid: str, amount: int | None, *, operation_id: str | None = None
+    ) -> tuple[str, int, int]:
+        """Move wallet points into the bank atomically; None deposits the full wallet."""
+        if not str(uid or "").strip():
+            return "invalid", 0, 0
+        if amount is not None:
+            try:
+                value = int(amount)
+            except (TypeError, ValueError, OverflowError):
+                return "invalid", self.points_balance(uid), self.bank_balance(uid)
+            if value <= 0:
+                return "invalid", self.points_balance(uid), self.bank_balance(uid)
+        now = time.time()
+        with self._session(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT points,points_text,bank_points,bank_points_text FROM users WHERE uid=?",
+                (str(uid),),
+            ).fetchone()
+            if row is None:
+                return "missing", 0, 0
+            wallet = self._read_points(row)
+            bank = self._read_bank_points(row)
+            if operation_id:
+                prior = db.execute(
+                    "SELECT 1 FROM economy_operations WHERE operation_id=?",
+                    (str(operation_id),),
+                ).fetchone()
+                if prior:
+                    return "ok", wallet, bank
+            value = wallet if amount is None else int(amount)
+            if value <= 0 or wallet < value:
+                return ("insufficient" if value > 0 else "empty"), wallet, bank
+            new_wallet, new_bank = wallet - value, bank + value
+            self._write_points(db, uid, new_wallet, now=now)
+            self._write_bank_points(db, uid, new_bank, now=now)
+            op_id = str(operation_id or uuid.uuid4())
+            db.execute(
+                "INSERT OR IGNORE INTO economy_operations(operation_id,operation_type,result_json,created_at) VALUES(?,?,?,?)",
+                (
+                    op_id, "bank_deposit",
+                    json.dumps({"uid": str(uid), "amount": str(value), "wallet": str(new_wallet), "bank": str(new_bank)}),
+                    now,
+                ),
+            )
+            event = {
+                "operation_id": op_id,
+                "type": "bank_deposit",
+                "summary": f"Depósito bancario de {value} puntos",
+                "deltas": [{"uid": str(uid), "delta": -value}],
+                "bank_deltas": [{"uid": str(uid), "delta": value}],
+            }
+            self._persist_economy(db, user_ids=[uid], event=event, operation_id=op_id)
+            return "ok", new_wallet, new_bank
+
+    def withdraw_points(
+        self, uid: str, amount: int | None, *, operation_id: str | None = None
+    ) -> tuple[str, int, int]:
+        """Move banked points into the spendable wallet atomically; None withdraws all."""
+        if not str(uid or "").strip():
+            return "invalid", 0, 0
+        if amount is not None:
+            try:
+                value = int(amount)
+            except (TypeError, ValueError, OverflowError):
+                return "invalid", self.points_balance(uid), self.bank_balance(uid)
+            if value <= 0:
+                return "invalid", self.points_balance(uid), self.bank_balance(uid)
+        now = time.time()
+        with self._session(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT points,points_text,bank_points,bank_points_text FROM users WHERE uid=?",
+                (str(uid),),
+            ).fetchone()
+            if row is None:
+                return "missing", 0, 0
+            wallet = self._read_points(row)
+            bank = self._read_bank_points(row)
+            if operation_id:
+                prior = db.execute(
+                    "SELECT 1 FROM economy_operations WHERE operation_id=?",
+                    (str(operation_id),),
+                ).fetchone()
+                if prior:
+                    return "ok", wallet, bank
+            value = bank if amount is None else int(amount)
+            if value <= 0 or bank < value:
+                return ("insufficient" if value > 0 else "empty"), wallet, bank
+            new_wallet, new_bank = wallet + value, bank - value
+            self._write_points(db, uid, new_wallet, now=now)
+            self._write_bank_points(db, uid, new_bank, now=now)
+            op_id = str(operation_id or uuid.uuid4())
+            db.execute(
+                "INSERT OR IGNORE INTO economy_operations(operation_id,operation_type,result_json,created_at) VALUES(?,?,?,?)",
+                (
+                    op_id, "bank_withdraw",
+                    json.dumps({"uid": str(uid), "amount": str(value), "wallet": str(new_wallet), "bank": str(new_bank)}),
+                    now,
+                ),
+            )
+            event = {
+                "operation_id": op_id,
+                "type": "bank_withdraw",
+                "summary": f"Retiro bancario de {value} puntos",
+                "deltas": [{"uid": str(uid), "delta": value}],
+                "bank_deltas": [{"uid": str(uid), "delta": -value}],
+            }
+            self._persist_economy(db, user_ids=[uid], event=event, operation_id=op_id)
+            return "ok", new_wallet, new_bank
 
     def claim_reward(self, uid: str, action: str, amount: int, cooldown: float) -> tuple[bool, int]:
         try:
@@ -455,25 +624,62 @@ class Store:
             self._persist_economy(db, user_ids=[uid], operation_id=op_id, event={"operation_id": op_id, "type": "owner_grant", "summary": f"Entrega del propietario: {value} puntos a {nickname}", "deltas": [{"uid": uid, "delta": value}]})
             return "ok", balance
 
-    def transfer_points(self, sender_uid: str, target_uid: str, amount: int) -> str:
+    def transfer_points(
+        self, sender_uid: str, target_uid: str, amount: int, *,
+        operation_id: str | None = None,
+    ) -> str:
         try:
             value = int(amount)
         except (TypeError, ValueError, OverflowError):
             return "invalid"
-        if value <= 0 or sender_uid == target_uid:
+        if value <= 0 or str(sender_uid) == str(target_uid):
             return "invalid"
+        now = time.time()
         with self._session(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            sender = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(sender_uid),)).fetchone()
-            target = db.execute("SELECT points,points_text FROM users WHERE uid=?", (str(target_uid),)).fetchone()
+            if operation_id:
+                prior = db.execute(
+                    "SELECT 1 FROM economy_operations WHERE operation_id=?",
+                    (str(operation_id),),
+                ).fetchone()
+                if prior:
+                    return "ok"
+            sender = db.execute(
+                "SELECT points,points_text FROM users WHERE uid=?",
+                (str(sender_uid),),
+            ).fetchone()
+            target = db.execute(
+                "SELECT points,points_text FROM users WHERE uid=?",
+                (str(target_uid),),
+            ).fetchone()
             if not sender or not target:
                 return "missing"
             sender_balance = self._read_points(sender)
             if sender_balance < value:
                 return "insufficient"
-            self._write_points(db, sender_uid, sender_balance - value)
-            self._write_points(db, target_uid, self._read_points(target) + value)
-            self._persist_economy(db, user_ids=[sender_uid, target_uid], event={"type": "transfer", "summary": f"Transferencia de {value} puntos", "deltas": [{"uid": sender_uid, "delta": -value}, {"uid": target_uid, "delta": value}]})
+            self._write_points(db, sender_uid, sender_balance - value, now=now)
+            self._write_points(db, target_uid, self._read_points(target) + value, now=now)
+            op_id = str(operation_id or uuid.uuid4())
+            db.execute(
+                "INSERT OR IGNORE INTO economy_operations(operation_id,operation_type,result_json,created_at) VALUES(?,?,?,?)",
+                (
+                    op_id, "transfer",
+                    json.dumps({"sender_uid": str(sender_uid), "target_uid": str(target_uid), "amount": str(value)}),
+                    now,
+                ),
+            )
+            event = {
+                "operation_id": op_id,
+                "type": "transfer",
+                "summary": f"Transferencia de {value} puntos",
+                "deltas": [
+                    {"uid": str(sender_uid), "delta": -value},
+                    {"uid": str(target_uid), "delta": value},
+                ],
+            }
+            self._persist_economy(
+                db, user_ids=[sender_uid, target_uid], event=event, operation_id=op_id
+            )
             return "ok"
 
     def _expire_point_wagers(self, db: sqlite3.Connection, now: float) -> int:
@@ -626,13 +832,24 @@ class Store:
             return "ok", new_balance
 
     def points_ranking(self, limit: int = 10) -> list[dict[str, Any]]:
+        """Rank total wealth (wallet plus bank) without SQLite integer truncation."""
         with self._session(self.connect()) as db:
             rows = db.execute(
-                """SELECT nickname,points,points_text FROM users
-                   ORDER BY length(points_text) DESC,points_text DESC,last_seen DESC LIMIT ?""",
-                (max(1, min(20, int(limit))),),
+                "SELECT nickname,points,points_text,bank_points,bank_points_text,last_seen FROM users"
             ).fetchall()
-            return [{"nickname": row["nickname"], "points": self._read_points(row)} for row in rows]
+            ranked = [
+                (
+                    self._read_points(row) + self._read_bank_points(row),
+                    float(row["last_seen"] or 0),
+                    str(row["nickname"] or "Usuario"),
+                )
+                for row in rows
+            ]
+            ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            return [
+                {"nickname": nickname, "points": total}
+                for total, _, nickname in ranked[:max(1, min(20, int(limit)))]
+            ]
 
     def add_affinity(self, uid: str, target_uid: str, amount: int = 1) -> int:
         if uid == target_uid:

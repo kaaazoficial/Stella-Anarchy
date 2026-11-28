@@ -395,3 +395,91 @@ def test_huge_all_in_wager_is_stored_without_sqlite_integer_overflow(tmp_path):
     assert balance == 0
     row = store.point_wager_history("owner")[0]
     assert row["stake"] == huge
+
+
+def test_bank_deposit_and_withdraw_move_points_between_wallet_and_bank(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 1000),))
+    assert store.deposit_points("member", 400) == ("ok", 600, 400)
+    assert store.points_balance("member") == 600
+    assert store.bank_balance("member") == 400
+    assert store.total_points_balance("member") == 1000
+    assert store.withdraw_points("member", 150) == ("ok", 750, 250)
+    assert store.total_points_balance("member") == 1000
+
+
+def test_bank_all_deposit_and_withdraw_and_reject_invalid_values(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 250),))
+    assert store.deposit_points("member", None) == ("ok", 0, 250)
+    assert store.withdraw_points("member", None) == ("ok", 250, 0)
+    assert store.deposit_points("member", 0)[0] == "invalid"
+    assert store.withdraw_points("member", -1)[0] == "invalid"
+    assert store.deposit_points("member", 1)[0] == "insufficient"
+    assert store.withdraw_points("member", 1)[0] == "insufficient"
+
+
+def test_bank_operations_are_idempotent_by_anarchy_event_id(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 100),))
+    first = store.deposit_points("member", 30, operation_id="deposit-event")
+    retry = store.deposit_points("member", 30, operation_id="deposit-event")
+    assert first == ("ok", 70, 30)
+    assert retry == ("ok", 70, 30)
+    assert store.total_points_balance("member") == 100
+    assert store.withdraw_points("member", 10, operation_id="withdraw-event")[0] == "ok"
+    assert store.withdraw_points("member", 10, operation_id="withdraw-event")[0] == "ok"
+    assert store.total_points_balance("member") == 100
+
+
+def test_transfer_is_idempotent_and_preserves_total_wealth(tmp_path):
+    store = make_store(tmp_path, (("sender", "Emisor", 100), ("target", "Destino", 20)))
+    assert store.transfer_points("sender", "target", 30, operation_id="pay-event") == "ok"
+    assert store.transfer_points("sender", "target", 30, operation_id="pay-event") == "ok"
+    assert store.points_balance("sender") == 70
+    assert store.points_balance("target") == 50
+
+
+def test_bank_snapshot_and_ranking_include_saved_points(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 100), ("other", "Otro", 80)))
+    assert store.deposit_points("member", 90)[0] == "ok"
+    assert store.points_ranking()[0] == {"nickname": "Miembro", "points": 100}
+    profile = store.get_profile("member")
+    assert profile["points"] == 10
+    assert profile["bank_points"] == 90
+
+
+def test_bank_commands_report_wallet_and_bank_balances(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 500),))
+    bot = make_bot(store)
+    asyncio.run(bot._bank("room", "member", "Miembro", "depositar 200", {}))
+    assert store.points_balance("member") == 300
+    assert store.bank_balance("member") == 200
+    assert "Disponible: 300" in bot.replies[-1]
+    asyncio.run(bot._bank("room", "member", "Miembro", "retirar todo", {}))
+    assert store.points_balance("member") == 500
+    assert store.bank_balance("member") == 0
+
+
+def test_payment_accepts_formatted_amount_and_is_idempotent(tmp_path):
+    store = make_store(tmp_path, (("sender", "Emisor", 100), ("target", "Destino", 0)))
+    bot = make_bot(store)
+    message = {"target": ("target", "Destino"), "_stella_event_id": "pay-evt-1"}
+    asyncio.run(bot._pay("room", "sender", "Emisor", "10.000", message))
+    assert store.points_balance("sender") == 100
+    assert store.points_balance("target") == 0
+    assert "suficientes" in bot.replies[-1].casefold()
+    store.grant_points("sender", "Emisor", 20000)
+    asyncio.run(bot._pay("room", "sender", "Emisor", "10.000", message))
+    asyncio.run(bot._pay("room", "sender", "Emisor", "10.000", message))
+    assert store.points_balance("sender") == 11000
+    assert store.points_balance("target") == 10000
+
+
+def test_payment_parses_invisible_formatting_and_resolves_plain_mention(tmp_path):
+    store = make_store(tmp_path, (("sender", "Emisor", 1000), ("member-uid", "UsuarioDestino_123", 0)))
+    bot = make_bot(store)
+    async def no_target(message):
+        return None
+    bot._mentioned_user = no_target
+    message = {"content": "!pagar ‎‏@UsuarioDestino_123 ‌‬‭100"}
+    asyncio.run(bot._pay("room", "sender", "Emisor", "‎‏@UsuarioDestino_123 ‌‬‭100", message))
+    assert store.points_balance("sender") == 900
+    assert store.points_balance("member-uid") == 100
