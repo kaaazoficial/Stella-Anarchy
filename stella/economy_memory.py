@@ -246,6 +246,11 @@ class QdrantEconomyMemory:
                 for item in event.get("deltas", [])
                 if isinstance(item, dict) and str(item.get("uid") or "")
             ],
+            "bank_deltas": [
+                {"uid": str(item.get("uid") or ""), "delta": str(int(item.get("delta", 0)))}
+                for item in event.get("bank_deltas", [])
+                if isinstance(item, dict) and str(item.get("uid") or "")
+            ],
             "created_at": created_at,
         }
         return (
