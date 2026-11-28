@@ -1756,6 +1756,11 @@ class StellaBot:
         message_data = event.get("message") or {}
         if not isinstance(message_data, dict):
             message_data = {}
+        message_data["_stella_event_id"] = str(
+            event.get("eventId") or event.get("id")
+            or message_data.get("messageId") or message_data.get("message_id")
+            or message_data.get("id") or ""
+        ).strip()
         archive_author = (
             message_data.get("author")
             or message_data.get("sender")
@@ -2632,14 +2637,25 @@ class StellaBot:
         return normalize_author(author or quoted)
 
     def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
-        mentions = message.get("mentions") or []
-        for item in mentions:
-            if not isinstance(item, dict):
-                continue
-            target_uid = str(item.get("uid") or item.get("userId") or item.get("id") or "").strip()
-            target_name = str(item.get("nickname") or item.get("displayName") or item.get("name") or target_uid).strip()
-            if target_uid:
-                return target_uid, target_name[:80]
+        """Accept Anarchy mention payload variants and the author of a quoted reply."""
+        raw_mentions: Any = (
+            message.get("mentions") or message.get("mentionedUsers")
+            or message.get("mentioned_users") or message.get("mention") or []
+        )
+        if isinstance(raw_mentions, dict):
+            raw_mentions = (
+                raw_mentions.get("users") or raw_mentions.get("items")
+                or raw_mentions.get("data") or list(raw_mentions.values())
+            )
+        if isinstance(raw_mentions, (list, tuple)):
+            for item in raw_mentions:
+                target = self._mention_target_from_object(item)
+                if target:
+                    return target["uid"], target["name"][:80]
+        elif isinstance(raw_mentions, dict):
+            target = self._mention_target_from_object(raw_mentions)
+            if target:
+                return target["uid"], target["name"][:80]
         reply_target = message.get("_stella_reply_target")
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
@@ -3175,7 +3191,10 @@ class StellaBot:
         if amount <= 0:
             await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
             return
-        status, balance = self.store.grant_points(target[0], target[1], amount)
+        operation_id = str(message.get("_stella_event_id") or "").strip() or None
+        status, balance = self.store.grant_points(
+            target[0], target[1], amount, operation_id=operation_id
+        )
         if status == "overflow":
             await self._reply(room_id, "El saldo de esa cuenta alcanzaría el límite técnico de almacenamiento.", message)
         elif status != "ok":
