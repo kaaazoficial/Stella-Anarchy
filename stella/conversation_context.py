@@ -135,7 +135,7 @@ _SOCIAL_REACTION_RE = re.compile(
 _PERSONAL_SHARING_RE = re.compile(
     r"\b(?:descubri|me encontre|acabo de|me paso|por fin|les cuento|"
     r"no saben lo que|hoy logre|me di cuenta de que|estoy viendo|"
-    r"estoy escuchando|termine)\b",
+    r"estoy escuchando|estoy jugando|termine)\b",
     re.IGNORECASE,
 )
 _COMMUNITY_INVITATION_RE = re.compile(
