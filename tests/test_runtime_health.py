@@ -13,6 +13,7 @@ def test_health_reports_component_status_without_exposing_secrets(monkeypatch):
         "verify_sqlite_database",
         lambda path: {"ok": True, "integrity": "ok"},
     )
+    monkeypatch.setattr(main, "store", SimpleNamespace(economy_memory=SimpleNamespace(ready=True, status="Qdrant activo", diagnostics={})))
     monkeypatch.setattr(
         main,
         "settings",
@@ -92,6 +93,7 @@ def test_readiness_requires_platform_credentials_and_healthy_database(monkeypatc
             webhook_secret="configured",
         ),
     )
+    monkeypatch.setattr(main, "store", SimpleNamespace(economy_memory=SimpleNamespace(ready=True)))
 
     response = asyncio.run(main.readiness())
 
@@ -121,6 +123,7 @@ def test_readiness_reports_missing_credentials_without_values(monkeypatch):
     assert b"ANARCHY_BOT_TOKEN" in response.body
     assert b"ANARCHY_WEBHOOK_SECRET" in response.body
     assert b"database" in response.body
+    assert b"qdrant_economy" in response.body
     assert b"configured" not in response.body
 
 
@@ -173,6 +176,7 @@ def test_health_head_endpoint_reflects_health_status(monkeypatch):
         "verify_sqlite_database",
         lambda path: {"ok": True, "integrity": "ok"},
     )
+    monkeypatch.setattr(main, "store", SimpleNamespace(economy_memory=SimpleNamespace(ready=True, status="Qdrant activo", diagnostics={})))
     monkeypatch.setattr(
         main,
         "settings",

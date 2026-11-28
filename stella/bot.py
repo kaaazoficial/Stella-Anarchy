@@ -1756,6 +1756,11 @@ class StellaBot:
         message_data = event.get("message") or {}
         if not isinstance(message_data, dict):
             message_data = {}
+        message_data["_stella_event_id"] = str(
+            event.get("eventId") or event.get("id")
+            or message_data.get("messageId") or message_data.get("message_id")
+            or message_data.get("id") or ""
+        ).strip()
         archive_author = (
             message_data.get("author")
             or message_data.get("sender")
@@ -2632,14 +2637,28 @@ class StellaBot:
         return normalize_author(author or quoted)
 
     def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
-        mentions = message.get("mentions") or []
-        for item in mentions:
-            if not isinstance(item, dict):
-                continue
-            target_uid = str(item.get("uid") or item.get("userId") or item.get("id") or "").strip()
-            target_name = str(item.get("nickname") or item.get("displayName") or item.get("name") or target_uid).strip()
-            if target_uid:
-                return target_uid, target_name[:80]
+        """Accept Anarchy mention payload variants and the author of a quoted reply."""
+        raw_mentions: Any = (
+            message.get("mentions") or message.get("mentionedUsers")
+            or message.get("mentioned_users") or message.get("mention") or []
+        )
+        if isinstance(raw_mentions, dict):
+            if any(key in raw_mentions for key in ("uid", "userId", "user_id", "id")):
+                raw_mentions = [raw_mentions]
+            else:
+                raw_mentions = (
+                    raw_mentions.get("users") or raw_mentions.get("items")
+                    or raw_mentions.get("data") or list(raw_mentions.values())
+                )
+        if isinstance(raw_mentions, (list, tuple)):
+            for item in raw_mentions:
+                target = self._mention_target_from_object(item)
+                if target:
+                    return target["uid"], target["name"][:80]
+        elif isinstance(raw_mentions, dict):
+            target = self._mention_target_from_object(raw_mentions)
+            if target:
+                return target["uid"], target["name"][:80]
         reply_target = message.get("_stella_reply_target")
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
@@ -3025,7 +3044,7 @@ class StellaBot:
             payout = wager * 2 if won else 0
             label = bet
             odds = "1:1"
-        status, balance = self.store.settle_roulette(uid, wager, payout)
+        status, balance = await asyncio.to_thread(self.store.settle_roulette, uid, wager, payout)
         if status == "insufficient":
             await self._reply(room_id, f"No tienes suficientes puntos. Saldo: {balance}; apuesta: {wager}.", message)
             return
@@ -3056,7 +3075,9 @@ class StellaBot:
         if target[0] == uid:
             await self._reply(room_id, "No puedes retarte a ti mismo.", message)
             return
-        status, wager_id, balance = self.store.create_point_wager(room_id, uid, name, target[0], target[1], stake)
+        status, wager_id, balance = await asyncio.to_thread(
+            self.store.create_point_wager, room_id, uid, name, target[0], target[1], stake
+        )
         if status == "invalid":
             await self._reply(room_id, "La apuesta debe ser de 10 a 100.000 puntos.", message)
         elif status == "missing":
@@ -3079,8 +3100,8 @@ class StellaBot:
         # Ten rounds, two six-sided dice per participant per round.
         challenger_roll = sum(random.randint(1, 6) for _ in range(20))
         target_roll = sum(random.randint(1, 6) for _ in range(20))
-        status, wager = self.store.accept_point_wager(
-            room_id, wager_id, uid, challenger_roll, target_roll
+        status, wager = await asyncio.to_thread(
+            self.store.accept_point_wager, room_id, wager_id, uid, challenger_roll, target_roll
         )
         if status == "not_target":
             await self._reply(room_id, "Solo la persona retada puede aceptar esta apuesta.", message)
@@ -3103,7 +3124,9 @@ class StellaBot:
         except ValueError:
             await self._reply(room_id, "Uso: !rechazarapuesta <ID del reto>.", message)
             return
-        status, wager = self.store.reject_point_wager(room_id, wager_id, uid)
+        status, wager = await asyncio.to_thread(
+            self.store.reject_point_wager, room_id, wager_id, uid
+        )
         if status == "not_target":
             reply = "Solo la persona retada puede rechazar esta apuesta."
         elif status == "closed":
@@ -3126,7 +3149,7 @@ class StellaBot:
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _daily(self, room_id, uid, name, args, message):
-        ok, result = self.store.claim_reward(uid, "daily", 100, 86400)
+        ok, result = await asyncio.to_thread(self.store.claim_reward, uid, "daily", 100, 86400)
         if ok:
             await self._reply(room_id, f"🎁 Recompensa diaria: +100 puntos. Saldo: {result}.", message)
         elif result == -1:
@@ -3140,7 +3163,7 @@ class StellaBot:
 
     async def _work(self, room_id, uid, name, args, message):
         amount = random.randint(15, 45)
-        ok, result = self.store.claim_reward(uid, "work", amount, 3600)
+        ok, result = await asyncio.to_thread(self.store.claim_reward, uid, "work", amount, 3600)
         if ok:
             await self._reply(room_id, f"🧰 Trabajo completado: +{amount} puntos. Saldo: {result}.", message)
         elif result == -1:
@@ -3175,7 +3198,11 @@ class StellaBot:
         if amount <= 0:
             await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
             return
-        status, balance = self.store.grant_points(target[0], target[1], amount)
+        operation_id = str(message.get("_stella_event_id") or "").strip() or None
+        status, balance = await asyncio.to_thread(
+            self.store.grant_points, target[0], target[1], amount,
+            operation_id=operation_id,
+        )
         if status == "overflow":
             await self._reply(room_id, "El saldo de esa cuenta alcanzaría el límite técnico de almacenamiento.", message)
         elif status != "ok":
@@ -3209,7 +3236,7 @@ class StellaBot:
         if target[0] == uid:
             await self._reply(room_id, "No puedes transferirte puntos a ti mismo.", message)
             return
-        result = self.store.transfer_points(uid, target[0], amount)
+        result = await asyncio.to_thread(self.store.transfer_points, uid, target[0], amount)
         labels = {
             "ok": f"💸 Transferencia realizada: {amount} puntos para {target[1]}.",
             "missing": "No encontré el perfil de origen o destino. Comprueba que ambas personas tengan perfil.",

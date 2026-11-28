@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import httpx
+
+from stella.economy_memory import QdrantEconomyMemory
+from stella.storage import Store
+
+
+class FakeQdrantClient:
+    def __init__(self):
+        self.points = {}
+        self.closed = False
+
+    def get(self, url, *, headers=None, params=None):
+        request = httpx.Request("GET", url)
+        if "/points/" in url:
+            point_id = url.rsplit("/", 1)[-1]
+            point = self.points.get(point_id)
+            if point is None:
+                return httpx.Response(404, request=request, json={"status": "not found"})
+            return httpx.Response(200, request=request, json={"result": point})
+        return httpx.Response(
+            200,
+            request=request,
+            json={"result": {"config": {"params": {"vectors": {"size": 1}}}}},
+        )
+
+    def put(self, url, *, headers=None, params=None, json=None):
+        request = httpx.Request("PUT", url)
+        if url.endswith("/points"):
+            for point in (json or {}).get("points", []):
+                self.points[str(point["id"])] = point
+        return httpx.Response(200, request=request, json={"result": {"operation_id": 1}})
+
+    def post(self, url, *, headers=None, json=None):
+        request = httpx.Request("POST", url)
+        if url.endswith("/points/scroll"):
+            return httpx.Response(
+                200,
+                request=request,
+                json={"result": {"points": list(self.points.values()), "next_page_offset": None}},
+            )
+        return httpx.Response(200, request=request, json={"result": []})
+
+    def close(self):
+        self.closed = True
+
+
+def test_qdrant_economy_bootstraps_and_restores_exact_unbounded_balances(tmp_path, monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_EMBEDDING_API_KEY", raising=False)
+
+    source = Store(tmp_path / "source.sqlite3")
+    source.initialize()
+    source.touch_user("member-1", "Miembro")
+    huge_balance = 10**120
+    assert source.grant_points("member-1", "Miembro", huge_balance) == ("ok", huge_balance)
+
+    client = FakeQdrantClient()
+    memory = QdrantEconomyMemory(client=client)
+    result = memory.restore_or_bootstrap(source)
+
+    assert result["mode"] == "bootstrap"
+    assert memory.ready is True
+    assert any(
+        point["payload"].get("kind") == "user"
+        and point["payload"].get("points_text") == str(huge_balance)
+        and "expires_at" not in point["payload"]
+        for point in client.points.values()
+    )
+
+    # A live mutation writes the exact snapshot and append-only transaction to Qdrant.
+    source.economy_memory = memory
+    updated_balance = huge_balance + 777
+    assert source.grant_points(
+        "member-1", "Miembro", 777, operation_id="grant-live-1"
+    ) == ("ok", updated_balance)
+    assert any(
+        point["payload"].get("kind") == "transaction"
+        and point["payload"].get("operation_id") == "grant-live-1"
+        for point in client.points.values()
+    )
+
+    restored = Store(tmp_path / "restored.sqlite3")
+    restored.initialize()
+    second_memory = QdrantEconomyMemory(client=client)
+    result = second_memory.restore_or_bootstrap(restored)
+
+    assert result["mode"] == "restored"
+    assert restored.points_balance("member-1") == updated_balance
+    assert restored.get_profile("member-1")["nickname"] == "Miembro"
+    assert second_memory.ready is True
+    memory.close()
+    second_memory.close()
