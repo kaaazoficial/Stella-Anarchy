@@ -1082,7 +1082,7 @@ class StellaBot:
             if not isinstance(item, dict):
                 continue
             event_kind = str(item.get("event_type") or "").casefold()
-            if event_kind not in {"chat.message.in", "message.created", "message.create"}:
+            if event_kind and event_kind not in {"chat.message.in", "message.created", "message.create"}:
                 continue
             actor = str(item.get("actor_uid") or "").strip()
             body = " ".join(str(item.get("content") or "").split())
@@ -1090,7 +1090,9 @@ class StellaBot:
                 recent_humans.append(item)
         distinct = {str(item.get("actor_uid") or "") for item in recent_humans}
         distinct.add(str(uid))
-        if len(distinct) < 2:
+        if recent and len(distinct) < 2 and not (
+            is_clear_invitation(text) or is_socially_engageable(text)
+        ):
             return
 
         # A direct reply chain is private unless at least three members have
@@ -1115,7 +1117,9 @@ class StellaBot:
             participants.add(str(uid))
             if len(participants) < 3:
                 return
-        elif len(distinct) < 2:
+        elif recent and len(distinct) < 2 and not (
+            is_clear_invitation(text) or is_socially_engageable(text)
+        ):
             return
 
         consciousness = getattr(self, "consciousness", None)
