@@ -3241,6 +3241,17 @@ class StellaBot:
             r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean_args,
         )
+        if target is None and amount_match is not None:
+            # Anarchy can omit structured mentions. Resolve the explicit @label
+            # from command arguments against registered nicknames, never guess.
+            recipient_text = clean_args[:amount_match.start()].strip()
+            if recipient_text.startswith("@"):
+                visible_label = self._normalize_member_label(recipient_text[1:].strip())
+                resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
+                if visible_label and callable(resolver):
+                    matches = resolver(visible_label)
+                    if len(matches) == 1:
+                        target = (matches[0]["uid"], matches[0]["nickname"][:80])
         if not target or not amount_match:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
