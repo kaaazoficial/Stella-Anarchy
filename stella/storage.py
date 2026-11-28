@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 import time
+import unicodedata
 import uuid
 from datetime import date
 from pathlib import Path
@@ -252,6 +253,37 @@ class Store:
                    nickname=excluded.nickname,last_seen=excluded.last_seen""",
                 (str(uid), str(nickname)[:80], stamp, stamp),
             )
+
+    @staticmethod
+    def _normalize_member_nickname(value: str) -> str:
+        normalized = unicodedata.normalize("NFKD", str(value or "")).casefold()
+        normalized = "".join(
+            char for char in normalized
+            if unicodedata.category(char) not in {"Mn", "Cf", "Cc"}
+        )
+        return "".join(char for char in normalized if char.isalnum())
+
+    def find_user_by_normalized_nickname(self, normalized_text: str) -> list[dict[str, str]]:
+        """Return unique known users whose normalized nickname appears in text."""
+        needle = str(normalized_text or "")
+        if not needle:
+            return []
+        with self._session(self.connect()) as db:
+            rows = db.execute("SELECT uid,nickname FROM users").fetchall()
+        matches: dict[str, dict[str, str]] = {}
+        for row in rows:
+            nickname = str(row["nickname"] or "")
+            key = self._normalize_member_nickname(nickname)
+            if key and key in needle:
+                uid = str(row["uid"])
+                matches[uid] = {"uid": uid, "nickname": nickname}
+        if not matches:
+            return []
+        longest = max(len(self._normalize_member_nickname(item["nickname"])) for item in matches.values())
+        return [
+            item for item in matches.values()
+            if len(self._normalize_member_nickname(item["nickname"])) == longest
+        ]
 
     def get_profile(self, uid: str) -> dict[str, Any] | None:
         with self._session(self.connect()) as db:
