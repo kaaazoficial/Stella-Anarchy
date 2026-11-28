@@ -176,7 +176,7 @@ def _timestamp(event: dict[str, Any]) -> int:
 
 
 def _is_follow_up(query: str) -> bool:
-    normalized = " ".join(_normalize(query).split())
+    normalized = " ".join(_normalize(query).split()).lstrip("¿¡!?.,;:—- \\t")
     # A fresh, specific question may contain only a few meaningful words once
     # Spanish stopwords are removed (for example: "¿Qué ventajas tiene X?").
     # Do not classify it as a follow-up solely by token count.
