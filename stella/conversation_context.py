@@ -32,7 +32,7 @@ _INVITATION_RE = (
     # Explicit invitations addressed to the whole room.
     re.compile(
         r"\b(?:alguien|algun[oa]s?|ustedes|que opinan|que piensan|que creen)\b.*"
-        r"\b(?:sabe|conoce|recomienda|opina|piensa|cree|ayuda|sugiere|consejo|idea|propuesta)\b",
+        r"\b(?:sabe|conoce|recomienda|opina|piensa|cree|conviene|ayuda|sugiere|consejo|idea|propuesta)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -53,7 +53,7 @@ _OPEN_QUESTION_RE = (
     ),
     re.compile(
         r"\b(?:que les parece|que tal les parece|con cual se quedan|"
-        r"cual elegirian|como lo ven|que opcion prefieren)\b",
+        r"cual elegirian|como lo ven|que opcion prefieren|que opcion les parece)\b",
         re.IGNORECASE,
     ),
 )
@@ -135,7 +135,13 @@ _SOCIAL_REACTION_RE = re.compile(
 _PERSONAL_SHARING_RE = re.compile(
     r"\b(?:descubri|me encontre|acabo de|me paso|por fin|les cuento|"
     r"no saben lo que|hoy logre|me di cuenta de que|estoy viendo|"
-    r"estoy escuchando|termine)\b",
+    r"estoy escuchando|estoy jugando|termine)\b",
+    re.IGNORECASE,
+)
+_COMMUNITY_INVITATION_RE = re.compile(
+    r"\b(?:podriamos|podemos|deberiamos)\s+(?:hacer|organizar|preparar|montar)\s+"
+    r"(?:algo|una actividad|un evento|una noche|un juego|una reunion)\b"
+    r"|\b(?:organizamos|organicemos|retomemos)\s+(?:una actividad|un evento|algo)\b",
     re.IGNORECASE,
 )
 
@@ -153,6 +159,7 @@ def is_socially_engageable(content: str) -> bool:
     return len(text) >= 12 and bool(
         _SOCIAL_REACTION_RE.search(normalized)
         or _PERSONAL_SHARING_RE.search(normalized)
+        or _COMMUNITY_INVITATION_RE.search(normalized)
     )
 
 
@@ -176,7 +183,7 @@ def _timestamp(event: dict[str, Any]) -> int:
 
 
 def _is_follow_up(query: str) -> bool:
-    normalized = " ".join(_normalize(query).split())
+    normalized = " ".join(_normalize(query).split()).lstrip("¿¡!?.,;:—- \\t")
     # A fresh, specific question may contain only a few meaningful words once
     # Spanish stopwords are removed (for example: "¿Qué ventajas tiene X?").
     # Do not classify it as a follow-up solely by token count.

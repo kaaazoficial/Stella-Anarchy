@@ -86,7 +86,7 @@ _PRIVATE_ADMIN_COMMANDS = AI_ADMIN_COMMANDS | frozenset({
     "respuesta", "respuestas", "perfilbot", "avatarbot",
     "eliminarmensajes", "historial",
     "idbot", "botid", "identidadbot", "salas",
-    "silenciarchat", "hablarchat", "despertar", "mencionar", "mention",
+    "silenciarchat", "hablarchat", "despertar",
     "regalarpuntos", "darpuntos",
 })
 
@@ -1040,7 +1040,15 @@ class StellaBot:
     ) -> None:
         """Act as a room participant: consider natural moments, then let AI choose."""
         text = " ".join(str(content or "").split())
-        if not (is_clear_invitation(text) or is_socially_engageable(text)):
+        reply_keys = (
+            "replyMessageId", "reply_message_id", "replyToMessageId",
+            "reply_to_message_id", "referencedMessageId", "referenced_message_id",
+            "quotedMessageId", "quoted_message_id",
+        )
+        has_reply = bool(self._reply_reference_objects(message)) or any(
+            message.get(key) for key in reply_keys
+        )
+        if not (is_clear_invitation(text) or is_socially_engageable(text) or has_reply):
             return
 
         # Do not enter a message explicitly directed at another member.
@@ -2504,13 +2512,16 @@ class StellaBot:
         # the command lacks explicit arguments.
         target_commands = social_actions | {
             "roast", "afinidad", "amistad", "reputacion", "duelo",
-            "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
+            "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos", "mencionar", "mention",
         }
         needs_reply_target = (
             not args
             or (
                 command in {"pagar", "transferir", "regalarpuntos", "darpuntos"}
                 and not self._mentioned_user(message)
+            ) or (
+                command in {"mencionar", "mention"}
+                and not (message.get("mentions") or self._reply_reference_objects(message))
             )
         )
         if command in target_commands and needs_reply_target:
@@ -3066,13 +3077,13 @@ class StellaBot:
         amount_token = parts[0].casefold()
         if amount_token == "todo":
             wager = await asyncio.to_thread(self.store.points_balance, uid)
-        elif re.fullmatch(r"\d+", amount_token):
-            wager = int(amount_token)
+        elif re.fullmatch(r"(?:\d{1,3}(?:[.,]\d{3})+|\d+)", amount_token):
+            wager = int(re.sub(r"[.,]", "", amount_token))
         else:
             await self._reply(room_id, f"Indica una cantidad válida o 'todo'. Ejemplo: {prefix}ruleta todo rojo.", message)
             return
         if wager <= 0:
-            await self._reply(room_id, "No tienes puntos disponibles para apostar.", message)
+            await self._reply(room_id, "La apuesta debe ser mayor que cero.", message)
             return
         bet = parts[1]
         valid = {"rojo", "negro", "par", "impar", "bajo", "alto"}
@@ -3125,7 +3136,7 @@ class StellaBot:
         if not target or not amount_text:
             await self._reply(room_id, "Uso: !apostar @usuario <puntos|todo>. Reto de dados a 10 rondas; la otra persona debe aceptar.", message)
             return
-        stake = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else (int(amount_text) if re.fullmatch(r"\d+", amount_text) else 0)
+        stake = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else (int(re.sub(r"[.,]", "", amount_text)) if re.fullmatch(r"(?:\d{1,3}(?:[.,]\d{3})+|\d+)", amount_text) else 0)
         if target[0] == uid:
             await self._reply(room_id, "No puedes retarte a ti mismo.", message)
             return
@@ -3216,8 +3227,8 @@ class StellaBot:
             await self._reply(room_id, f"Ya reclamaste tu recompensa diaria. Vuelve en {hours} h {minutes} min {seconds} s.", message)
 
     async def _work(self, room_id, uid, name, args, message):
-        amount = random.randint(15, 45)
-        ok, result = await asyncio.to_thread(self.store.claim_reward, uid, "work", amount, 3600)
+        amount = random.randint(5, 15)
+        ok, result = await asyncio.to_thread(self.store.claim_reward, uid, "work", amount, 60)
         if ok:
             await self._reply(room_id, f"🧰 Trabajo completado: +{amount} puntos. Saldo: {result}.", message)
         elif result == -1:
@@ -3358,7 +3369,7 @@ class StellaBot:
     async def _pay(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
         amount_text = str(args or "").strip().split()[-1].casefold() if str(args or "").strip() else ""
-        if not target or not (amount_text == "todo" or re.fullmatch(r"\d+", amount_text)):
+        if not target or not (amount_text == "todo" or re.fullmatch(r"(?:\d{1,3}(?:[.,]\d{3})+|\d+)", amount_text)):
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
                 room_id,
@@ -3367,9 +3378,9 @@ class StellaBot:
                 message,
             )
             return
-        amount = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(amount_text)
+        amount = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(re.sub(r"[.,]", "", amount_text))
         if amount <= 0:
-            await self._reply(room_id, "No tienes puntos disponibles para transferir.", message)
+            await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
             return
         if target[0] == uid:
             await self._reply(room_id, "No puedes transferirte puntos a ti mismo.", message)
