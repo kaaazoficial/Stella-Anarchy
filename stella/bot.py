@@ -2451,6 +2451,7 @@ class StellaBot:
             "perfil": self._profile, "bio": self._bio, "miestado": self._my_status,
             "puntos": self._points, "saldo": self._points, "ranking": self._ranking,
             "regalarpuntos": self._give_points, "darpuntos": self._give_points,
+            "darmepuntos": self._give_self_points, "quitarpuntos": self._remove_points,
             "ruleta": self._roulette, "apostar": self._bet_challenge,
             "aceptarapuesta": self._accept_bet, "rechazarapuesta": self._reject_bet,
             "misapuestas": self._bet_history,
@@ -3282,6 +3283,73 @@ class StellaBot:
                 f"🎁 {name} entregó {amount} puntos a {target[1]}. Nuevo saldo: {balance} puntos.",
                 message,
             )
+
+    async def _give_self_points(self, room_id, uid, name, args, message):
+        """Owner-only mint points to the owner's own account."""
+        authorized = self._is_owner(uid)
+        _audit_admin_operation("grant_self_points", room_id, authorized)
+        if not authorized:
+            await self._reply(room_id, "Este comando está reservado al propietario de Stella.", message)
+            return
+        clean = "".join(ch for ch in str(args or "") if unicodedata.category(ch) not in {"Cf", "Cc"}).strip()
+        match = re.fullmatch(r"(\d{1,3}(?:[.,\s]\d{3})+|\d+)", clean)
+        if not match:
+            prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
+            await self._reply(room_id, f"Uso: {prefix}darmepuntos <cantidad> (ej. 10.000).", message)
+            return
+        amount = int(re.sub(r"[.,\s]", "", match.group(1)))
+        if amount <= 0:
+            await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
+            return
+        status, balance = await asyncio.to_thread(self.store.grant_points, uid, name, amount, operation_id=str(message.get("_stella_event_id") or "").strip() or None)
+        if status == "ok":
+            await self._reply(room_id, f"✨ Te añadiste {amount} puntos. Tu nuevo saldo: {balance}.", message)
+        else:
+            await self._reply(room_id, "No pude añadir los puntos; no se modificó tu saldo.", message)
+
+    async def _remove_points(self, room_id, uid, name, args, message):
+        """Owner-only point removal; global reset requires an explicit confirmation word."""
+        authorized = self._is_owner(uid)
+        _audit_admin_operation("remove_points", room_id, authorized)
+        if not authorized:
+            await self._reply(room_id, "Este comando está reservado al propietario de Stella.", message)
+            return
+        clean = "".join(ch for ch in str(args or "") if unicodedata.category(ch) not in {"Cf", "Cc"}).strip()
+        prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
+        if re.fullmatch(r"todos\s+CONFIRMAR", clean, flags=re.IGNORECASE):
+            status, count = await asyncio.to_thread(self.store.clear_all_points)
+            if status == "ok":
+                await self._reply(room_id, f"Se reiniciaron los puntos de {count} cuentas. Todos los saldos están en cero.", message)
+            else:
+                await self._reply(room_id, "No pude reiniciar los puntos.", message)
+            return
+        target = self._mentioned_user(message)
+        amount_match = re.search(r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$", clean)
+        if target is None and clean.casefold().startswith("@"):
+            label = clean[:amount_match.start()].strip()[1:] if amount_match else clean[1:].strip()
+            normalized = self._normalize_member_label(label)
+            resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
+            matches = resolver(normalized) if normalized and callable(resolver) else []
+            if len(matches) == 1:
+                target = (matches[0]["uid"], matches[0]["nickname"][:80])
+        if not target:
+            await self._reply(room_id, f"Uso: {prefix}quitarpuntos @usuario <cantidad> · {prefix}quitarpuntos @usuario todo · {prefix}quitarpuntos todos CONFIRMAR.", message)
+            return
+        clear_target = clean.casefold().endswith(" todo")
+        if not clear_target and not amount_match:
+            await self._reply(room_id, f"Indica una cantidad o escribe 'todo'. Uso: {prefix}quitarpuntos @usuario <cantidad>.", message)
+            return
+        amount = None if clear_target else int(re.sub(r"[.,\s]", "", amount_match.group(1)))
+        if amount is not None and amount <= 0:
+            await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
+            return
+        status, balance = await asyncio.to_thread(self.store.remove_points, target[0], amount)
+        if status == "missing":
+            await self._reply(room_id, "Ese usuario no tiene una cuenta de puntos registrada.", message)
+        elif status != "ok":
+            await self._reply(room_id, "No pude retirar los puntos; no se modificó el saldo.", message)
+        else:
+            await self._reply(room_id, f"Se retiraron puntos a {target[1]}. Nuevo saldo: {balance}.", message)
 
     async def _pay(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
