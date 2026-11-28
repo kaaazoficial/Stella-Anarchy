@@ -207,3 +207,31 @@ def test_owner_grant_accepts_dot_thousands_separator(tmp_path):
 
     assert store.points_balance("member") == 10000
     assert "10000 puntos" in bot.replies[-1]
+
+
+def test_owner_grant_accepts_spaced_command_and_uid_keyed_anarchy_mention(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    bot = make_bot(store)
+    message = {"mentions": {"target-uid": {"nickname": "hawks"}}}
+    asyncio.run(
+        bot._command("room", "owner", "Dueño", "regalar puntos 10.000", message)
+    )
+
+    assert store.points_balance("target-uid") == 10000
+    assert "10000 puntos" in bot.replies[-1]
+
+
+def test_owner_grant_accepts_nested_mention_payload_aliases(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    bot = make_bot(store)
+    message = {
+        "mentions": [
+            {"mention": {"mentionedUserId": "target-nested", "displayName": "Destino"}}
+        ]
+    }
+    asyncio.run(
+        bot._command("room", "owner", "Dueño", "regalarpuntos 2500", message)
+    )
+
+    assert store.points_balance("target-nested") == 2500
+    assert "2500 puntos" in bot.replies[-1]
