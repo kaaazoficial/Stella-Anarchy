@@ -1090,11 +1090,6 @@ class StellaBot:
                 recent_humans.append(item)
         distinct = {str(item.get("actor_uid") or "") for item in recent_humans}
         distinct.add(str(uid))
-        if recent and len(distinct) < 2 and not (
-            is_clear_invitation(text) or is_socially_engageable(text)
-        ):
-            return
-
         # A direct reply chain is private unless at least three members have
         # participated in that same chain.
         reply_keys = (
@@ -1117,11 +1112,6 @@ class StellaBot:
             participants.add(str(uid))
             if len(participants) < 3:
                 return
-        elif recent and len(distinct) < 2 and not (
-            is_clear_invitation(text) or is_socially_engageable(text)
-        ):
-            return
-
         consciousness = getattr(self, "consciousness", None)
         if consciousness is not None and not consciousness.should_initiate(text):
             return
