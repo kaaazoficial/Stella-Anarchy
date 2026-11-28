@@ -139,9 +139,9 @@ _PERSONAL_SHARING_RE = re.compile(
     re.IGNORECASE,
 )
 _COMMUNITY_INVITATION_RE = re.compile(
-    r"\\b(?:podriamos|podemos|deberiamos)\\s+(?:hacer|organizar|preparar|montar)\\s+"
-    r"(?:algo|una actividad|un evento|una noche|un juego|una reunion)\\b"
-    r"|\\b(?:organizamos|organicemos|retomemos)\\s+(?:una actividad|un evento|algo)\\b",
+    r"\b(?:podriamos|podemos|deberiamos)\s+(?:hacer|organizar|preparar|montar)\s+"
+    r"(?:algo|una actividad|un evento|una noche|un juego|una reunion)\b"
+    r"|\b(?:organizamos|organicemos|retomemos)\s+(?:una actividad|un evento|algo)\b",
     re.IGNORECASE,
 )
 
