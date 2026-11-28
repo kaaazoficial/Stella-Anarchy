@@ -3117,11 +3117,20 @@ class StellaBot:
 
     async def _bet_challenge(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
-        amount_text = str(args or "").strip().split()[-1].casefold() if str(args or "").strip() else ""
+        clean_args = "".join(
+            char for char in str(args or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
+        amount_match = re.search(
+            r"(?:^|\s)(todo|\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
+            clean_args,
+            re.IGNORECASE,
+        )
+        amount_text = amount_match.group(1).casefold() if amount_match else ""
         if not target or not amount_text:
             await self._reply(room_id, "Uso: !apostar @usuario <puntos|todo>. Reto de dados a 10 rondas; la otra persona debe aceptar.", message)
             return
-        stake = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else (int(re.sub(r"[.,]", "", amount_text)) if re.fullmatch(r"(?:\d{1,3}(?:[.,]\d{3})+|\d+)", amount_text) else 0)
+        stake = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(re.sub(r"[.,\s]", "", amount_text))
         if target[0] == uid:
             await self._reply(room_id, "No puedes retarte a ti mismo.", message)
             return
