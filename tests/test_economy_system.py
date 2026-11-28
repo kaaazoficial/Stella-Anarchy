@@ -330,3 +330,20 @@ def test_owner_can_clear_all_points_only_with_confirmation(tmp_path):
     asyncio.run(bot._remove_points("room", "owner", "Dueño", "todos CONFIRMAR", {}))
     assert store.points_balance("owner") == 0
     assert store.points_balance("target") == 0
+
+
+def test_point_wager_accepts_stake_above_old_limit(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 10_000_000), ("target", "Objetivo", 10_000_000)))
+    status, wager_id, balance = store.create_point_wager(
+        "room", "owner", "Dueño", "target", "Objetivo", 5_000_000
+    )
+    assert status == "ok"
+    assert wager_id > 0
+    assert balance == 5_000_000
+
+
+def test_roulette_accepts_stake_above_old_limit(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 10_000_000),))
+    status, balance = store.settle_roulette("owner", 5_000_000, 10_000_000)
+    assert status == "ok"
+    assert balance == 15_000_000
