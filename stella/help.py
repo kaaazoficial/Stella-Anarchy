@@ -35,8 +35,8 @@ def _sections(p: str):
             f"▸ {p}verdad · {p}8ball <pregunta> · {p}elige <opciones> · {p}chiste · {p}frase · {p}reto.",
             f"▸ {p}puntos · {p}ranking · {p}daily|diario · {p}trabajar · {p}pagar @usuario <cantidad> (o responde y escribe la cantidad).",
             f"▸ {p}daily y {p}diario comparten una recompensa de 100 puntos cada 24 horas.",
-            f"▸ {p}ruleta <cantidad> <rojo|negro|par|impar|bajo|alto|0-36> — Ruleta europea · apuestas de hasta 10.000.000 puntos.",
-            f"▸ {p}apostar @usuario <puntos> · {p}aceptarapuesta <ID> · {p}rechazarapuesta <ID> · {p}misapuestas — Retos de dados entre miembros · hasta 10.000.000 puntos.",
+            f"▸ {p}ruleta <cantidad> <rojo|negro|par|impar|bajo|alto|0-36> — Ruleta europea · apuestas de hasta todo tu saldo disponible.",
+            f"▸ {p}apostar @usuario <puntos> · {p}aceptarapuesta <ID> · {p}rechazarapuesta <ID> · {p}misapuestas — Retos de dados entre miembros · hasta todo tu saldo disponible puntos.",
             f"▸ {p}encuesta <pregunta> | <opción 1> | <opción 2> — votar, resultados, cerrar, lista.",
             f"▸ {p}evento|eventos — lista, crear, apuntarse o cerrar por ID.",
         ]),
@@ -164,3 +164,6 @@ def filter_commands_help_text(
             break
     title, entries = _sections(p)[index]
     return "\n".join([f"[CB] ✦ STELLA · {title} ✦", SEPARATOR, "[C]", *[f"[C] {e}" for e in entries]])
+
+
+# Economía: los comandos de apuesta y transferencia aceptan "todo" como cantidad.
