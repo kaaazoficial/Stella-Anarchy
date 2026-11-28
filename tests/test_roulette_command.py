@@ -91,4 +91,4 @@ def test_roulette_rejects_zero_stake_without_charging(tmp_path):
     asyncio.run(bot._roulette("room", "user", "Persona", "0 rojo", {}))
 
     assert store.points_balance("user") == 100
-    assert "entre 1 y 100.000" in bot.replies[0]
+    assert "mayor que cero" in bot.replies[0]
