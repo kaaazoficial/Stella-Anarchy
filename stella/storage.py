@@ -282,14 +282,14 @@ class Store:
             cursor = db.execute(f"UPDATE users SET {','.join(fields)} WHERE uid=?", values)
             return cursor.rowcount > 0
 
-    def _persist_economy(self, db: sqlite3.Connection, *, event: dict[str, Any] | None = None,
+    def _persist_economy(self, db: sqlite3.Connection, *, user_ids: tuple[str, ...] | list[str] = (),
+                         wager_ids: tuple[int, ...] | list[int] = (),
+                         event: dict[str, Any] | None = None,
                          operation_id: str | None = None) -> None:
-        """Mirror the exact economy state to Qdrant before committing SQLite."""
+        """Mirror only the changed exact records to Qdrant before committing SQLite."""
         memory = self.economy_memory
         if memory is None:
             return
-        users = [str(row[0]) for row in db.execute("SELECT uid FROM users").fetchall()]
-        wagers = [int(row[0]) for row in db.execute("SELECT id FROM point_wagers").fetchall()]
         operation = None
         if operation_id:
             row = db.execute(
@@ -298,7 +298,7 @@ class Store:
             ).fetchone()
             if row:
                 operation = dict(row)
-        memory.persist(db, user_ids=users, wager_ids=wagers, event=event, operation=operation)
+        memory.persist(db, user_ids=user_ids, wager_ids=wager_ids, event=event, operation=operation)
 
     def points_balance(self, uid: str) -> int:
         with self._session(self.connect()) as db:
@@ -332,7 +332,7 @@ class Store:
                 (str(uid), str(action), now),
             )
             self._write_points(db, uid, new_balance, now=now)
-            self._persist_economy(db, event={"type": str(action), "summary": f"Recompensa {action}: +{reward} puntos", "deltas": [{"uid": uid, "delta": reward}]})
+            self._persist_economy(db, user_ids=[uid], event={"type": str(action), "summary": f"Recompensa {action}: +{reward} puntos", "deltas": [{"uid": uid, "delta": reward}]})
             return True, new_balance
 
     def grant_points(self, uid: str, nickname: str, amount: int, *, operation_id: str | None = None) -> tuple[str, int]:
@@ -371,7 +371,7 @@ class Store:
                 "INSERT OR IGNORE INTO economy_operations(operation_id,operation_type,result_json,created_at) VALUES(?,?,?,?)",
                 (op_id, "owner_grant", json.dumps({"uid": str(uid), "amount": str(value), "balance": str(balance)}), now),
             )
-            self._persist_economy(db, operation_id=op_id, event={"operation_id": op_id, "type": "owner_grant", "summary": f"Entrega del propietario: {value} puntos a {nickname}", "deltas": [{"uid": uid, "delta": value}]})
+            self._persist_economy(db, user_ids=[uid], operation_id=op_id, event={"operation_id": op_id, "type": "owner_grant", "summary": f"Entrega del propietario: {value} puntos a {nickname}", "deltas": [{"uid": uid, "delta": value}]})
             return "ok", balance
 
     def transfer_points(self, sender_uid: str, target_uid: str, amount: int) -> str:
@@ -392,7 +392,7 @@ class Store:
                 return "insufficient"
             self._write_points(db, sender_uid, sender_balance - value)
             self._write_points(db, target_uid, self._read_points(target) + value)
-            self._persist_economy(db, event={"type": "transfer", "summary": f"Transferencia de {value} puntos", "deltas": [{"uid": sender_uid, "delta": -value}, {"uid": target_uid, "delta": value}]})
+            self._persist_economy(db, user_ids=[sender_uid, target_uid], event={"type": "transfer", "summary": f"Transferencia de {value} puntos", "deltas": [{"uid": sender_uid, "delta": -value}, {"uid": target_uid, "delta": value}]})
             return "ok"
 
     def _expire_point_wagers(self, db: sqlite3.Connection, now: float) -> int:
@@ -413,6 +413,8 @@ class Store:
         if rows:
             self._persist_economy(
                 db,
+                user_ids=[item["uid"] for item in deltas],
+                wager_ids=[int(row["id"]) for row in rows],
                 event={"type": "wager_expired", "summary": f"Caducaron {len(rows)} apuesta(s)", "deltas": deltas},
             )
         return len(rows)
@@ -440,7 +442,7 @@ class Store:
                  str(target_name)[:80], stake, now, now + 600),
             )
             wager_id = int(cursor.lastrowid)
-            self._persist_economy(db, event={"type": "wager_created", "summary": f"Reto de apuesta por {stake} puntos", "deltas": [{"uid": challenger_uid, "delta": -stake}]})
+            self._persist_economy(db, user_ids=[challenger_uid], wager_ids=[wager_id], event={"type": "wager_created", "summary": f"Reto de apuesta por {stake} puntos", "deltas": [{"uid": challenger_uid, "delta": -stake}]})
             return "ok", wager_id, balance - stake
 
     def accept_point_wager(self, room_id: str, wager_id: int, target_uid: str,
@@ -491,7 +493,7 @@ class Store:
             )
             wager.update({"status": status, "challenger_roll": int(challenger_roll),
                           "target_roll": int(target_roll), "winner_uid": winner_uid})
-            self._persist_economy(db, event={"type": "wager_" + status, "summary": f"Apuesta #{wager_id} resuelta: {status}", "deltas": ledger_deltas})
+            self._persist_economy(db, user_ids=[challenger_uid, str(target_uid)], wager_ids=[wager_id], event={"type": "wager_" + status, "summary": f"Apuesta #{wager_id} resuelta: {status}", "deltas": ledger_deltas})
             return "ok", wager
 
     def reject_point_wager(self, room_id: str, wager_id: int, target_uid: str) -> tuple[str, dict[str, Any]]:
@@ -512,7 +514,7 @@ class Store:
                 self._write_points(db, wager["challenger_uid"], self._read_points(user) + int(wager["stake"]))
             db.execute("UPDATE point_wagers SET status='rejected',settled_at=? WHERE id=?", (now, int(wager_id)))
             wager["status"] = "rejected"
-            self._persist_economy(db, event={"type": "wager_rejected", "summary": f"Apuesta #{wager_id} rechazada", "deltas": [{"uid": str(wager["challenger_uid"]), "delta": int(wager["stake"])}]})
+            self._persist_economy(db, user_ids=[str(wager["challenger_uid"])], wager_ids=[wager_id], event={"type": "wager_rejected", "summary": f"Apuesta #{wager_id} rechazada", "deltas": [{"uid": str(wager["challenger_uid"]), "delta": int(wager["stake"])}]})
             return "ok", wager
 
     def point_wager_history(self, uid: str, limit: int = 5) -> list[dict[str, Any]]:
@@ -537,7 +539,7 @@ class Store:
                 return "insufficient", balance
             new_balance = balance - wager + payout
             self._write_points(db, uid, new_balance, now=time.time())
-            self._persist_economy(db, event={"type": "roulette", "summary": f"Ruleta: apuesta {wager}, pago {payout}", "deltas": [{"uid": uid, "delta": payout - wager}]})
+            self._persist_economy(db, user_ids=[uid], event={"type": "roulette", "summary": f"Ruleta: apuesta {wager}, pago {payout}", "deltas": [{"uid": uid, "delta": payout - wager}]})
             return "ok", new_balance
 
     def points_ranking(self, limit: int = 10) -> list[dict[str, Any]]:
