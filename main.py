@@ -274,6 +274,9 @@ async def health() -> JSONResponse:
     """Liveness and privacy-safe component diagnostics for Render and operators."""
     database = verify_sqlite_database(settings.database_path)
     database_ok = bool(database.get("ok"))
+    economy_memory = getattr(store, "economy_memory", None)
+    economy_ok = bool(economy_memory is not None and getattr(economy_memory, "ready", False))
+    service_ok = database_ok and economy_ok
     vector_memory = getattr(bot, "vector_memory", None)
     vector_status = (
         str(getattr(vector_memory, "status", "no inicializada"))
@@ -318,8 +321,8 @@ async def health() -> JSONResponse:
             log.warning("AI provider diagnostics failed (%s).", type(exc).__name__)
             ai_diagnostics = {"status": "diagnostics_unavailable"}
     payload = {
-        "ok": database_ok,
-        "status": "healthy" if database_ok else "unhealthy",
+        "ok": service_ok,
+        "status": "healthy" if service_ok else "unhealthy",
         "bot": "Stella",
         "version": settings.version,
         "uptime_seconds": max(0, int(time.monotonic() - PROCESS_STARTED_AT)),
@@ -331,8 +334,9 @@ async def health() -> JSONResponse:
             "ai_providers": ai_diagnostics,
             "vector_memory": vector_status,
             "vector_memory_diagnostics": vector_diagnostics,
-            "economy_storage": getattr(getattr(store, "economy_memory", None), "status", "not restored"),
-            "economy_storage_diagnostics": getattr(getattr(store, "economy_memory", None), "diagnostics", {}),
+            "economy_storage": getattr(economy_memory, "status", "not restored"),
+            "economy_storage_ready": economy_ok,
+            "economy_storage_diagnostics": getattr(economy_memory, "diagnostics", {}),
             "room_archive": room_archive_status,
             "room_archive_diagnostics": (
                 getattr(room_archive, "diagnostics", {})
@@ -343,7 +347,7 @@ async def health() -> JSONResponse:
     }
     # Render and other HTTP monitors must receive a failing status when the
     # database is unhealthy; a JSON field alone is not enough for health checks.
-    return JSONResponse(status_code=200 if database_ok else 503, content=payload)
+    return JSONResponse(status_code=200 if service_ok else 503, content=payload)
 
 
 @app.get("/ready")
