@@ -107,6 +107,18 @@ def test_social_participation_requires_a_reaction_or_personal_share():
     assert not is_socially_engageable("*Stella entra en la habitación.*")
 
 
+def test_conversation_worthy_accepts_substantive_opinions_and_observations():
+    from stella.conversation_context import is_conversation_worthy
+
+    assert is_conversation_worthy("Yo creo que Minecraft funciona mejor cuando se juega en equipo.")
+    assert is_conversation_worthy("Me encanta cómo quedó el diseño del grupo.")
+    assert is_conversation_worthy("Ayer descubrí una banda que tiene canciones buenísimas.")
+    assert not is_conversation_worthy("Hola a todos")
+    assert not is_conversation_worthy("jajaja")
+    assert not is_conversation_worthy("!menu")
+    assert not is_conversation_worthy("*Stella entra en la habitación.*")
+
+
 def test_short_unlinked_question_does_not_inherit_the_entire_room_transcript():
     events = [
         event("a", "Estamos organizando una actividad para el sábado.", actor="u2"),
