@@ -466,9 +466,32 @@ class QdrantEconomyMemory:
             self._ensure_collection()
             marker = self._get_point(self._point_id("bootstrap:v1"))
             if marker is None:
-                counts = self._bootstrap_from_sqlite(store)
-                self.last_restore_mode = "bootstrap"
-                result: dict[str, Any] = {"mode": "bootstrap", **counts}
+                existing = self._scroll_all()
+                has_economy_records = any(
+                    isinstance(point.get("payload"), dict)
+                    and point["payload"].get("schema") == 1
+                    and point["payload"].get("kind") in {"user", "wager", "operation"}
+                    for point in existing
+                )
+                if has_economy_records:
+                    restored = self._restore_to_sqlite(store, existing)
+                    counts = {key: restored.get(key, 0) for key in ("users", "wagers", "operations")}
+                    self.last_restore_mode = "restored_existing"
+                    result: dict[str, Any] = {"mode": "restored_existing", **restored}
+                else:
+                    counts = self._bootstrap_from_sqlite(store)
+                    self.last_restore_mode = "bootstrap"
+                    result = {"mode": "bootstrap", **counts}
+                marker_payload = {
+                    "id": self._point_id("bootstrap:v1"),
+                    "vector": [0.0],
+                    "payload": {
+                        "schema": 1, "kind": "bootstrap_marker", "created_at": int(time.time()),
+                        "users": counts.get("users", 0), "wagers": counts.get("wagers", 0),
+                        "operations": counts.get("operations", 0),
+                    },
+                }
+                self._upsert([marker_payload])
             else:
                 restored = self._restore_to_sqlite(store, self._scroll_all())
                 self.last_restore_mode = "restored"
