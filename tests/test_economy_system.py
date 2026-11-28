@@ -25,7 +25,7 @@ def make_bot(store, owner_uid="owner"):
         bot.replies.append(content)
 
     bot._reply = reply
-    bot._mentioned_user = lambda message: message.get("target")
+    bot._mentioned_user = lambda message: message.get("target") or StellaBot._mentioned_user(bot, message)
     return bot
 
 
