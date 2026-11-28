@@ -850,7 +850,7 @@ def test_proactive_participation_lets_ai_decide_about_ordinary_chat():
     b.ai = SimpleNamespace(ask=fake_ask)
 
     asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member", "Alex", "Hoy estoy jugando Minecraft con mis amigos.", {}
+        "room-a", "member", "Alex", "Yo creo que Minecraft funciona mejor cuando se juega en equipo.", {}
     ))
 
     assert len(calls) == 1
