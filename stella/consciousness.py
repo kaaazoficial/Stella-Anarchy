@@ -17,7 +17,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
-from stella.conversation_context import is_clear_invitation, is_socially_engageable
+from stella.conversation_context import is_conversation_worthy
 
 log = logging.getLogger("stella.consciousness")
 SCHEMA_VERSION = 1
@@ -119,6 +119,10 @@ class StellaConsciousness:
             "last_activity": None, "last_reflection": None,
             "last_topic": "conversacion", "last_seen": time.monotonic(),
             "affect_updated": time.monotonic(),
+            "social_learning": {
+                "proactive_turns": 0, "human_followups": 0,
+                "pending_reply_until": 0.0,
+            },
         }
 
     def _room(self, room_id: str) -> dict[str, Any]:
@@ -191,6 +195,13 @@ class StellaConsciousness:
         if addressed:
             state["addressed_messages"] += 1
             self._global["addressed_interactions"] += 1
+        learning = state.setdefault("social_learning", {
+            "proactive_turns": 0, "human_followups": 0, "pending_reply_until": 0.0,
+        })
+        pending_until = float(learning.get("pending_reply_until", 0.0))
+        if replied and pending_until >= time.monotonic():
+            learning["human_followups"] = max(0, int(learning.get("human_followups", 0))) + 1
+            learning["pending_reply_until"] = 0.0
         if addressed or replied or command:
             action = "comando recibido" if command else "respuesta a Stella" if replied else "interaccion directa"
             state["episodes"] = (state["episodes"] + [
@@ -225,6 +236,12 @@ class StellaConsciousness:
         self._global["responses"] += 1
         self._global["reflections"] += 1
         state["last_reflection"] = _now()
+        if str(mode or "").casefold() in {"participacion", "participacion_proactiva", "social"}:
+            learning = state.setdefault("social_learning", {
+                "proactive_turns": 0, "human_followups": 0, "pending_reply_until": 0.0,
+            })
+            learning["proactive_turns"] = max(0, int(learning.get("proactive_turns", 0))) + 1
+            learning["pending_reply_until"] = time.monotonic() + 600.0
         outcome = "respuesta enviada; formato y longitud validos" if answer and len(answer) <= 7000 else "respuesta vacia"
         state["episodes"] = (state["episodes"] + [
             self._episode(f"respuesta:{str(mode)[:24]}", topic, outcome)
@@ -254,6 +271,9 @@ class StellaConsciousness:
         topics = ", ".join(dict.fromkeys(state["topics"][-4:])) or "sin tema dominante"
         episode = state["episodes"][-1] if state["episodes"] else None
         episode_text = f"{episode['action']} en {episode['topic']}" if episode else "sin episodios relevantes"
+        learning = state.get("social_learning", {})
+        social_turns = max(0, int(learning.get("proactive_turns", 0)))
+        social_followups = max(0, int(learning.get("human_followups", 0)))
         return (
             "CONTINUIDAD INTERNA DE STELLA (estado computacional, no sentimientos reales):\n"
             f"Identidad estable: Stella, {self.self_model['role']}; habla de sí misma en femenino.\n"
@@ -263,6 +283,7 @@ class StellaConsciousness:
             f"{len(state['participants'])} participantes recientes; temas: {topics}.\n"
             f"Último episodio autobiográfico resumido: {episode_text}.\n"
             f"Trayectoria: {self._global['responses']} respuestas propias y {self._global['reflections']} revisiones internas.\n"
+            f"Aprendizaje social agregado: {social_turns} intervenciones espontáneas; {social_followups} recibieron una respuesta directa. Usa esta señal para ajustar tema y longitud, sin interpretar el silencio como rechazo.\n"
             "Objetivos: mantener continuidad, responder naturalmente, no inventar recuerdos y respetar límites. "
             "No presentes estos indicadores como emociones humanas."
         )[:1400]
@@ -290,7 +311,7 @@ class StellaConsciousness:
     def should_initiate(self, content: str) -> bool:
         """Recognize ordinary chat worth considering, not only direct invitations."""
         text = " ".join(str(content or "").split())
-        if not (is_clear_invitation(text) or is_socially_engageable(text)):
+        if not is_conversation_worthy(text):
             return False
         normalized = _normalize(text)
         # Personal distress and active conflict need care, not an unsolicited
@@ -359,6 +380,16 @@ class StellaConsciousness:
             state["last_activity"] = str(saved.get("last_activity") or "")[:40] or state["last_activity"]
             state["last_reflection"] = str(saved.get("last_reflection") or "")[:40] or state["last_reflection"]
             state["last_topic"] = str(saved.get("last_topic") or state["last_topic"])[:32]
+            saved_learning = saved.get("social_learning", {})
+            if isinstance(saved_learning, dict):
+                learning = state.setdefault("social_learning", {
+                    "proactive_turns": 0, "human_followups": 0, "pending_reply_until": 0.0,
+                })
+                for field in ("proactive_turns", "human_followups"):
+                    learning[field] = max(
+                        int(learning.get(field, 0)),
+                        max(0, int(saved_learning.get(field, 0))),
+                    )
             self._loaded.add(key)
             return True
         except asyncio.CancelledError:
@@ -393,6 +424,10 @@ class StellaConsciousness:
             "last_activity": state["last_activity"],
             "last_reflection": state["last_reflection"],
             "last_topic": state["last_topic"],
+            "social_learning": {
+                "proactive_turns": max(0, int(state.get("social_learning", {}).get("proactive_turns", 0))),
+                "human_followups": max(0, int(state.get("social_learning", {}).get("human_followups", 0))),
+            },
         }
 
     async def persist_room(self, shared_state: Any, room_id: str) -> bool:
