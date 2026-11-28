@@ -395,19 +395,26 @@ class Store:
             self._persist_economy(db, event={"type": "transfer", "summary": f"Transferencia de {value} puntos", "deltas": [{"uid": sender_uid, "delta": -value}, {"uid": target_uid, "delta": value}]})
             return "ok"
 
-    @staticmethod
-    def _expire_point_wagers(db: sqlite3.Connection, now: float) -> int:
+    def _expire_point_wagers(self, db: sqlite3.Connection, now: float) -> int:
         rows = db.execute(
             "SELECT id,challenger_uid,stake FROM point_wagers WHERE status='pending' AND expires_at<=?",
             (now,),
         ).fetchall()
+        deltas: list[dict[str, Any]] = []
         for row in rows:
             user = db.execute(
                 "SELECT points,points_text FROM users WHERE uid=?", (str(row["challenger_uid"]),)
             ).fetchone()
             if user:
-                Store._write_points(db, row["challenger_uid"], Store._read_points(user) + int(row["stake"]))
+                refund = int(row["stake"])
+                Store._write_points(db, row["challenger_uid"], Store._read_points(user) + refund)
+                deltas.append({"uid": str(row["challenger_uid"]), "delta": refund})
             db.execute("UPDATE point_wagers SET status='expired',settled_at=? WHERE id=?", (now, int(row["id"])))
+        if rows:
+            self._persist_economy(
+                db,
+                event={"type": "wager_expired", "summary": f"Caducaron {len(rows)} apuesta(s)", "deltas": deltas},
+            )
         return len(rows)
 
     def create_point_wager(self, room_id: str, challenger_uid: str, challenger_name: str,
