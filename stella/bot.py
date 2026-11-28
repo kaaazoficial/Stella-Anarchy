@@ -3067,8 +3067,8 @@ class StellaBot:
             await self._reply(room_id, f"Indica una cantidad válida. Ejemplo: {prefix}ruleta 25 rojo.", message)
             return
         wager = int(parts[0])
-        if not 1 <= wager <= 100000:
-            await self._reply(room_id, "La apuesta debe estar entre 1 y 100.000 puntos.", message)
+        if not 1 <= wager <= 10_000_000:
+            await self._reply(room_id, "La apuesta debe estar entre 1 y 10.000.000 puntos.", message)
             return
         bet = parts[1]
         valid = {"rojo", "negro", "par", "impar", "bajo", "alto"}
@@ -3129,7 +3129,7 @@ class StellaBot:
             self.store.create_point_wager, room_id, uid, name, target[0], target[1], stake
         )
         if status == "invalid":
-            await self._reply(room_id, "La apuesta debe ser de 10 a 100.000 puntos.", message)
+            await self._reply(room_id, "La apuesta debe ser de 10 a 10.000.000 puntos.", message)
         elif status == "missing":
             await self._reply(room_id, "Ambas personas necesitan tener un perfil y saldo registrado. Usa !puntos primero.", message)
         elif status == "insufficient":
