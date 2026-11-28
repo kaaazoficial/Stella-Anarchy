@@ -3072,7 +3072,7 @@ class StellaBot:
             await self._reply(room_id, f"Indica una cantidad válida o 'todo'. Ejemplo: {prefix}ruleta todo rojo.", message)
             return
         if wager <= 0:
-            await self._reply(room_id, "No tienes puntos disponibles para apostar.", message)
+            await self._reply(room_id, "La apuesta debe ser mayor que cero.", message)
             return
         bet = parts[1]
         valid = {"rojo", "negro", "par", "impar", "bajo", "alto"}
@@ -3369,7 +3369,7 @@ class StellaBot:
             return
         amount = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(re.sub(r"[.,]", "", amount_text))
         if amount <= 0:
-            await self._reply(room_id, "No tienes puntos disponibles para transferir.", message)
+            await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
             return
         if target[0] == uid:
             await self._reply(room_id, "No puedes transferirte puntos a ti mismo.", message)
