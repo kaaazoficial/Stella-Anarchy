@@ -357,6 +357,9 @@ async def readiness():
         missing.append("ANARCHY_WEBHOOK_SECRET")
     if not database.get("ok"):
         missing.append("database")
+    economy_memory = getattr(store, "economy_memory", None)
+    if economy_memory is None or not getattr(economy_memory, "ready", False):
+        missing.append("qdrant_economy")
     ready = not missing
     return JSONResponse(
         status_code=200 if ready else 503,
