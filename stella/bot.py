@@ -1206,58 +1206,135 @@ class StellaBot:
 
     @staticmethod
     def _mention_target_from_object(value: Any) -> dict[str, str] | None:
+        """Convert an Anarchy structured mention into its account UID and display label."""
         if isinstance(value, str):
             candidate = value.strip()
             return {"uid": candidate, "name": "usuario"} if candidate and len(candidate) <= 160 else None
         if not isinstance(value, dict):
             return None
+
         nested = (
             value.get("user") or value.get("author") or value.get("member")
             or value.get("mention") or value.get("target") or value.get("profile")
         )
         if isinstance(nested, dict):
             value = {**value, **nested}
+
         uid = str(
             value.get("uid") or value.get("userId") or value.get("user_id")
-            or value.get("mentionedUserId") or value.get("mentioned_user_id")
-            or value.get("memberId") or value.get("member_id")
-            or value.get("id") or ""
+            or value.get("userID") or value.get("mentionedUserId")
+            or value.get("mentioned_user_id") or value.get("memberId")
+            or value.get("member_id") or value.get("memberUid")
+            or value.get("member_uid") or value.get("id") or ""
         ).strip()
         if not uid or len(uid) > 160:
             return None
+
         raw_name = (
             value.get("nickname") or value.get("displayName")
-            or value.get("username") or value.get("name") or "usuario"
+            or value.get("display_name") or value.get("username")
+            or value.get("name") or value.get("label") or "usuario"
         )
-        name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(str(raw_name).split()))[:48]
+        name = re.sub(r"[\\x00-\\x1f\\x7f@<>]", "", " ".join(str(raw_name).split()))[:80]
         return {"uid": uid, "name": name or "usuario"}
 
-    def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
+    @staticmethod
+    def _mention_payload_items(raw: Any) -> list[Any]:
+        """Flatten common Anarchy mention containers without treating message text as identity."""
+        items: list[Any] = []
+        identity_keys = {
+            "uid", "userId", "user_id", "userID", "mentionedUserId",
+            "mentioned_user_id", "memberId", "member_id", "memberUid",
+            "member_uid", "id",
+        }
+        container_keys = (
+            "users", "items", "data", "mentions", "targets",
+            "members", "participants",
+        )
+
+        def visit(value: Any, depth: int = 0) -> None:
+            if depth > 5 or value is None:
+                return
+            if isinstance(value, (list, tuple, set)):
+                for entry in value:
+                    visit(entry, depth + 1)
+                return
+            if isinstance(value, str):
+                if value.strip():
+                    items.append(value)
+                return
+            if not isinstance(value, dict):
+                return
+
+            # A mention entity has its own account identity; do not unpack it
+            # as a dictionary keyed by field names.
+            if identity_keys.intersection(value) or any(
+                isinstance(value.get(key), dict)
+                and identity_keys.intersection(value[key])
+                for key in ("user", "author", "member", "mention", "target", "profile")
+            ):
+                items.append(value)
+                return
+
+            found_container = False
+            for key in container_keys:
+                if key in value:
+                    found_container = True
+                    visit(value[key], depth + 1)
+            if found_container:
+                return
+
+            # Some payloads index mention objects by UID.
+            for key, entry in value.items():
+                if isinstance(entry, dict):
+                    candidate = {"uid": str(key), **entry}
+                    items.append(candidate)
+                elif isinstance(entry, str) and entry.strip():
+                    items.append({"uid": str(key), "nickname": entry})
+
+        visit(raw)
+        return items
+
+    def _structured_mention_targets(
+        self, message: dict[str, Any], sender_uid: str = ""
+    ) -> list[dict[str, str]]:
+        """Read only identities explicitly supplied in Anarchy's mention metadata."""
+        excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
         targets: list[dict[str, str]] = []
         seen: set[str] = set()
-        excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
 
-        def add(value: Any) -> None:
-            target = self._mention_target_from_object(value)
+        for field in ("mentions", "mentionedUsers", "mentioned_users", "mention"):
+            for item in self._mention_payload_items(message.get(field)):
+                target = self._mention_target_from_object(item)
+                if not target:
+                    continue
+                target_uid = target["uid"]
+                if target_uid in excluded or target_uid in seen:
+                    continue
+                seen.add(target_uid)
+                targets.append(target)
+        return targets[:20]
+
+    def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
+        """Return explicit Anarchy mentions plus a separately verified reply author."""
+        targets = self._structured_mention_targets(message, sender_uid)
+        seen = {target["uid"] for target in targets}
+        for reference in self._reply_reference_objects(message):
+            author = (
+                reference.get("author") or reference.get("sender")
+                or reference.get("user") or reference.get("member")
+            )
+            target = self._mention_target_from_object(author or reference)
             if not target:
-                return
+                continue
             target_uid = target["uid"]
-            if target_uid in excluded or target_uid in seen:
-                return
+            if target_uid in seen or target_uid == str(sender_uid or "").strip():
+                continue
+            if target_uid in self._stella_identity_ids():
+                continue
             seen.add(target_uid)
             targets.append(target)
-
-        raw_mentions = message.get("mentions") or []
-        if isinstance(raw_mentions, dict):
-            raw_mentions = raw_mentions.get("users") or raw_mentions.get("items") or list(raw_mentions.values())
-        if isinstance(raw_mentions, (list, tuple)):
-            for item in raw_mentions:
-                add(item)
-
-        for reply in self._reply_reference_objects(message):
-            author = reply.get("author") or reply.get("sender") or reply.get("user")
-            add(author)
-        return targets[:5]
+        return targets[:20]
 
     async def _mention_users(
         self, room_id: str, uid: str, name: str, args: str, message: dict[str, Any]
@@ -1462,6 +1539,7 @@ class StellaBot:
             "replyToId", "reply_to_id", "replyId", "reply_id",
             "reference", "messageReference", "message_reference",
             "quote", "quoted", "replyInfo", "reply_info", "reply",
+            "mentions", "mentionedUsers", "mentioned_users", "mention",
         )
         for key in reply_metadata_keys:
             if key not in message and key in event:
@@ -2287,60 +2365,30 @@ class StellaBot:
         return normalize_author(author or quoted)
 
     def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
-        """Resolve mention metadata from Anarchy webhook variants and quoted replies."""
-        raw_mentions: Any = (
-            message.get("mentions") or message.get("mentionedUsers")
-            or message.get("mentioned_users") or message.get("mention") or []
-        )
-        candidates: list[Any] = []
-        if isinstance(raw_mentions, dict):
-            if any(key in raw_mentions for key in (
-                "uid", "userId", "user_id", "mentionedUserId", "mentioned_user_id",
-                "memberId", "member_id", "id",
-            )):
-                candidates.append(raw_mentions)
-            else:
-                # Some Anarchy payloads index mentions by UID instead of
-                # returning an array of user objects.
-                for key, value in raw_mentions.items():
-                    if isinstance(value, dict):
-                        candidates.append({"uid": key, **value})
-                    elif isinstance(value, str):
-                        candidates.append({"uid": key, "name": value})
-                    else:
-                        candidates.append(value)
-                for collection_key in ("users", "items", "data", "mentions"):
-                    nested = raw_mentions.get(collection_key)
-                    if isinstance(nested, (list, tuple)):
-                        candidates.extend(nested)
-        elif isinstance(raw_mentions, (list, tuple)):
-            candidates.extend(raw_mentions)
+        """Resolve only a structured Anarchy mention or a verified reply author.
 
-        for item in candidates:
-            target = self._mention_target_from_object(item)
-            if target:
-                return target["uid"], target["name"][:80]
+        Plain text, visible @labels, and nickname similarity are never converted
+        into account identities. A missing Anarchy UID means there is no target.
+        """
+        targets = self._structured_mention_targets(message)
+        if targets:
+            return targets[0]["uid"], targets[0]["name"][:80]
 
         reply_target = message.get("_stella_reply_target")
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
             target_name = str(reply_target.get("name") or target_uid).strip()
-            if target_uid:
+            if target_uid and target_uid not in self._stella_identity_ids():
                 return target_uid, target_name[:80]
-        for quoted in self._reply_reference_objects(message):
-            author = quoted.get("author") or quoted.get("sender") or quoted.get("user")
-            target = self._mention_target_from_object(author or quoted)
-            if target:
-                return target["uid"], target["name"][:80]
 
-        # Anarchy sometimes includes a visible @nickname but omits structured mentions.
-        raw_content = str(message.get("content") or message.get("text") or message.get("body") or "")
-        normalized_content = self._normalize_member_label(raw_content)
-        resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
-        if normalized_content and callable(resolver):
-            matches = resolver(normalized_content)
-            if len(matches) == 1:
-                return matches[0]["uid"], matches[0]["nickname"][:80]
+        for reference in self._reply_reference_objects(message):
+            author = (
+                reference.get("author") or reference.get("sender")
+                or reference.get("user") or reference.get("member")
+            )
+            target = self._mention_target_from_object(author or reference)
+            if target and target["uid"] not in self._stella_identity_ids():
+                return target["uid"], target["name"][:80]
         return None
 
     @staticmethod
@@ -3047,17 +3095,6 @@ class StellaBot:
             r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean_args,
         )
-        if target is None and amount_match is not None:
-            # Anarchy can omit structured mentions. Resolve the explicit @label
-            # from command arguments against registered nicknames, never guess.
-            recipient_text = clean_args[:amount_match.start()].strip()
-            if recipient_text.startswith("@"):
-                visible_label = self._normalize_member_label(recipient_text[1:].strip())
-                resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
-                if visible_label and callable(resolver):
-                    matches = resolver(visible_label)
-                    if len(matches) == 1:
-                        target = (matches[0]["uid"], matches[0]["nickname"][:80])
         if not target or not amount_match:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
@@ -3626,6 +3663,7 @@ class StellaBot:
             if part.strip()
         ]
         mentions = self._mention_targets(message, uid)
+        explicit_mentions = self._structured_mention_targets(message, uid)
 
         def clean_label(value: Any) -> str:
             value = "".join(
@@ -3645,26 +3683,22 @@ class StellaBot:
             if normalized in {"yo", "mi", "me"} or normalized == self._normalize_member_label(name):
                 return {"uid": str(uid), "name": clean_label(name) or "Usuario"}
 
-            for target in mentions:
-                if normalized in {
-                    self._normalize_member_label(target.get("name")),
-                    self._normalize_member_label(target.get("uid")),
-                }:
-                    return {"uid": str(target["uid"]), "name": clean_label(target["name"])}
-
-            resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
-            if callable(resolver):
-                matches = resolver(normalized)
-                if len(matches) == 1:
-                    return {
-                        "uid": str(matches[0]["uid"]),
-                        "name": clean_label(matches[0].get("nickname") or visible),
-                    }
-
-            # Bare names remain available for fictional characters and OCs.
-            # An explicit @label, however, must identify a real Anarchy account.
             if explicit_mention:
-                return None
+                # The visible @label must match an identity supplied by Anarchy.
+                # Never search the member database for partial nickname matches.
+                matches = [
+                    target for target in explicit_mentions
+                    if normalized in {
+                        self._normalize_member_label(target.get("name")),
+                        self._normalize_member_label(target.get("uid")),
+                    }
+                ]
+                if len(matches) != 1:
+                    return None
+                return {"uid": str(matches[0]["uid"]), "name": visible}
+
+            # Plain text is a label, not an account mention. It remains literal
+            # even when it happens to resemble part of a member's nickname.
             return {"uid": "", "name": visible}
 
         pair: list[dict[str, str]] = []
