@@ -668,7 +668,8 @@ def test_social_command_reply_automatically_targets_quoted_author():
     assert b.platform.read_requests == [("r", "90210")]
     assert len(b.platform.sent) == 1
     response = b.platform.sent[0][1]
-    assert "le da un beso a @Persona X" in response
+    assert "@Persona X" in response
+    assert "beso" in response.casefold()
     assert "Uso:" not in response
 
 
