@@ -103,3 +103,34 @@ def test_qdrant_economy_bootstraps_and_restores_exact_unbounded_balances(tmp_pat
     assert second_memory.ready is True
     memory.close()
     second_memory.close()
+
+
+class EmbeddingFallbackEconomyClient:
+    def __init__(self):
+        self.keys = []
+
+    def post(self, url, *, headers=None, json=None):
+        self.keys.append(headers["x-goog-api-key"])
+        request = httpx.Request("POST", url)
+        if len(self.keys) == 1:
+            return httpx.Response(401, request=request, json={"error": {"message": "invalid key"}})
+        return httpx.Response(
+            200, request=request,
+            json={"embedding": {"values": [0.5] * 768}},
+        )
+
+
+def test_economy_semantic_embedding_falls_back_to_other_google_key(monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
+    monkeypatch.setenv("GEMINI_EMBEDDING_API_KEY", "invalid-dedicated")
+    monkeypatch.setenv("GOOGLE_API_KEY", "valid-google")
+    client = EmbeddingFallbackEconomyClient()
+    memory = QdrantEconomyMemory(client=client)
+
+    vector = memory._embed_summary("evento económico de prueba")
+
+    assert vector == [0.5] * 768
+    assert client.keys == ["invalid-dedicated", "valid-google"]
+    assert memory.gemini_key == "valid-google"
+    memory.close()
