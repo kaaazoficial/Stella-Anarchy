@@ -378,9 +378,17 @@ async def metrics_endpoint(request: Request):
         supplied = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         if not hmac.compare_digest(expected, supplied):
             raise HTTPException(status_code=401, detail="Unauthorized")
+    ai_core = getattr(bot, "ai_core", None)
+    provider_usage = []
+    if ai_core is not None:
+        try:
+            provider_usage = ai_core.provider_usage_snapshot()
+        except Exception as exc:
+            log.warning("AI provider usage metrics failed (%s).", type(exc).__name__)
     body, content_type = render_prometheus_metrics(
         METRICS,
         uptime_seconds=time.monotonic() - PROCESS_STARTED_AT,
+        provider_usage=provider_usage,
     )
     return Response(content=body, media_type=content_type)
 
