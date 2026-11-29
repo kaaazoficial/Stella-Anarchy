@@ -75,8 +75,9 @@ def test_payment_rejects_zero_and_negative_amounts_without_transfer():
 
 def test_payment_success_reports_updated_balance():
     class PaymentStore:
-        def transfer_points(self, sender, target, amount):
+        def transfer_points(self, sender, target, amount, *, operation_id=None):
             assert (sender, target, amount) == ("sender", "target", 25)
+            assert operation_id is None
             return "ok"
 
         def points_balance(self, uid):
