@@ -14,9 +14,26 @@ def get_gemini_api_key() -> str:
     return os.getenv("GOOGLE_API_KEY", "").strip() or os.getenv("GEMINI_API_KEY", "").strip()
 
 
+def get_gemini_embedding_api_keys() -> list[tuple[str, str]]:
+    """Return unique Gemini keys in embedding-first order for safe auth fallback."""
+    candidates = (
+        ("GEMINI_EMBEDDING_API_KEY", os.getenv("GEMINI_EMBEDDING_API_KEY", "").strip()),
+        ("GOOGLE_API_KEY", os.getenv("GOOGLE_API_KEY", "").strip()),
+        ("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "").strip()),
+    )
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for source, key in candidates:
+        if key and key not in seen:
+            seen.add(key)
+            result.append((source, key))
+    return result
+
+
 def get_gemini_embedding_api_key() -> str:
     """Allow semantic embeddings to use a dedicated key without changing chat."""
-    return os.getenv("GEMINI_EMBEDDING_API_KEY", "").strip() or get_gemini_api_key()
+    keys = get_gemini_embedding_api_keys()
+    return keys[0][1] if keys else ""
 
 
 class StellaSettings(BaseSettings):
