@@ -1185,11 +1185,11 @@ class StellaBot:
             return
         try:
             await self.shared_state.set_setting(_GLOBAL_CHAT_SILENCE_KEY, "1")
+            expires_at = int(time.time()) + GLOBAL_CHAT_SILENCE_MAX_SECONDS
             await self.shared_state.set_setting(
-                _GLOBAL_CHAT_SILENCE_EXPIRY_KEY,
-                str(int(time.time()) + GLOBAL_CHAT_SILENCE_MAX_SECONDS),
+                _GLOBAL_CHAT_SILENCE_EXPIRY_KEY, str(expires_at)
             )
-            self._cache_global_chat_silence(True)
+            self._cache_global_chat_silence(True, expires_at)
         except Exception as exc:
             log.warning("Unable to persist global chat silence (%s).", type(exc).__name__)
             _audit_admin_operation("global_silence_failed", room_id, True)
