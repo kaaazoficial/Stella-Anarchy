@@ -409,3 +409,47 @@ async def test_ship_resolves_explicit_anarchy_mention_by_uid_metadata_only():
     )
 
     assert "Sender + TargetLabel" in sent[0]
+
+
+def test_single_recipient_resolution_excludes_message_author_from_mentions():
+    bot = _mention_test_bot()
+    message = {
+        "author": {"uid": "account-1", "nickname": "Sender"},
+        "mentions": [
+            {"uid": "account-1", "nickname": "Sender"},
+            {"uid": "account-2", "nickname": "Target"},
+        ],
+    }
+
+    assert bot._mentioned_user(message) == ("account-2", "Target")
+
+
+def test_stella_mention_detection_supports_uid_indexed_anarchy_payload():
+    bot = _mention_test_bot()
+    assert bot._is_stella_mentioned({
+        "mentions": {"users": {"stella-uid": {"nickname": "Bot account"}}}
+    })
+
+
+@pytest.mark.asyncio
+async def test_ship_pairs_two_structured_anarchy_mentions_by_exact_labels():
+    from types import SimpleNamespace
+
+    sent = []
+    bot = _mention_test_bot()
+    bot.settings = SimpleNamespace(command_prefix="!")
+    bot.store = SimpleNamespace()
+
+    async def reply(_room, content, _message):
+        sent.append(content)
+
+    bot._reply = reply
+    await bot._ship(
+        "room", "sender", "Sender", "@TargetOne + @TargetTwo",
+        {"mentions": [
+            {"uid": "account-1", "nickname": "TargetOne"},
+            {"uid": "account-2", "nickname": "TargetTwo"},
+        ]},
+    )
+
+    assert "TargetOne + TargetTwo" in sent[0]
