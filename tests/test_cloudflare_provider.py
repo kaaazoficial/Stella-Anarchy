@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from stella.ai_core import StellaAICore
+from stella.ai_core import StellaAICore, _provider_error_fields
 
 
 def test_cloudflare_is_second_fallback_after_gemini(monkeypatch):
@@ -77,9 +77,13 @@ def test_cloudflare_gateway_uses_bearer_secret_and_chat_completion_shape(monkeyp
     result = asyncio.run(
         core._request_json_with_provider(
             "Instrucciones de Stella",
-            [{"role": "user", "content": "Hola"}],
+            [
+                {"role": "user" if index % 2 == 0 else "assistant", "content": f"Mensaje {index}"}
+                for index in range(30)
+            ],
             fake_request,
             response_mode="action",
+            max_input_messages=100,
             max_output_tokens=256,
         )
     )
@@ -94,6 +98,20 @@ def test_cloudflare_gateway_uses_bearer_secret_and_chat_completion_shape(monkeyp
     assert "objeto JSON válido" in captured["json"]["messages"][0]["content"]
     assert captured["json"]["max_completion_tokens"] == 256
     assert captured["json"]["response_format"] == {"type": "json_object"}
+    # The system prompt plus 23 history turns fit the gateway's 24-message cap.
+    assert len(captured["json"]["messages"]) == 24
+    assert captured["json"]["messages"][-1]["content"] == "Mensaje 29"
+
+
+def test_flat_cloudflare_errors_are_extracted_for_diagnostics():
+    class FakeResponse:
+        @staticmethod
+        def json():
+            return {"error": "invalid_message_role"}
+
+    assert _provider_error_fields(FakeResponse()) == (
+        "invalid_message_role", "", "",
+    )
 
 
 def test_cloudflare_is_attempted_immediately_after_gemini_fails(monkeypatch):

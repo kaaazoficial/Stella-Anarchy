@@ -102,7 +102,29 @@ test("inference rejects invalid message roles before calling the model", async (
     messages: [{ role: "tool", content: "do something" }],
   }), env);
   assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_message_role" });
   assert.equal(aiCalls, 0);
+});
+
+test("inference accepts a Stella system prompt larger than the former 18 KB limit", async () => {
+  let captured;
+  const longPrompt = "S".repeat(20_000);
+  const env = gatewayEnv({
+    AI: {
+      run: async (model, input) => {
+        captured = { model, input };
+        return { response: '{"answer":"ok"}' };
+      },
+    },
+  });
+  const response = await worker.fetch(inferRequest({
+    messages: [
+      { role: "system", content: longPrompt },
+      { role: "user", content: "Hola" },
+    ],
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal(captured.input.messages[0].content.length, 20_000);
 });
 
 test("inference rejects oversized request bodies", async () => {

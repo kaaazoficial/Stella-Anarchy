@@ -1,8 +1,8 @@
 const MODEL_DEFAULT = "@cf/zai-org/glm-4.7-flash";
-const GATEWAY_VERSION = "2026-11-29.1";
+const GATEWAY_VERSION = "2026-11-29.2";
 const MAX_BODY_BYTES = 96 * 1024;
 const MAX_MESSAGES = 24;
-const MAX_MESSAGE_CHARS = 18_000;
+const MAX_MESSAGE_CHARS = MAX_BODY_BYTES;
 const encoder = new TextEncoder();
 
 function json(data, status = 200) {
@@ -31,22 +31,33 @@ function isAuthorized(request, env) {
 }
 
 function normalizeMessages(value) {
-  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_MESSAGES) return null;
+  if (!Array.isArray(value)) return { error: "invalid_messages_array" };
+  if (value.length < 1 || value.length > MAX_MESSAGES) {
+    return { error: "invalid_message_count" };
+  }
   const messages = [];
-  let totalChars = 0;
   for (const item of value) {
-    if (!item || typeof item !== "object") return null;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { error: "invalid_message_entry" };
+    }
     const role = String(item.role ?? "");
-    if (!["system", "user", "assistant"].includes(role)) return null;
-    if (typeof item.content !== "string" || !item.content.trim()) return null;
+    if (!["system", "user", "assistant"].includes(role)) {
+      return { error: "invalid_message_role" };
+    }
+    if (typeof item.content !== "string") {
+      return { error: "invalid_message_content" };
+    }
     const content = item.content;
-    if (content.length > MAX_MESSAGE_CHARS) return null;
-    totalChars += content.length;
-    if (totalChars > MAX_BODY_BYTES / 2) return null;
+    if (!content.trim()) return { error: "empty_message_content" };
+    if (content.length > MAX_MESSAGE_CHARS) {
+      return { error: "message_too_large" };
+    }
     messages.push({ role, content });
   }
-  if (!messages.some((item) => item.role === "user")) return null;
-  return messages;
+  if (!messages.some((item) => item.role === "user")) {
+    return { error: "missing_user_message" };
+  }
+  return { messages };
 }
 
 function extractText(result) {
@@ -103,8 +114,9 @@ export default {
       return json({ error: "invalid_json" }, 400);
     }
 
-    const messages = normalizeMessages(payload?.messages);
-    if (!messages) return json({ error: "invalid_messages" }, 400);
+    const normalized = normalizeMessages(payload?.messages);
+    if (!normalized.messages) return json({ error: normalized.error }, 400);
+    const { messages } = normalized;
     const model = String(env.AI_MODEL || MODEL_DEFAULT).slice(0, 120);
     const maxCompletionTokens = boundedInteger(
       payload.max_completion_tokens ?? payload.max_tokens,

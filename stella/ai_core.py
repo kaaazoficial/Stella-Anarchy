@@ -373,6 +373,15 @@ def _provider_error_fields(response: Any) -> tuple[str, str, str]:
             code = str(error_data.get("code") or "")[:80]
             error_type = str(error_data.get("type") or "")[:80]
             message = str(error_data.get("message") or "")[:240]
+        elif isinstance(error_data, str):
+            # Cloudflare Worker returns compact errors as {"error": "code"}.
+            code = error_data[:80]
+            detail = payload.get("message") if isinstance(payload, dict) else None
+            message = str(detail or "")[:240] if isinstance(detail, str) else ""
+        elif isinstance(payload, dict):
+            code = str(payload.get("code") or "")[:80]
+            error_type = str(payload.get("type") or "")[:80]
+            message = str(payload.get("message") or "")[:240]
     except Exception:
         pass
     return code, error_type, message
@@ -2355,11 +2364,14 @@ class StellaAICore:
             if not self.is_groq or self.uses_groq_strict_schema
             else {"type": "json_object"}
         )
-        message_limit = (
+        requested_message_limit = (
             max(1, min(100, int(max_input_messages)))
             if max_input_messages is not None
             else self.memory_turns * 2 + 1
         )
+        # The Worker receives one additional system message and enforces a
+        # 24-message hard limit. Clamp history before serializing the request.
+        message_limit = min(requested_message_limit, 23) if self.is_cloudflare else requested_message_limit
         candidate_messages = [
             {"role": turn["role"], "content": str(turn["content"])}
             for turn in messages[-message_limit:]
