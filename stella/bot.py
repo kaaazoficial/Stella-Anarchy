@@ -3634,7 +3634,10 @@ class StellaBot:
             )
             return re.sub(r"\s+", " ", value).strip().strip(",;")
 
+        ambiguous_nickname = False
+
         def resolve_label(label: str) -> dict[str, str] | None:
+            nonlocal ambiguous_nickname
             raw = clean_label(label)
             explicit_mention = raw.startswith("@")
             visible = raw.lstrip("@").strip()
@@ -3660,6 +3663,7 @@ class StellaBot:
                     # the resolved Anarchy UID is only the stable identity key.
                     return {"uid": str(matches[0]["uid"]), "name": visible}
                 if len(matches) > 1:
+                    ambiguous_nickname = True
                     return None
 
             # Never infer an account from a one-character/substring accident.
@@ -3711,6 +3715,13 @@ class StellaBot:
             ]
         elif len(parts) == 2:
             resolved = [resolve_label(part) for part in parts]
+            if ambiguous_nickname:
+                await self._reply(
+                    room_id,
+                    "Ese nombre coincide con varias cuentas de Anarchy. Usa una mención real para elegir a la persona correcta.",
+                    message,
+                )
+                return
             if any(item is None for item in resolved):
                 await self._reply(
                     room_id,
