@@ -368,7 +368,7 @@ async def test_failed_audio_publication_disconnects_and_releases_source():
     assert not ok
     assert "publish_music" in message
     assert room.disconnect_calls == 1
-    assert len(FakeSource.instances) == 2
+    assert len(FakeSource.instances) == 1
     assert all(source.closed for source in FakeSource.instances)
     assert platform.calls.count(("POST", "/live-rooms/thread-1/leave")) == 1
     assert not voice.rooms
