@@ -79,6 +79,9 @@ def test_room_wide_invitation_can_trigger_stella_without_presence_command():
     bot.ai = SimpleNamespace(ask=AsyncMock(return_value="Yo probaría con una película de misterio."))
     bot._room_history_prompt = AsyncMock(side_effect=lambda room, uid, prompt, message: prompt)
     bot._reply = AsyncMock()
+    # Isolate this test from the persistent global mute control. Production
+    # instances always have Qdrant-backed shared_state.
+    bot._global_chat_silenced = AsyncMock(return_value=False)
 
     async def scenario():
         await bot._maybe_proactive_reply(
