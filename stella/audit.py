@@ -53,7 +53,7 @@ _PRIVATE_FIELDS = frozenset({
     "actor_uid", "actor_name",
 })
 
-_MAX_AUDIT_CONTENT_CHARS = 2000
+_MAX_AUDIT_CONTENT_CHARS = 10000
 
 
 def _local_event_time(value: Any) -> tuple[str | None, str | None]:
@@ -91,12 +91,6 @@ def redact_secrets(value: Any) -> str:
     return text
 
 
-def _content_logging_enabled() -> bool:
-    """Never place raw member messages or identifiers in application logs."""
-    return False
-
-
-
 def _one_line(value: Any, *, limit: int) -> str:
     """Make a safe, compact value suitable for a single transcript log line."""
     text = redact_secrets(value).replace("\r\n", "\n").replace("\r", "\n")
@@ -106,7 +100,7 @@ def _one_line(value: Any, *, limit: int) -> str:
 
 
 def _log_chat_message(
-    event: str, fields: dict[str, Any], *, keep_content: bool, fallback_time: str
+    event: str, fields: dict[str, Any], *, fallback_time: str
 ) -> None:
     """Render chat activity as a readable transcript instead of a metadata-heavy JSON blob."""
     source_time = (
@@ -127,21 +121,21 @@ def _log_chat_message(
 
     if event == "chat.message.out":
         author = "Stella"
-    elif keep_content:
-        author = _one_line(fields.get("actor_name") or fields.get("nickname") or "Usuario", limit=80)
     else:
-        author = "Usuario"
+        # Display names make the transcript useful; private account IDs are
+        # deliberately never included in these log lines.
+        author = _one_line(
+            fields.get("actor_name") or fields.get("nickname") or "Usuario",
+            limit=80,
+        )
 
-    if keep_content:
-        raw_content = str(fields.get("content") or fields.get("text") or "")
-        safe_content = redact_secrets(raw_content)
-        content = _one_line(safe_content, limit=_MAX_AUDIT_CONTENT_CHARS)
-        if not content:
-            content = "[mensaje sin texto]"
-        if len(safe_content) > _MAX_AUDIT_CONTENT_CHARS:
-            content += " … [recortado]"
-    else:
-        content = "[contenido omitido]"
+    raw_content = str(fields.get("content") or fields.get("text") or "")
+    safe_content = redact_secrets(raw_content)
+    content = _one_line(safe_content, limit=_MAX_AUDIT_CONTENT_CHARS)
+    if not content:
+        content = "[mensaje sin texto o adjunto]"
+    if len(safe_content) > _MAX_AUDIT_CONTENT_CHARS:
+        content += " … [recortado]"
 
     if any(fields.get(key) for key in (
         "reply_message_id", "reply_to_message_id", "reply_to_message_id",
@@ -153,7 +147,7 @@ def _log_chat_message(
     log.info("%s %s | %s | %s: %s", prefix, timestamp, room, author, content)
 
 def audit_event(event: str, **fields: Any) -> None:
-    """Write structured operational events without retaining raw chat or member identifiers."""
+    """Log chat transcripts and structured operational events with secrets redacted."""
     payload: dict[str, Any] = {
         "event": str(event),
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -168,9 +162,8 @@ def audit_event(event: str, **fields: Any) -> None:
         "anarchy_webhook_secret", "qdrant_api_key", "webhook_secret",
         "token", "secret", "password",
     }
-    keep_content = _content_logging_enabled()
     if str(event) in {"chat.message.in", "chat.message.out", "chat.message.edited"}:
-        _log_chat_message(str(event), fields, keep_content=keep_content, fallback_time=payload["timestamp"])
+        _log_chat_message(str(event), fields, fallback_time=payload["timestamp"])
         return
     for key, value in fields.items():
         if value is None:
@@ -180,11 +173,7 @@ def audit_event(event: str, **fields: Any) -> None:
         if normalized in never_log:
             continue
         if normalized in {"actor_uid", "actor_name", "message_id", "messageid"}:
-            if keep_content:
-                output_key = "message_id" if normalized == "messageid" else field
-                max_length = 120 if normalized == "actor_name" else 160
-                payload[output_key] = redact_secrets(value)[:max_length]
-            elif normalized in {"message_id", "messageid"}:
+            if normalized in {"message_id", "messageid"}:
                 payload["message_reference_present"] = bool(value)
             continue
         if normalized in _PRIVATE_FIELDS:
@@ -192,20 +181,15 @@ def audit_event(event: str, **fields: Any) -> None:
         if normalized in {"content", "text"}:
             raw_text = str(value or "")
             payload["content_length"] = len(raw_text)
-            payload["content_logged"] = keep_content
-            if keep_content:
-                safe_text = redact_secrets(raw_text)
-                payload["content"] = safe_text[:_MAX_AUDIT_CONTENT_CHARS]
-                payload["content_truncated"] = len(safe_text) > _MAX_AUDIT_CONTENT_CHARS
-                payload["content_redacted"] = safe_text != raw_text
+            # Non-chat operational events retain metadata only. Full text is
+            # reserved for the dedicated chat transcript path above.
+            payload["content_logged"] = False
             continue
         if normalized in {
             "reply_message_id", "replymessageid",
             "reply_to_message_id", "replytomessageid", "reply_id",
         }:
             payload["has_reply"] = bool(value)
-            if keep_content:
-                payload["reply_to_message_id"] = redact_secrets(value)[:160]
             continue
         if normalized == "mentions":
             try:
