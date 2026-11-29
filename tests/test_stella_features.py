@@ -293,10 +293,10 @@ def _mention_test_bot():
 def test_anarchy_mention_parser_uses_structured_uid_not_visible_text():
     bot = _mention_test_bot()
     message = {
-        "content": "!ship Bunny y Nicole",
+        "content": "!ship PersonOne y PersonTwo",
         "mentions": [
-            {"user": {"uid": "account-1", "nickname": "Bunny"}},
-            {"member": {"userId": "account-2", "displayName": "Nicole"}},
+            {"user": {"uid": "account-1", "nickname": "PersonOne"}},
+            {"member": {"userId": "account-2", "displayName": "PersonTwo"}},
         ],
     }
 
@@ -304,7 +304,7 @@ def test_anarchy_mention_parser_uses_structured_uid_not_visible_text():
         {"uid": "account-1", "name": "Bunny"},
         {"uid": "account-2", "name": "Nicole"},
     ]
-    assert bot._mentioned_user({"content": "Nicole"}) is None
+    assert bot._mentioned_user({"content": "UnknownLabel"}) is None
 
 
 def test_anarchy_mention_parser_handles_uid_indexed_and_nested_payloads():
@@ -358,11 +358,11 @@ def test_single_recipient_resolution_rejects_ambiguous_multiple_mentions():
 def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
     store = Store(tmp_path / "mention-exact.sqlite3")
     store.initialize()
-    store.touch_user("uid-l", "L")
-    store.touch_user("uid-nicole", "LADY_NICOLE")
+    store.touch_user("uid-short", "A")
+    store.touch_user("uid-long", "ALPHA_MEMBER")
 
-    assert store.find_user_by_normalized_nickname("Nicole") == []
-    assert store.find_user_by_normalized_nickname("L") == [{"uid": "uid-l", "nickname": "L"}]
+    assert store.find_user_by_normalized_nickname("Alpha") == []
+    assert store.find_user_by_normalized_nickname("A") == [{"uid": "uid-short", "nickname": "A"}]
     assert store.find_user_by_normalized_nickname("LADYNICOLE") == [
         {"uid": "uid-nicole", "nickname": "LADY_NICOLE"}
     ]
@@ -382,12 +382,12 @@ async def test_ship_keeps_unmarked_names_literal_and_never_resolves_them_to_acco
     bot._reply = reply
 
     await bot._ship(
-        "room", "sender", "Sender", "Bunny y Nicole",
-        {"mentions": [{"uid": "unrelated-account", "nickname": "L"}]},
+        "room", "sender", "Sender", "PersonOne y PersonTwo",
+        {"mentions": [{"uid": "unrelated-account", "nickname": "UnrelatedLabel"}]},
     )
 
-    assert "Bunny + Nicole" in sent[0]
-    assert "L" not in sent[0]
+    assert "PersonOne + PersonTwo" in sent[0]
+    assert "UnrelatedLabel" not in sent[0]
 
 
 @pytest.mark.asyncio
@@ -404,8 +404,8 @@ async def test_ship_resolves_explicit_anarchy_mention_by_uid_metadata_only():
     bot._reply = reply
 
     await bot._ship(
-        "room", "sender", "Sender", "@VisibleName",
-        {"mentions": [{"user": {"uid": "actual-account-uid", "nickname": "VisibleName"}}]},
+        "room", "sender", "Sender", "@TargetLabel",
+        {"mentions": [{"user": {"uid": "actual-account-uid", "nickname": "TargetLabel"}}]},
     )
 
-    assert "Sender + VisibleName" in sent[0]
+    assert "Sender + TargetLabel" in sent[0]
