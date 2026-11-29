@@ -1767,7 +1767,8 @@ class StellaBot:
             await self._ai_assist(room_id, uid, name, prompt, message)
 
     def _stella_identity_ids(self) -> set[str]:
-        identity = getattr(self.platform, "identity", {}) or {}
+        platform = getattr(self, "platform", None)
+        identity = getattr(platform, "identity", {}) or {}
         if not isinstance(identity, dict):
             return set()
         return {str(identity.get(k) or "").strip() for k in ("uid", "userId", "id", "botId", "bot_id") if str(identity.get(k) or "").strip()}
