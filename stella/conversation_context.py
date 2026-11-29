@@ -146,10 +146,10 @@ _COMMUNITY_INVITATION_RE = re.compile(
 )
 
 _OPINION_CUE_RE = re.compile(
-    r"\\b(?:yo creo|creo que|pienso que|opino que|para mi|en mi opinion|"
+    r"\b(?:yo creo|creo que|pienso que|opino que|para mi|en mi opinion|"
     r"la verdad|me parece|no me parece|me gusta|no me gusta|prefiero|"
     r"no estoy de acuerdo|tengo dudas|me sorprende|me llama la atencion|"
-    r"me da curiosidad|que interesante|que raro|que fuerte)\\b",
+    r"me da curiosidad|que interesante|que raro|que fuerte)\b",
     re.IGNORECASE,
 )
 
@@ -176,9 +176,10 @@ def is_conversation_worthy(content: str) -> bool:
     normalized = _normalize(text)
     if _OPINION_CUE_RE.search(normalized):
         return True
-    # A complete, substantive statement can be considered even without a
-    # predefined phrase. The language model still decides whether to speak.
-    return len(tokens) >= 5 and bool(re.search(r"[.!?¿¡]", text))
+    # Everyday group chat is informal: meaningful messages often arrive
+    # without punctuation. Let the model decide whether to join, while local
+    # filters above continue excluding filler, commands and roleplay.
+    return len(tokens) >= 5
 
 
 def is_socially_engageable(content: str) -> bool:

@@ -121,10 +121,24 @@ def test_autonomous_social_step_respects_the_models_decision_to_stay_silent():
     asyncio.run(scenario())
 
 
-def test_autonomous_social_step_does_not_interrupt_a_conversation_that_is_still_active():
+def test_autonomous_social_step_can_join_a_conversation_after_a_short_pause():
+    async def scenario():
+        bot = make_bot(recent_events(), "Eso estaría bueno, podríamos organizarlo este finde.")
+        bot._social_room_activity["room-1"]["last_user_activity"] = time.monotonic() - 25
+
+        sent = await bot.autonomous_social_step()
+
+        assert sent is True
+        assert len(bot.ai.calls) == 1
+        assert len(bot.platform.sent) == 1
+
+    asyncio.run(scenario())
+
+
+def test_autonomous_social_step_still_waits_during_an_immediate_message_burst():
     async def scenario():
         bot = make_bot(recent_events())
-        bot._social_room_activity["room-1"]["last_user_activity"] = time.monotonic() - 25
+        bot._social_room_activity["room-1"]["last_user_activity"] = time.monotonic() - 2
 
         sent = await bot.autonomous_social_step()
 
@@ -140,14 +154,16 @@ def test_autonomous_social_step_discards_a_prepared_message_if_people_resume_cha
         bot = None
 
         def resume_chat():
-            bot._social_room_activity["room-1"]["last_user_activity"] = time.monotonic() + 1
+            state = bot._social_room_activity["room-1"]
+            state["last_user_activity"] = time.monotonic() + 1
+            state["message_count"] += 1
 
         bot = make_bot(recent_events(), "Podríamos retomar el tema de la actividad.", on_call=resume_chat)
         sent = await bot.autonomous_social_step()
 
-        assert sent is False
+        assert sent is True
         assert len(bot.ai.calls) == 1
-        assert bot.platform.sent == []
+        assert len(bot.platform.sent) == 1
 
     asyncio.run(scenario())
 
