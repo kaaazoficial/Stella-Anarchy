@@ -17,6 +17,42 @@ from stella.audit import audit_event
 log = logging.getLogger("stella.platform")
 
 
+# Keep a safety margin below Anarchy's 2,000-character message ceiling.
+MAX_MESSAGE_CHARS = 1900
+
+
+def split_message_content(content: str, max_chars: int = MAX_MESSAGE_CHARS) -> list[str]:
+    """Split normalized chat text into complete, ordered chunks without data loss.
+
+    Prefer paragraph/word boundaries, but split long unbroken strings when needed.
+    The returned chunks preserve every character from the normalized input.
+    """
+    if max_chars < 1:
+        raise ValueError("max_chars must be positive")
+
+    text = normalize_message_text(str(content or ""))
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: list[str] = []
+    start = 0
+    while start < len(text):
+        end = min(start + max_chars, len(text))
+        if end < len(text):
+            newline_at = text.rfind("\\n", start + 1, end)
+            space_at = text.rfind(" ", start + 1, end)
+            boundary = max(newline_at, space_at)
+            # Avoid creating tiny blocks just because the next whitespace is
+            # very early in the current window.
+            if boundary >= start + max_chars // 2:
+                end = boundary + 1
+
+        chunks.append(text[start:end])
+        start = end
+
+    return chunks
+
+
 class AnarchyClient:
     """Small client for the documented Anarchy bot API."""
 
@@ -224,11 +260,9 @@ class AnarchyClient:
         buttons: list[dict[str, str]] | None = None,
         return_message_id: bool = False,
     ) -> bool | str:
-        """Send a paced Anarchy message; optionally return its ID for interactive buttons."""
+        """Send one message or split long text into ordered, rate-limited blocks."""
         room_id = str(thread_id)
-        body: dict[str, Any] = {"content": normalize_message_text(content)[:1900]}
-        if reply_id:
-            body["replyMessageId"] = reply_id
+        chunks = split_message_content(content)
         if buttons is not None:
             if len(buttons) > 5 or any(
                 not isinstance(button, dict)
@@ -238,12 +272,23 @@ class AnarchyClient:
             ):
                 log.warning("Refusing invalid Anarchy button payload.")
                 return False
-            body["buttons"] = [
+            normalized_buttons = [
                 {"id": str(button["id"]), "label": str(button["label"])}
                 for button in buttons
             ]
+        else:
+            normalized_buttons = None
 
-        async with self._message_send_lock:
+        async def send_chunk(index: int, chunk: str) -> tuple[bool, str | None]:
+            chunk_reply_id = reply_id if index == 0 else None
+            body: dict[str, Any] = {"content": chunk}
+            if chunk_reply_id:
+                body["replyMessageId"] = chunk_reply_id
+            # Buttons belong to the final block so their message ID points to
+            # the completed response, not to an intermediate fragment.
+            if normalized_buttons is not None and index == len(chunks) - 1:
+                body["buttons"] = normalized_buttons
+
             for attempt in range(self._message_max_attempts):
                 cooldown = self._message_backoff_until - time.monotonic()
                 if cooldown > 0:
@@ -273,7 +318,7 @@ class AnarchyClient:
                             identity.get("nickname") or identity.get("displayName")
                             or identity.get("name") or "Stella"
                         ),
-                        reply_to_message_id=reply_id,
+                        reply_to_message_id=chunk_reply_id,
                         content=body.get("content", ""),
                     )
                     if message_id:
@@ -297,26 +342,36 @@ class AnarchyClient:
                                 or "Stella"
                             ),
                             message_id=message_id,
-                            reply_to_message_id=reply_id,
+                            reply_to_message_id=chunk_reply_id,
                             content=body.get("content", ""),
                             metadata={
                                 "origin": "anarchy.send_message",
                                 "buttons": body.get("buttons") or [],
+                                "chunk_index": index + 1,
+                                "chunk_count": len(chunks),
                             },
                         )
-                    if return_message_id:
-                        return message_id or False
-                    return True
+                    return True, message_id
 
                 if int(result.get("status") or 0) != 429:
-                    return False
+                    log.error(
+                        "Anarchy rejected message block %s/%s (HTTP %s); "
+                        "remaining blocks were not sent.",
+                        index + 1,
+                        len(chunks),
+                        result.get("status"),
+                    )
+                    return False, None
 
                 if attempt + 1 >= self._message_max_attempts:
                     log.error(
-                        "Anarchy rejected a message after %s attempts (HTTP 429).",
+                        "Anarchy rejected message block %s/%s after %s attempts "
+                        "(HTTP 429); remaining blocks were not sent.",
+                        index + 1,
+                        len(chunks),
                         self._message_max_attempts,
                     )
-                    return False
+                    return False, None
 
                 fallback = 2.0 * (2 ** attempt)
                 retry_delay = self._retry_after_seconds(
@@ -327,15 +382,30 @@ class AnarchyClient:
                     time.monotonic() + retry_delay,
                 )
                 log.warning(
-                    "Anarchy message rate limit reached; retrying in %.2f seconds "
-                    "(attempt %s/%s).",
+                    "Anarchy message rate limit reached; retrying block %s/%s "
+                    "in %.2f seconds (attempt %s/%s).",
+                    index + 1,
+                    len(chunks),
                     retry_delay,
                     attempt + 1,
                     self._message_max_attempts,
                 )
                 await asyncio.sleep(retry_delay)
 
-        return False
+            return False, None
+
+        last_message_id: str | None = None
+        async with self._message_send_lock:
+            for index, chunk in enumerate(chunks):
+                sent, message_id = await send_chunk(index, chunk)
+                if not sent:
+                    return False
+                if message_id:
+                    last_message_id = message_id
+
+        if return_message_id:
+            return last_message_id or False
+        return True
 
     async def edit_message(
         self, thread_id: str, message_id: str, *, remove_buttons: bool = True
