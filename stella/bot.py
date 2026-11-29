@@ -1773,20 +1773,14 @@ class StellaBot:
         return {str(identity.get(k) or "").strip() for k in ("uid", "userId", "id", "botId", "bot_id") if str(identity.get(k) or "").strip()}
 
     def _is_stella_mentioned(self, message: dict[str, Any]) -> bool:
-        mentions = message.get("mentions") or []
-        if isinstance(mentions, dict):
-            mentions = mentions.get("users") or mentions.get("items") or list(mentions.values())
-        if not isinstance(mentions, (list, tuple)):
+        """Detect Stella only from a structured Anarchy account UID."""
+        identity_ids = self._stella_identity_ids()
+        if not identity_ids:
             return False
-        ids = self._stella_identity_ids()
-        for item in mentions:
-            if isinstance(item, str):
-                if item.strip().casefold() == "stella" or item.strip() in ids:
-                    return True
-            elif isinstance(item, dict):
-                name = str(item.get("nickname") or item.get("displayName") or item.get("username") or item.get("name") or "").strip().casefold()
-                item_ids = {str(item.get(k) or "").strip() for k in ("uid", "userId", "user_id", "id", "botId", "bot_id") if str(item.get(k) or "").strip()}
-                if name in {"stella", "@stella"} or bool(item_ids & ids):
+        for field in ("mentions", "mentionedUsers", "mentioned_users", "mention"):
+            for item in self._mention_payload_items(message.get(field)):
+                target = self._mention_target_from_object(item)
+                if target and target["uid"] in identity_ids:
                     return True
         return False
 
