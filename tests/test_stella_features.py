@@ -301,8 +301,8 @@ def test_anarchy_mention_parser_uses_structured_uid_not_visible_text():
     }
 
     assert bot._structured_mention_targets(message, "sender-uid") == [
-        {"uid": "account-1", "name": "Bunny"},
-        {"uid": "account-2", "name": "Nicole"},
+        {"uid": "account-1", "name": "PersonOne"},
+        {"uid": "account-2", "name": "PersonTwo"},
     ]
     assert bot._mentioned_user({"content": "UnknownLabel"}) is None
 
