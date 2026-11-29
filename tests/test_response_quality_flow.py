@@ -69,46 +69,10 @@ def test_global_chat_silence_fails_closed_and_caches_the_failure(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_room_wide_invitation_can_trigger_stella_without_presence_command():
-    bot = object.__new__(StellaBot)
-    bot._proactive_cooldown = {}
-    bot.consciousness = SimpleNamespace(
-        should_initiate=lambda text: True,
-        context=lambda room: "Estado interno simulado",
-    )
-    bot.ai = SimpleNamespace(ask=AsyncMock(return_value="Yo probaría con una película de misterio."))
-    bot._room_history_prompt = AsyncMock(side_effect=lambda room, uid, prompt, message: prompt)
-    bot.platform = SimpleNamespace(send_message=AsyncMock(return_value=True))
-    # Isolate this test from the persistent global mute control. Production
-    # instances always have Qdrant-backed shared_state.
-    bot._global_chat_silenced = AsyncMock(return_value=False)
-
-    async def scenario():
-        await bot._maybe_proactive_reply(
-            "room-1",
-            "member-1",
-            "Participante",
-            "¿Alguien conoce alguna buena película de misterio?",
-            {"messageId": "m-1"},
-        )
-        assert bot.ai.ask.await_count == 1
-        bot.platform.send_message.assert_awaited_once()
-        assert bot.platform.send_message.await_args.args[0] == "room-1"
-        assert "película de misterio" in bot.platform.send_message.await_args.args[1]
-        assert bot.ai.ask.await_args.kwargs["system"]
-
-        # The room cooldown suppresses a second unsolicited answer.
-        await bot._maybe_proactive_reply(
-            "room-1",
-            "member-2",
-            "Otra persona",
-            "¿Alguien conoce otra película?",
-            {"messageId": "m-2"},
-        )
-        assert bot.ai.ask.await_count == 1
-        assert bot.platform.send_message.await_count == 1
-
-    asyncio.run(scenario())
+def test_room_wide_invitation_does_not_create_a_proactive_entrypoint():
+    # Stella only responds to direct mentions, replies to her messages or commands.
+    # Ordinary room invitations are covered by the addressed-message integration tests.
+    assert not hasattr(StellaBot, "_maybe_proactive_reply")
 
 
 def test_playful_outage_fallback_saves_only_the_original_user_message():

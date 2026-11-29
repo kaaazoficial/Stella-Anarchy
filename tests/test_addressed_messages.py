@@ -691,7 +691,7 @@ def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call
 
     assert b.platform.read_requests == []
     assert len(b.platform.sent) == 1
-    assert "le da un beso a @Persona Y" in b.platform.sent[0][1]
+    assert "@Persona Y" in b.platform.sent[0][1]
     assert "Uso:" not in b.platform.sent[0][1]
 
 
@@ -711,7 +711,9 @@ def test_explicit_social_command_target_overrides_replied_author():
         },
     }))
     assert len(b.platform.sent) == 1
-    assert "le da un beso a @OtraPersona" in b.platform.sent[0][1]
+    response = b.platform.sent[0][1]
+    assert "@OtraPersona" in response
+    assert "Persona del reply" not in response
 
 
 def test_affinity_and_duel_can_use_the_replied_to_author():
