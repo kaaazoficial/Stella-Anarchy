@@ -3164,13 +3164,6 @@ class StellaBot:
             return
         target = self._mentioned_user(message)
         amount_match = re.search(r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$", clean)
-        if target is None and clean.casefold().startswith("@"):
-            label = clean[:amount_match.start()].strip()[1:] if amount_match else clean[1:].strip()
-            normalized = self._normalize_member_label(label)
-            resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
-            matches = resolver(normalized) if normalized and callable(resolver) else []
-            if len(matches) == 1:
-                target = (matches[0]["uid"], matches[0]["nickname"][:80])
         if not target:
             await self._reply(room_id, f"Uso: {prefix}quitarpuntos @usuario <cantidad> · {prefix}quitarpuntos @usuario todo · {prefix}quitarpuntos todos CONFIRMAR.", message)
             return
@@ -3210,14 +3203,6 @@ class StellaBot:
             flags=re.IGNORECASE,
         )
 
-        # Resolve an explicit @nickname first; a quoted author is only a fallback.
-        if target is None and clean.startswith("@"):
-            label = clean[:amount_match.start()].strip()[1:] if amount_match else clean[1:].strip()
-            normalized = self._normalize_member_label(label)
-            resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
-            matches = resolver(normalized) if normalized and callable(resolver) else []
-            if len(matches) == 1:
-                target = (matches[0]["uid"], matches[0]["nickname"][:80])
         if target is None:
             reply_target = message.get("_stella_reply_target")
             if isinstance(reply_target, dict) and reply_target.get("uid") and reply_target.get("name"):
@@ -3269,15 +3254,6 @@ class StellaBot:
             clean_args,
             re.IGNORECASE,
         )
-        if target is None and amount_match is not None:
-            recipient_text = clean_args[:amount_match.start()].strip()
-            if recipient_text.startswith("@"):
-                visible_label = self._normalize_member_label(recipient_text[1:].strip())
-                resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
-                if visible_label and callable(resolver):
-                    matches = await asyncio.to_thread(resolver, visible_label)
-                    if len(matches) == 1:
-                        target = (matches[0]["uid"], matches[0]["nickname"][:80])
         prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
         if not target or amount_match is None:
             await self._reply(
