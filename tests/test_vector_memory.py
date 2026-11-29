@@ -39,6 +39,8 @@ async def test_gemini_auth_failure_opens_circuit_and_stops_repeated_requests(mon
     monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
     monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
     monkeypatch.setenv("GEMINI_API_KEY", "gemini-test")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_EMBEDDING_API_KEY", raising=False)
 
     memory = VectorMemory()
     fake_client = UnauthorizedGeminiClient()
