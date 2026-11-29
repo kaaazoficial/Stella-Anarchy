@@ -2366,7 +2366,14 @@ class StellaBot:
         Plain text, visible @labels, and nickname similarity are never converted
         into account identities. A missing Anarchy UID means there is no target.
         """
-        targets = self._structured_mention_targets(message)
+        author = message.get("author") or message.get("sender") or {}
+        sender_uid = ""
+        if isinstance(author, dict):
+            sender_uid = str(
+                author.get("uid") or author.get("userId")
+                or author.get("user_id") or author.get("id") or ""
+            ).strip()
+        targets = self._structured_mention_targets(message, sender_uid)
         if len(targets) == 1:
             return targets[0]["uid"], targets[0]["name"][:80]
         if len(targets) > 1:
