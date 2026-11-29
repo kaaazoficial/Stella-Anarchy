@@ -630,3 +630,26 @@ def test_owner_grant_by_reply_ignores_unrelated_mention_metadata(tmp_path):
     assert store.points_balance("reply-target") == 10000
     assert store.points_balance("user-l") == 0
     assert "Destinatario" in bot.replies[-1]
+
+
+def test_owner_reply_grant_never_falls_back_to_unrelated_mention(tmp_path):
+    store = make_store(
+        tmp_path,
+        (("owner", "Dueño", 0), ("user-l", "L", 0)),
+    )
+    bot = make_bot(store)
+
+    async def unresolved_reply_target(room_id, message, requester_uid):
+        return None
+
+    bot._resolve_reply_target = unresolved_reply_target
+    message = {
+        "replyMessageId": "quoted-message",
+        "mentions": [{"uid": "user-l", "nickname": "L"}],
+    }
+    asyncio.run(
+        bot._command("room", "owner", "Dueño", "regalarpuntos 10", message)
+    )
+
+    assert store.points_balance("user-l") == 0
+    assert "No se entregaron puntos" in bot.replies[-1]
