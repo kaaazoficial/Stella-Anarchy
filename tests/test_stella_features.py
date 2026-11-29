@@ -387,3 +387,52 @@ async def test_ship_requires_explicit_anarchy_identity_for_at_mention():
     await bot._ship("room", "u1", "Ana", "@Fantasma + Luna", {})
 
     assert "No pude identificar" in sent[0]
+
+
+def test_ship_nickname_fragment_does_not_match_single_letter_inside_name(tmp_path: Path):
+    store = Store(tmp_path / "ship-nicknames.sqlite3")
+    store.initialize()
+    store.touch_user("uid-l", "L")
+    store.touch_user("uid-nicole", "LADY_NICOLE")
+
+    matches = store.find_users_by_nickname_fragment("Nicole")
+
+    assert matches == [{"uid": "uid-nicole", "nickname": "LADY_NICOLE"}]
+
+
+def test_ship_nickname_fragment_requires_three_characters_and_reports_ambiguity(tmp_path: Path):
+    store = Store(tmp_path / "ship-nickname-ambiguous.sqlite3")
+    store.initialize()
+    store.touch_user("uid-one", "LADY_NICOLE")
+    store.touch_user("uid-two", "NICOLE_2")
+
+    assert store.find_users_by_nickname_fragment("L") == []
+    assert len(store.find_users_by_nickname_fragment("Nicole")) == 2
+
+
+def test_ship_command_displays_typed_name_and_resolves_correct_account(tmp_path: Path):
+    import asyncio
+    from types import SimpleNamespace
+    from stella.bot import StellaBot
+
+    store = Store(tmp_path / "ship-command.sqlite3")
+    store.initialize()
+    store.touch_user("uid-l", "L")
+    store.touch_user("uid-nicole", "LADY_NICOLE")
+    sent = []
+
+    bot = object.__new__(StellaBot)
+    bot.settings = SimpleNamespace(command_prefix="!")
+    bot.store = store
+    bot._mention_targets = lambda _message, _uid: []
+
+    async def reply(_room, content, _message):
+        sent.append(content)
+
+    bot._reply = reply
+    asyncio.run(bot._ship("room", "uid-bunny", "Tester", "Bunny y Nicole", {}))
+
+    assert len(sent) == 1
+    assert "Bunny + Nicole" in sent[0]
+    assert "LADY_NICOLE" not in sent[0]
+    assert "uid-l" not in sent[0]
