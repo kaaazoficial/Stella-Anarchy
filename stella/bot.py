@@ -4,6 +4,7 @@ import asyncio
 import json
 import hashlib
 import logging
+import os
 import random
 import re
 import time
@@ -15,7 +16,7 @@ from typing import Any
 
 from stella.ai import StellaAI
 from stella.consciousness import StellaConsciousness
-from stella.conversation_context import is_clear_invitation, is_socially_engageable, select_conversation_events
+from stella.conversation_context import is_clear_invitation, is_conversation_worthy, is_socially_engageable, select_conversation_events
 from stella.vector_memory import VectorMemory
 from stella.room_archive import RoomArchive
 from stella.ai_memory import QdrantConversationMemory
@@ -53,6 +54,17 @@ _GLOBAL_CHAT_SILENCE_KEY = "chat_silence"
 _GLOBAL_CHAT_SILENCE_EXPIRY_KEY = "chat_silence_until"
 GLOBAL_CHAT_SILENCE_CACHE_SECONDS = 1.0
 GLOBAL_CHAT_SILENCE_MAX_SECONDS = 1800
+
+def _social_interval(name: str, default: float, minimum: float, maximum: float) -> float:
+    """Read a bounded autonomy interval; invalid environment values use safe defaults."""
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError, OverflowError):
+        value = default
+    if not value == value or value in (float("inf"), float("-inf")):
+        value = default
+    return max(minimum, min(maximum, value))
+
 
 _ARCHIVE_EVENT_TYPES = {
     "message": "chat.message.in",
@@ -718,9 +730,12 @@ class StellaBot:
                 "member_uids": set(),
                 "last_evaluated_at": 0.0,
                 "last_spoke_at": 0.0,
+                "message_count": 0,
+                "last_evaluated_message_count": 0,
             },
         )
         state["last_user_activity"] = now
+        state["message_count"] = int(state.get("message_count", 0)) + 1
         members = state.setdefault("member_uids", set())
         if isinstance(members, set):
             members.add(member)
@@ -783,6 +798,10 @@ class StellaBot:
                 "last_spoke_at": (
                     now_mono - max(0.0, spoke_age) if last_spoke_epoch > 0 else 0.0
                 ),
+                # Re-check restored rooms once; raw message content and member IDs
+                # are deliberately not persisted in the autonomy checkpoint.
+                "message_count": 1,
+                "last_evaluated_message_count": 0,
             }
         # A successful restore is a one-time startup operation. A failed read
         # may retry after five minutes; do not poll Qdrant on every 20s loop.
@@ -836,8 +855,23 @@ class StellaBot:
     async def autonomous_social_step(self, *, now: float | None = None) -> bool:
         """Give Stella a chance to start a conversation without a new mention or message."""
         clock = time.monotonic() if now is None else float(now)
+        global_cooldown = _social_interval(
+            "STELLA_SOCIAL_GLOBAL_COOLDOWN_SECONDS", 45.0, 15.0, 600.0
+        )
+        room_cooldown = _social_interval(
+            "STELLA_SOCIAL_ROOM_COOLDOWN_SECONDS", 180.0, 60.0, 1800.0
+        )
+        min_idle = _social_interval(
+            "STELLA_SOCIAL_MIN_IDLE_SECONDS", 45.0, 15.0, 600.0
+        )
+        max_idle = _social_interval(
+            "STELLA_SOCIAL_MAX_IDLE_SECONDS", 1800.0, 120.0, 3600.0
+        )
+        evaluation_cooldown = _social_interval(
+            "STELLA_SOCIAL_EVALUATION_COOLDOWN_SECONDS", 45.0, 15.0, 300.0
+        )
         global_last_sent = float(getattr(self, "_social_autonomy_global_last_sent", 0.0))
-        if global_last_sent > 0.0 and clock - global_last_sent < 120.0:
+        if global_last_sent > 0.0 and clock - global_last_sent < global_cooldown:
             return False
 
         rooms = getattr(self, "_social_room_activity", {})
@@ -849,13 +883,18 @@ class StellaBot:
             if not isinstance(state, dict):
                 continue
             age = clock - float(state.get("last_user_activity", 0.0))
-            if age < 90.0 or age > 900.0:
+            if age < min_idle or age > max_idle:
+                continue
+            message_count = int(state.get("message_count", 1))
+            evaluated_count = int(state.get("last_evaluated_message_count", 0))
+            # Do not spend an AI request repeatedly reviewing an unchanged chat.
+            if message_count <= evaluated_count:
                 continue
             last_evaluated_at = float(state.get("last_evaluated_at", 0.0))
-            if last_evaluated_at > 0.0 and clock - last_evaluated_at < 75.0:
+            if last_evaluated_at > 0.0 and clock - last_evaluated_at < evaluation_cooldown:
                 continue
             last_spoke_at = float(state.get("last_spoke_at", 0.0))
-            if last_spoke_at != 0.0 and clock - last_spoke_at < 600.0:
+            if last_spoke_at != 0.0 and clock - last_spoke_at < room_cooldown:
                 continue
             if float(getattr(self, "_proactive_cooldown", {}).get(room_id, 0.0)) > clock:
                 continue
@@ -876,6 +915,7 @@ class StellaBot:
         # busy community cannot cause one room to monopolize the social scheduler.
         _, room_id, state = min(candidates, key=lambda item: (item[0], item[1]))
         state["last_evaluated_at"] = clock
+        state["last_evaluated_message_count"] = int(state.get("message_count", 1))
         activity_snapshot = float(state.get("last_user_activity", 0.0))
 
         archive = getattr(self, "room_archive", None)
@@ -928,7 +968,11 @@ class StellaBot:
             )
             if not is_stella_message and actor_uid:
                 human_messages += 1
-                if is_clear_invitation(content) or is_socially_engageable(content):
+                if (
+                    is_clear_invitation(content)
+                    or is_socially_engageable(content)
+                    or is_conversation_worthy(content)
+                ):
                     eligible_human_messages += 1
 
         if human_messages < 1 or eligible_human_messages < 1 or not selected:
@@ -949,23 +993,24 @@ class StellaBot:
         system = (
             STELLA_IDENTITY_GUIDANCE
             + "\n\n"
-            + "INICIATIVA SOCIAL AUTÓNOMA: eres una integrante de la comunidad, pero no tienes "
-            + "que hablar solo porque haya silencio. Intervén únicamente cuando exista una invitación "
-            + "colectiva o una reacción o experiencia reciente a la que puedas aportar algo directamente "
-            + "relacionado. Responde a ese tema concreto; no abras temas nuevos, no cambies el asunto "
-            + "y no recuperes conversaciones antiguas. Si el mensaje no te da un punto de entrada "
-            + "claro, si la conversación ya terminó, es delicada o parece privada entre dos personas, "
-            + "responde exactamente [NO_INTERVENIR]. No hagas preguntas genéricas para mantener activo "
-            + "el chat. No inventes vivencias, recuerdos, relaciones ni hechos personales. No inicies "
-            + "roleplay por tu cuenta, no ejecutes comandos ni menciones que estás evaluando la sala "
-            + "o que eres una IA. Escribe como Stella, breve y conectada con el intercambio."
+            + "INICIATIVA SOCIAL AUTÓNOMA: eres una integrante activa de la comunidad. No necesitas "
+            + "esperar una mención ni una pregunta dirigida a ti. Si hay una conversación reciente con "
+            + "contenido, puedes sumarte con una opinión, observación, reacción, broma o pregunta concreta "
+            + "que haga avanzar ese mismo tema. También puedes proponer una continuación o actividad "
+            + "relacionada con lo que la sala viene hablando, sin cambiar bruscamente de asunto. No hables "
+            + "por obligación ni repitas algo que ya dijiste. Si el intercambio es rutinario, delicado, "
+            + "privado entre dos personas o no tienes nada útil y natural que aportar, responde exactamente "
+            + "[NO_INTERVENIR]. Evita preguntas genéricas para forzar actividad. No inventes vivencias, "
+            + "recuerdos, relaciones ni hechos personales. No inicies roleplay por tu cuenta, no ejecutes "
+            + "comandos ni menciones que estás evaluando la sala o que eres una IA. Escribe como Stella, "
+            + "breve, espontánea y conectada con el intercambio."
         )
         prompt = (
             "CONTEXTO RECIENTE DE ESTA SALA (de más antiguo a más reciente):\n"
             + "\n".join(transcript)
-            + "\n\nSi hay una invitación o comentario humano reciente que permita participar, "
-            + "responde solo a ese punto. No abras otro tema. Si no existe una intervención "
-            + "pertinente, devuelve exactamente [NO_INTERVENIR]."
+            + "\n\nSi hay un tema humano reciente con sustancia, participa con una aportación "
+            + "concreta y relacionada, aunque nadie haya preguntado directamente. Si no hay nada "
+            + "natural que añadir, devuelve exactamente [NO_INTERVENIR]."
         )
         ai_client = getattr(self, "ai", None)
         ask = getattr(ai_client, "ask", None)
@@ -1009,7 +1054,7 @@ class StellaBot:
         current["last_evaluated_at"] = spoke_at
         self._social_activity_dirty = True
         self._social_autonomy_global_last_sent = spoke_at
-        self._proactive_cooldown[room_id] = spoke_at + 600.0
+        self._proactive_cooldown[room_id] = spoke_at + room_cooldown
         return True
 
     async def social_autonomy_loop(self) -> None:
@@ -1033,7 +1078,9 @@ class StellaBot:
                 raise
             except Exception as exc:
                 log.warning("Social autonomy cycle failed (%s).", type(exc).__name__)
-            await asyncio.sleep(20.0)
+            await asyncio.sleep(_social_interval(
+                "STELLA_SOCIAL_LOOP_INTERVAL_SECONDS", 12.0, 5.0, 60.0
+            ))
 
     async def _maybe_proactive_reply(
         self, room_id: str, uid: str, name: str, content: str, message: dict[str, Any]
@@ -1159,7 +1206,9 @@ class StellaBot:
         )
         if not sent:
             return
-        cooldowns[room_id] = time.monotonic() + 120.0
+        cooldowns[room_id] = time.monotonic() + _social_interval(
+            "STELLA_SOCIAL_REPLY_COOLDOWN_SECONDS", 45.0, 15.0, 600.0
+        )
         self._proactive_cooldown = cooldowns
         if consciousness is not None:
             consciousness.reflect_response(room_id, text, answer, mode="participacion_proactiva")

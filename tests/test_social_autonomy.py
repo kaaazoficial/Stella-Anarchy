@@ -52,6 +52,8 @@ def make_bot(events, answer="[NO_INTERVENIR]", on_call=None):
             "member_uids": {"member-1", "member-2"},
             "last_evaluated_at": 0.0,
             "last_spoke_at": 0.0,
+            "message_count": 2,
+            "last_evaluated_message_count": 0,
         }
     }
     bot._social_autonomy_global_last_sent = 0.0
@@ -328,5 +330,48 @@ def test_missing_shared_state_does_not_retry_social_restore_every_cycle():
         assert await bot._restore_social_activity() is False
         assert bot._social_activity_restore_attempted is True
         assert bot._social_activity_restore_retry_at > time.monotonic()
+
+    asyncio.run(scenario())
+
+
+def test_autonomous_social_step_does_not_re_evaluate_without_new_messages():
+    async def scenario():
+        bot = make_bot(recent_events(), "[NO_INTERVENIR]")
+        state = bot._social_room_activity["room-1"]
+        state["last_evaluated_message_count"] = state["message_count"]
+
+        sent = await bot.autonomous_social_step()
+
+        assert sent is False
+        assert bot.ai.calls == []
+        assert bot.platform.sent == []
+
+    asyncio.run(scenario())
+
+
+def test_social_activity_counter_increments_for_each_human_message():
+    bot = object.__new__(StellaBot)
+    bot._social_room_activity = {}
+
+    bot._track_social_room_activity("room-1", "member-1")
+    assert bot._social_room_activity["room-1"]["message_count"] == 1
+    bot._track_social_room_activity("room-1", "member-2")
+    state = bot._social_room_activity["room-1"]
+    assert state["message_count"] == 2
+    assert state["member_uids"] == {"member-1", "member-2"}
+
+
+def test_autonomous_social_step_uses_shorter_configurable_cooldowns(monkeypatch):
+    async def scenario():
+        monkeypatch.setenv("STELLA_SOCIAL_GLOBAL_COOLDOWN_SECONDS", "15")
+        monkeypatch.setenv("STELLA_SOCIAL_ROOM_COOLDOWN_SECONDS", "60")
+        bot = make_bot(recent_events(), "¿Organizamos una actividad?")
+        bot._social_autonomy_global_last_sent = time.monotonic() - 20
+        bot._proactive_cooldown["room-1"] = time.monotonic() - 1
+
+        sent = await bot.autonomous_social_step()
+
+        assert sent is True
+        assert len(bot.platform.sent) == 1
 
     asyncio.run(scenario())
