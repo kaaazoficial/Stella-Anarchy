@@ -254,7 +254,7 @@ class MusicVoice:
         return str(raw).strip().casefold() in {"1", "true", "yes", "on", "si", "sí"}
 
     async def _send(self, room_id: str, text: str, reply_id: str | None = None) -> None:
-        await self.platform.send_message(room_id, text[:1800], reply_id=reply_id)
+        await self.platform.send_message(room_id, text, reply_id=reply_id)
 
     def _load_rtc(self) -> bool:
         if self._rtc is not None:
@@ -1513,7 +1513,7 @@ class MusicVoice:
         lines.append("También puedes usar !dj encolar <número> para añadir sin interrumpir la pista actual.")
         response = await self.platform.send_message(
             room_id,
-            "\n".join(lines)[:1900],
+            "\n".join(lines),
             reply_id=reply_id,
             buttons=buttons,
             return_message_id=True,
