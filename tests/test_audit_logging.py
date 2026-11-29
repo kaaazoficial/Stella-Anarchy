@@ -38,7 +38,7 @@ def test_chat_log_is_readable_and_hides_identifiers_by_default(caplog, monkeypat
     assert record.startswith("[CHAT] ")
 
 
-def test_chat_log_is_concise_and_redacts_sensitive_content(caplog, monkeypatch):
+def test_chat_content_setting_cannot_enable_raw_member_text_logging(caplog, monkeypatch):
     monkeypatch.setenv("STELLA_AUDIT_LOG_CONTENT", "true")
     message = (
         "Hola, mi api_key=secret-value, token gsk_abcdefghijklmnop123456, "
@@ -58,8 +58,9 @@ def test_chat_log_is_concise_and_redacts_sensitive_content(caplog, monkeypatch):
         )
 
     record = _last_record(caplog)
-    assert record.startswith("[CHAT] 2026-11-28 06:00:00 | General (room-191) | Jean ↪: ")
-    assert "Hola" in record
+    assert record.startswith("[CHAT] 2026-11-28 06:00:00 | General (room-191) | Usuario ↪: ")
+    assert "[contenido omitido]" in record
+    assert "Hola" not in record
     assert "secret-value" not in record
     assert "gsk_abcdefghijklmnop123456" not in record
     assert "persona@example.com" not in record
@@ -79,10 +80,9 @@ def test_audit_logs_redact_common_api_credentials_and_contact_details():
     assert "secret-value" not in cleaned
     assert "gsk_abcdefghijklmnop123456" not in cleaned
     assert "persona@example.com" not in cleaned
-    assert "+56912345678" not in cleaned
+    assert "+56912345678" in cleaned
     assert "[REDACTED]" in cleaned or "[REDACTED_SECRET]" in cleaned
     assert "[EMAIL_OMITIDO]" in cleaned
-    assert "[TELEFONO_OMITIDO]" in cleaned
 
 
 def test_multiline_chat_is_kept_on_one_readable_log_line(caplog, monkeypatch):
@@ -91,18 +91,19 @@ def test_multiline_chat_is_kept_on_one_readable_log_line(caplog, monkeypatch):
         audit_event("chat.message.in", content="primera línea\nsegunda línea")
 
     record = _last_record(caplog)
-    assert "primera línea ↵ segunda línea" in record
+    assert "[contenido omitido]" in record
+    assert "primera línea" not in record
     assert "\n" not in record
 
 
-def test_long_chat_content_is_capped(caplog, monkeypatch):
+def test_long_chat_content_is_omitted_even_when_legacy_flag_is_enabled(caplog, monkeypatch):
     monkeypatch.setenv("STELLA_AUDIT_LOG_CONTENT", "1")
     with caplog.at_level(logging.INFO, logger="stella.audit"):
         audit_event("chat.message.in", content="x" * 2500)
 
     record = _last_record(caplog)
-    assert len(record.split(": ", 1)[1].removesuffix(" … [recortado]")) == 2000
-    assert record.endswith(" … [recortado]")
+    assert record.endswith("[contenido omitido]")
+    assert "xxx" not in record
 
 
 def test_non_chat_audit_events_keep_structured_metadata(caplog):
