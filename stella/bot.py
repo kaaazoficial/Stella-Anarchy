@@ -3622,7 +3622,7 @@ class StellaBot:
         ).strip()
         parts = [
             part.strip()
-            for part in re.split(r"\\s*(?:\\+|,|\\by\\b)\\s*", clean_args, flags=re.I)
+            for part in re.split(r"\s*(?:\+|,|\by\b)\s*", clean_args, flags=re.I)
             if part.strip()
         ]
         mentions = self._mention_targets(message, uid)
@@ -3632,7 +3632,7 @@ class StellaBot:
                 char for char in str(value or "")
                 if unicodedata.category(char) not in {"Cf", "Cc"}
             )
-            return re.sub(r"\\s+", " ", value).strip().strip(",;")
+            return re.sub(r"\s+", " ", value).strip().strip(",;")
 
         def resolve_label(label: str) -> dict[str, str] | None:
             raw = clean_label(label)
