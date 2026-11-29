@@ -1273,13 +1273,13 @@ class StellaAICore:
         if primary["name"] == "Cloudflare Workers AI":
             candidates = [gemini, groq, zai]
         elif primary["name"] == "Groq":
-            candidates = [gemini, zai, cloudflare]
+            candidates = [gemini, cloudflare, zai]
         elif primary["name"] == "Z.AI":
-            candidates = [gemini, groq, cloudflare]
+            candidates = [gemini, cloudflare, groq]
         elif primary["name"] == "Google Gemini":
-            candidates = [groq, zai, cloudflare]
+            candidates = [cloudflare, groq, zai]
         else:
-            candidates = [gemini, groq, zai, cloudflare]
+            candidates = [gemini, cloudflare, groq, zai]
         configured: list[dict[str, str]] = []
         seen = {primary["name"]}
         for config in candidates:
@@ -2182,8 +2182,8 @@ class StellaAICore:
         if str(provider_order or "").casefold() == "gemini_first":
             primary = self._gemini_provider_config()
             candidates = [
-                primary, self._groq_provider_config(), self._zai_provider_config(),
-                self._cloudflare_provider_config(),
+                primary, self._cloudflare_provider_config(),
+                self._groq_provider_config(), self._zai_provider_config(),
             ]
         else:
             primary = self._primary_provider_config()

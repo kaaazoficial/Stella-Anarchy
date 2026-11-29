@@ -5,7 +5,7 @@ import asyncio
 from stella.ai_core import StellaAICore
 
 
-def test_cloudflare_is_last_fallback_after_gemini_groq_and_zai(monkeypatch):
+def test_cloudflare_is_second_fallback_after_gemini(monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_AI_GATEWAY_TOKEN", "gateway-test-secret")
     monkeypatch.delenv("STELLA_AI_PRIMARY_PROVIDER", raising=False)
     monkeypatch.setenv("GOOGLE_API_KEY", "gemini-test")
@@ -16,7 +16,7 @@ def test_cloudflare_is_last_fallback_after_gemini_groq_and_zai(monkeypatch):
 
     assert core._primary_provider_config()["name"] == "Google Gemini"
     assert [item["name"] for item in core._fallback_provider_configs()] == [
-        "Groq", "Z.AI", "Cloudflare Workers AI",
+        "Cloudflare Workers AI", "Groq", "Z.AI",
     ]
     diagnostics = core.provider_diagnostics()
     assert diagnostics["cloudflare_configured"] is True
@@ -96,7 +96,7 @@ def test_cloudflare_gateway_uses_bearer_secret_and_chat_completion_shape(monkeyp
     assert captured["json"]["response_format"] == {"type": "json_object"}
 
 
-def test_cloudflare_is_attempted_only_after_gemini_groq_and_zai_fail(monkeypatch):
+def test_cloudflare_is_attempted_immediately_after_gemini_fails(monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_AI_GATEWAY_TOKEN", "shared-secret")
     monkeypatch.setenv("GOOGLE_API_KEY", "gemini-test")
     monkeypatch.setenv("GROQ_API_KEY", "groq-test")
@@ -128,7 +128,7 @@ def test_cloudflare_is_attempted_only_after_gemini_groq_and_zai_fail(monkeypatch
     )
 
     assert attempted == [
-        "Google Gemini", "Groq", "Z.AI", "Cloudflare Workers AI",
+        "Google Gemini", "Cloudflare Workers AI",
     ]
     assert result["answer"] == "Respuesta desde Cloudflare"
     assert core._last_provider_summary["name"] == "Cloudflare Workers AI"
