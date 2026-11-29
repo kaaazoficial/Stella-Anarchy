@@ -363,8 +363,8 @@ def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
 
     assert store.find_user_by_normalized_nickname("Alpha") == []
     assert store.find_user_by_normalized_nickname("A") == [{"uid": "uid-short", "nickname": "A"}]
-    assert store.find_user_by_normalized_nickname("LADYNICOLE") == [
-        {"uid": "uid-nicole", "nickname": "LADY_NICOLE"}
+    assert store.find_user_by_normalized_nickname("ALPHAMEMBER") == [
+        {"uid": "uid-long", "nickname": "ALPHA_MEMBER"}
     ]
 
 
