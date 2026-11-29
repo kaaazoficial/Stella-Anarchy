@@ -3614,13 +3614,143 @@ class StellaBot:
         await self._reply(room_id, f"🔥 {target}, {random.choice(lines)}", message)
 
     async def _ship(self, room_id, uid, name, args, message):
-        names = [part.strip() for part in re.split(r"\s*(?:\+|,|\by\b)\s*", args, flags=re.I) if part.strip()]
-        if len(names) != 2:
-            await self._reply(room_id, f"Uso: {self.settings.command_prefix}ship <persona 1> + <persona 2>.", message)
+        """Calculate a playful, stable ship score from Anarchy users or display names."""
+        prefix = getattr(self.settings, "command_prefix", "!")
+        clean_args = "".join(
+            char for char in str(args or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
+        parts = [
+            part.strip()
+            for part in re.split(r"\s*(?:\+|,|\by\b)\s*", clean_args, flags=re.I)
+            if part.strip()
+        ]
+        mentions = self._mention_targets(message, uid)
+
+        def clean_label(value: Any) -> str:
+            value = "".join(
+                char for char in str(value or "")
+                if unicodedata.category(char) not in {"Cf", "Cc"}
+            )
+            return re.sub(r"\s+", " ", value).strip().strip(",;")
+
+        def resolve_label(label: str) -> dict[str, str] | None:
+            raw = clean_label(label)
+            explicit_mention = raw.startswith("@")
+            visible = raw.lstrip("@").strip()
+            normalized = self._normalize_member_label(visible)
+            if not normalized:
+                return None
+
+            if normalized in {"yo", "mi", "me"} or normalized == self._normalize_member_label(name):
+                return {"uid": str(uid), "name": clean_label(name) or "Usuario"}
+
+            for target in mentions:
+                if normalized in {
+                    self._normalize_member_label(target.get("name")),
+                    self._normalize_member_label(target.get("uid")),
+                }:
+                    return {"uid": str(target["uid"]), "name": clean_label(target["name"])}
+
+            resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
+            if callable(resolver):
+                matches = resolver(normalized)
+                if len(matches) == 1:
+                    return {
+                        "uid": str(matches[0]["uid"]),
+                        "name": clean_label(matches[0].get("nickname") or visible),
+                    }
+
+            # Bare names remain available for fictional characters and OCs.
+            # An explicit @label, however, must identify a real Anarchy account.
+            if explicit_mention:
+                return None
+            return {"uid": "", "name": visible}
+
+        pair: list[dict[str, str]] = []
+        if not parts:
+            # A direct reply means "me + the author of the quoted message".
+            reply_target = message.get("_stella_reply_target")
+            if not isinstance(reply_target, dict):
+                reply_target = await self._resolve_reply_target(room_id, message, uid)
+            if isinstance(reply_target, dict) and reply_target.get("uid"):
+                pair = [
+                    {"uid": str(uid), "name": clean_label(name) or "Usuario"},
+                    {"uid": str(reply_target["uid"]), "name": clean_label(reply_target.get("name") or "Usuario")},
+                ]
+            elif len(mentions) == 1:
+                pair = [
+                    {"uid": str(uid), "name": clean_label(name) or "Usuario"},
+                    {"uid": str(mentions[0]["uid"]), "name": clean_label(mentions[0]["name"])},
+                ]
+            elif len(mentions) == 2:
+                pair = [
+                    {"uid": str(mentions[0]["uid"]), "name": clean_label(mentions[0]["name"])},
+                    {"uid": str(mentions[1]["uid"]), "name": clean_label(mentions[1]["name"])},
+                ]
+            else:
+                await self._reply(
+                    room_id,
+                    f"Uso: {prefix}ship @persona1 + @persona2. También puedes mencionar a una persona para emparejarla contigo o responder a su mensaje con {prefix}ship.",
+                    message,
+                )
+                return
+        elif len(parts) == 1:
+            target = resolve_label(parts[0])
+            if not target:
+                await self._reply(
+                    room_id,
+                    "No pude identificar esa cuenta de Anarchy. Menciónala directamente o usa su nombre sin @ si es un personaje ficticio.",
+                    message,
+                )
+                return
+            pair = [
+                {"uid": str(uid), "name": clean_label(name) or "Usuario"},
+                target,
+            ]
+        elif len(parts) == 2:
+            resolved = [resolve_label(part) for part in parts]
+            if any(item is None for item in resolved):
+                await self._reply(
+                    room_id,
+                    "No pude identificar una de las menciones. Usa menciones reales de Anarchy o escribe nombres sin @ para personajes.",
+                    message,
+                )
+                return
+            pair = [item for item in resolved if item is not None]
+        else:
+            await self._reply(
+                room_id,
+                f"Indica exactamente dos personas: {prefix}ship @persona1 + @persona2.",
+                message,
+            )
             return
-        digest = hashlib.sha256(("|".join(sorted(names, key=str.casefold))).casefold().encode("utf-8")).digest()
-        score = int.from_bytes(digest[:2], "big") % 101
-        await self._reply(room_id, ship_verdict(score, names[0], names[1]), message)
+
+        first, second = pair
+        first_key = str(first.get("uid") or "")
+        second_key = str(second.get("uid") or "")
+        first_label = self._normalize_member_label(first["name"])
+        second_label = self._normalize_member_label(second["name"])
+        if (first_key and first_key == second_key) or (
+            not first_key and not second_key and first_label == second_label
+        ) or (first_label and first_label == second_label):
+            await self._reply(room_id, "Necesito dos personas distintas para calcular el ship. 💞", message)
+            return
+
+        # Real Anarchy UIDs make account-based results stable even if a member
+        # later changes their nickname. Text-only fictional names stay supported.
+        identity_keys = [
+            "uid:" + first_key if first_key else "name:" + first_label,
+            "uid:" + second_key if second_key else "name:" + second_label,
+        ]
+        stable_pair = "|".join(sorted(identity_keys, key=str.casefold))
+        digest = hashlib.sha256(("stella-ship-v2|" + stable_pair).casefold().encode("utf-8")).digest()
+        score = int.from_bytes(digest[:4], "big") % 101
+        await self._reply(
+            room_id,
+            ship_verdict(score, first["name"], second["name"]),
+            message,
+        )
     async def _choose(self, room_id, uid, name, args, message):
         options = [item.strip() for item in args.split("|") if item.strip()]
         if len(options) < 2:
