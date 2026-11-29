@@ -421,6 +421,81 @@ class Store:
             )
             return "ok", len(rows)
 
+    def remove_bank_points(
+        self, uid: str, amount: int | None = None, *,
+        operation_id: str | None = None,
+    ) -> tuple[str, int, int, int]:
+        """Remove points from one member's bank without touching their spendable wallet."""
+        if not str(uid or "").strip():
+            return "invalid", 0, 0, 0
+        if amount is not None:
+            try:
+                value = int(amount)
+            except (TypeError, ValueError, OverflowError):
+                return "invalid", self.points_balance(uid), self.bank_balance(uid), 0
+            if value <= 0:
+                return "invalid", self.points_balance(uid), self.bank_balance(uid), 0
+
+        with self._session(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT points,points_text,bank_points,bank_points_text FROM users WHERE uid=?",
+                (str(uid),),
+            ).fetchone()
+            if row is None:
+                return "missing", 0, 0, 0
+
+            wallet = self._read_points(row)
+            bank = self._read_bank_points(row)
+            if operation_id:
+                prior = db.execute(
+                    "SELECT operation_type,result_json FROM economy_operations WHERE operation_id=?",
+                    (str(operation_id),),
+                ).fetchone()
+                if prior:
+                    if str(prior["operation_type"]) != "owner_bank_remove":
+                        return "duplicate", wallet, bank, 0
+                    try:
+                        result = json.loads(str(prior["result_json"] or "{}"))
+                        return (
+                            "ok",
+                            int(result.get("wallet", wallet)),
+                            int(result.get("bank", bank)),
+                            int(result.get("removed", 0)),
+                        )
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return "duplicate", wallet, bank, 0
+
+            value = bank if amount is None else int(amount)
+            removed = min(bank, value)
+            if removed <= 0:
+                return "empty", wallet, bank, 0
+
+            new_bank = bank - removed
+            now = time.time()
+            self._write_bank_points(db, str(uid), new_bank, now=now)
+            op_id = str(operation_id or uuid.uuid4())
+            result = {
+                "uid": str(uid),
+                "removed": str(removed),
+                "wallet": str(wallet),
+                "bank": str(new_bank),
+            }
+            db.execute(
+                "INSERT INTO economy_operations(operation_id,operation_type,result_json,created_at) VALUES(?,?,?,?)",
+                (op_id, "owner_bank_remove", json.dumps(result), now),
+            )
+            event = {
+                "operation_id": op_id,
+                "type": "owner_bank_remove",
+                "summary": f"El propietario retiró {removed} puntos del banco",
+                "bank_deltas": [{"uid": str(uid), "delta": -removed}],
+            }
+            self._persist_economy(
+                db, user_ids=[str(uid)], event=event, operation_id=op_id
+            )
+            return "ok", wallet, new_bank, removed
+
     def points_balance(self, uid: str) -> int:
         """Return the spendable wallet balance; banked points are deliberately excluded."""
         with self._session(self.connect()) as db:

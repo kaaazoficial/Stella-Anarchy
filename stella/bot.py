@@ -1973,6 +1973,7 @@ class StellaBot:
             "puntos": self._points, "saldo": self._points, "ranking": self._ranking, "banco": self._bank,
             "regalarpuntos": self._give_points, "darpuntos": self._give_points,
             "darmepuntos": self._give_self_points, "quitarpuntos": self._remove_points,
+            "quitarbanco": self._remove_bank_points,
             "ruleta": self._roulette, "apostar": self._bet_challenge,
             "aceptarapuesta": self._accept_bet, "rechazarapuesta": self._reject_bet,
             "misapuestas": self._bet_history,
@@ -2025,13 +2026,18 @@ class StellaBot:
         # the command lacks explicit arguments.
         target_commands = social_actions | {
             "roast", "afinidad", "amistad", "reputacion", "duelo",
-            "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos", "mencionar", "mention",
+            "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
+            "quitarbanco", "mencionar", "mention",
         }
         needs_reply_target = (
             not args
             or (
                 command in {"pagar", "transferir", "regalarpuntos", "darpuntos"}
                 and not self._mentioned_user(message)
+            ) or (
+                command == "quitarbanco"
+                and not self._mentioned_user(message)
+                and not str(args or "").lstrip().startswith("@")
             ) or (
                 command in {"mencionar", "mention"}
                 and not (message.get("mentions") or self._reply_reference_objects(message))
@@ -2947,6 +2953,74 @@ class StellaBot:
         else:
             await self._reply(room_id, f"Se retiraron puntos a {target[1]}. Nuevo saldo: {balance}.", message)
 
+    async def _remove_bank_points(self, room_id, uid, name, args, message):
+        """Owner-only removal of banked points; the member's wallet is untouched."""
+        authorized = self._is_owner(uid)
+        _audit_admin_operation("remove_bank_points", room_id, authorized)
+        if not authorized:
+            await self._reply(room_id, "Este comando está reservado al propietario de Stella.", message)
+            return
+
+        clean = "".join(
+            char for char in str(args or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
+        prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
+        target = self._mentioned_user(message)
+        amount_match = re.search(
+            r"(?:^|\s)(todo|\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
+            clean,
+            flags=re.IGNORECASE,
+        )
+
+        # Resolve an explicit @nickname first; a quoted author is only a fallback.
+        if target is None and clean.startswith("@"):
+            label = clean[:amount_match.start()].strip()[1:] if amount_match else clean[1:].strip()
+            normalized = self._normalize_member_label(label)
+            resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
+            matches = resolver(normalized) if normalized and callable(resolver) else []
+            if len(matches) == 1:
+                target = (matches[0]["uid"], matches[0]["nickname"][:80])
+        if target is None:
+            reply_target = message.get("_stella_reply_target")
+            if isinstance(reply_target, dict) and reply_target.get("uid") and reply_target.get("name"):
+                target = (str(reply_target["uid"]), str(reply_target["name"])[:80])
+
+        if not target or amount_match is None:
+            await self._reply(
+                room_id,
+                f"Uso: {prefix}quitarbanco @usuario <cantidad|todo>. También puedes responder al mensaje de esa persona y escribir {prefix}quitarbanco todo.",
+                message,
+            )
+            return
+
+        amount_text = amount_match.group(1).casefold()
+        amount = None if amount_text == "todo" else int(re.sub(r"[.,\s]", "", amount_text))
+        if amount is not None and amount <= 0:
+            await self._reply(room_id, "La cantidad debe ser mayor que cero.", message)
+            return
+
+        operation_id = str(message.get("_stella_event_id") or "").strip() or None
+        status, wallet, bank, removed = await asyncio.to_thread(
+            self.store.remove_bank_points,
+            target[0],
+            amount,
+            operation_id=operation_id,
+        )
+        if status == "missing":
+            await self._reply(room_id, "Ese usuario no tiene una cuenta bancaria registrada.", message)
+        elif status == "empty":
+            await self._reply(room_id, f"El banco de {target[1]} ya está vacío. Su cartera conserva {wallet} puntos.", message)
+        elif status != "ok":
+            await self._reply(room_id, "No pude retirar los puntos del banco; no se modificó el saldo.", message)
+        else:
+            await self._reply(
+                room_id,
+                f"🏦 Se retiraron {removed} puntos del banco de {target[1]}.\n"
+                f"Banco restante: {bank} · Cartera intacta: {wallet}.",
+                message,
+            )
+
     async def _pay(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
         clean_args = "".join(
@@ -3133,26 +3207,186 @@ class StellaBot:
         if not target:
             await self._reply(room_id, f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario (o responde al mensaje de esa persona).", message)
             return
+
         action = str(message.get("_stella_social_action") or "").casefold()
-        labels = {
-            "abrazo": "le da un abrazo a", "abrazar": "le da un abrazo a",
-            "beso": "le da un beso a", "besar": "le da un beso a",
-            "patada": "le lanza una patada a", "golpe": "intenta golpear a",
-            "cachetada": "le da una cachetada a", "acariciar": "acaricia a",
-            "mimar": "mima a", "morder": "intenta morder a", "consolar": "consuela a",
-            "felicitar": "felicita a", "saludar": "saluda a", "proteger": "se pone delante de",
-            "bailar": "invita a bailar a", "cosquillas": "le hace cosquillas a",
-            "chocar": "choca los cinco con", "highfive": "choca los cinco con",
-            "ayudar": "ayuda a", "regalar": "le entrega un detalle a", "acompanar": "acompaña a",
-            "asustar": "intenta asustar a", "curar": "atiende a", "cargar": "carga a",
-            "empujar": "empuja a", "reganar": "regaña a", "admirar": "admira a",
-            "apoyar": "muestra su apoyo a", "dormir": "se queda junto a y acompaña a",
-            "ignorar": "decide ignorar a", "mirar": "se queda mirando a", "invitar": "invita a",
+        aliases = {"abrazar": "abrazo", "besar": "beso", "highfive": "chocar"}
+        action = aliases.get(action, action)
+        responses = {
+            "abrazo": (
+                "✨ {name} rodea a {target} con un abrazo cálido.",
+                "🫂 {name} se acerca y envuelve a {target} en un abrazo.",
+                "✨ {name} estrecha a {target} entre sus brazos para transmitirle un poco de calma.",
+                "🫂 {name} le ofrece a {target} un abrazo de esos que reconfortan.",
+            ),
+            "beso": (
+                "💗 {name} deja un beso cariñoso a {target}.",
+                "😘 {name} se acerca y le da un beso a {target}.",
+                "💞 {name} sorprende a {target} con un beso lleno de cariño.",
+            ),
+            "patada": (
+                "🥾 {name} lanza una patada en dirección a {target}, en tono de juego.",
+                "💨 {name} intenta alcanzar a {target} con una patada rápida.",
+                "🥾 {name} amaga una patada hacia {target} y se aparta.",
+            ),
+            "golpe": (
+                "👊 {name} lanza un golpe de broma hacia {target}.",
+                "💥 {name} intenta darle un golpe a {target}, sin demasiada puntería.",
+                "🥊 {name} hace un movimiento de combate y apunta hacia {target}.",
+            ),
+            "cachetada": (
+                "✋ {name} le da una cachetada teatral a {target}.",
+                "💢 {name} levanta la mano y le suelta una cachetada a {target}.",
+                "✋ {name} le dedica a {target} una cachetada digna de telenovela.",
+            ),
+            "acariciar": (
+                "🌷 {name} acaricia suavemente a {target}.",
+                "🐾 {name} pasa una mano con cuidado por el cabello de {target}.",
+                "✨ {name} le ofrece a {target} una caricia tranquila y reconfortante.",
+            ),
+            "mimar": (
+                "💕 {name} llena de atenciones a {target}.",
+                "🧸 {name} decide consentir un poco a {target}.",
+                "🌸 {name} se toma un momento para mimar a {target}.",
+            ),
+            "morder": (
+                "🦷 {name} intenta darle un mordisco juguetón a {target}.",
+                "🐺 {name} se acerca y amaga con morder a {target}.",
+                "😼 {name} le lanza a {target} un mordisco de broma.",
+            ),
+            "consolar": (
+                "🤍 {name} se queda junto a {target} y le ofrece apoyo.",
+                "🫂 {name} escucha a {target} y trata de darle un poco de tranquilidad.",
+                "🌧️ {name} acompaña a {target}; no tiene que pasar el momento a solas.",
+                "🤍 {name} le recuerda a {target} que puede contar con compañía.",
+            ),
+            "felicitar": (
+                "🎉 {name} celebra el logro de {target} con entusiasmo.",
+                "🏆 {name} reconoce el esfuerzo de {target} y le dedica una felicitación.",
+                "✨ {name} aplaude a {target}: ¡bien hecho!",
+            ),
+            "saludar": (
+                "👋 {name} saluda alegremente a {target}.",
+                "✨ {name} se acerca para darle la bienvenida a {target}.",
+                "🙌 {name} levanta la mano y le dedica un saludo a {target}.",
+            ),
+            "proteger": (
+                "🛡️ {name} se coloca delante de {target} para cubrirle el paso.",
+                "⚔️ {name} toma posición junto a {target} y permanece alerta.",
+                "🛡️ {name} acompaña a {target} y no le deja enfrentarse a todo sin apoyo.",
+            ),
+            "bailar": (
+                "💃 {name} invita a {target} a bailar al ritmo de la música.",
+                "🎶 {name} toma la iniciativa y propone un baile a {target}.",
+                "✨ {name} se mueve al compás e invita a {target} a seguirle.",
+            ),
+            "cosquillas": (
+                "🤣 {name} sorprende a {target} con una ronda de cosquillas.",
+                "😆 {name} intenta hacer reír a {target} con unas cosquillas.",
+                "✨ {name} se acerca por sorpresa y le hace cosquillas a {target}.",
+            ),
+            "chocar": (
+                "🙌 {name} levanta la mano para chocar los cinco con {target}.",
+                "✋ {name} busca la palma de {target} para celebrar.",
+                "🔥 {name} y {target} sellan el momento con un choque de manos.",
+            ),
+            "ayudar": (
+                "🤝 {name} se ofrece a echarle una mano a {target}.",
+                "🧰 {name} se pone a disposición de {target} para resolverlo en equipo.",
+                "✨ {name} se acerca para ayudar a {target} con lo que haga falta.",
+            ),
+            "regalar": (
+                "🎁 {name} prepara un pequeño detalle para {target}.",
+                "💝 {name} sorprende a {target} con un regalo especial.",
+                "🌷 {name} le entrega a {target} un obsequio con cariño.",
+            ),
+            "acompanar": (
+                "🌙 {name} camina junto a {target} para hacerle compañía.",
+                "🤍 {name} decide acompañar a {target} durante el trayecto.",
+                "✨ {name} permanece al lado de {target} para que no vaya en soledad.",
+            ),
+            "asustar": (
+                "👻 {name} aparece de repente e intenta asustar a {target}.",
+                "😈 {name} prepara un susto inesperado para {target}.",
+                "🎃 {name} sale de detrás de una esquina para sorprender a {target}.",
+            ),
+            "curar": (
+                "🩹 {name} atiende a {target} y procura que se encuentre mejor.",
+                "🌿 {name} prepara lo necesario para cuidar de {target}.",
+                "✨ {name} revisa cómo está {target} y le brinda primeros cuidados.",
+            ),
+            "cargar": (
+                "💪 {name} levanta con cuidado a {target}.",
+                "🫶 {name} ofrece cargar a {target} para ayudarle a avanzar.",
+                "✨ {name} toma a {target} en brazos con toda la precaución posible.",
+            ),
+            "empujar": (
+                "💨 {name} da un empujón juguetón a {target}.",
+                "🫳 {name} empuja suavemente a {target} para llamar su atención.",
+                "😼 {name} le da a {target} un pequeño empujón de broma.",
+            ),
+            "reganar": (
+                "☝️ {name} llama la atención de {target} con un gesto serio.",
+                "📢 {name} le da a {target} un pequeño sermón.",
+                "😤 {name} cruza los brazos y reprende a {target}.",
+            ),
+            "admirar": (
+                "✨ {name} contempla a {target} con auténtica admiración.",
+                "🌟 {name} destaca una cualidad de {target} que le parece admirable.",
+                "💫 {name} observa a {target} y no oculta su admiración.",
+            ),
+            "apoyar": (
+                "🤍 {name} le hace saber a {target} que cuenta con su apoyo.",
+                "🫂 {name} se mantiene al lado de {target} y le anima a seguir.",
+                "🌱 {name} ofrece a {target} una mano amiga y palabras de ánimo.",
+            ),
+            "dormir": (
+                "🌙 {name} se queda cerca de {target} hasta que pueda descansar.",
+                "💤 {name} acompaña a {target} en un momento tranquilo de descanso.",
+                "🧸 {name} prepara un lugar cómodo para que {target} pueda dormir.",
+            ),
+            "ignorar": (
+                "🚶 {name} decide no responder a {target} y sigue con lo suyo.",
+                "🙄 {name} mira hacia otro lado y deja a {target} sin respuesta.",
+                "🌫️ {name} continúa a lo suyo, como si no hubiera notado a {target}.",
+            ),
+            "mirar": (
+                "👀 {name} se queda observando a {target} con curiosidad.",
+                "✨ {name} dirige su atención hacia {target}.",
+                "🔎 {name} mira a {target} con detenimiento, intentando entender qué ocurre.",
+            ),
+            "invitar": (
+                "🎟️ {name} invita a {target} a pasar un buen rato.",
+                "🥳 {name} propone a {target} hacer algo en compañía.",
+                "🌟 {name} se acerca a {target} con una invitación especial.",
+            ),
         }
+        variants = responses.get(
+            action,
+            ("✨ {name} comparte un momento con {target}.",),
+        )
+
+        # Prevent the same member from receiving the exact same phrase twice
+        # in a row for one action, while keeping the selection process-local.
+        recent = getattr(self, "_social_recent_responses", None)
+        if not isinstance(recent, dict):
+            recent = {}
+            self._social_recent_responses = recent
+        response_key = (str(room_id), str(uid), action)
+        previous = recent.get(response_key)
+        available = [variant for variant in variants if variant != previous] or list(variants)
+        selected = random.choice(available)
+        recent[response_key] = selected
+        if len(recent) > 500:
+            recent.pop(next(iter(recent)))
+
         mentioned = self._mentioned_user(message)
         if mentioned and mentioned[0] != uid:
             self.store.add_affinity(uid, mentioned[0], 1)
-        await self._reply(room_id, f"✨ {name} {labels.get(action, 'interactúa con')} {target}.", message)
+        await self._reply(
+            room_id,
+            selected.format(name=name, target=target),
+            message,
+        )
 
     async def _roast(self, room_id, uid, name, args, message):
         target = args.strip()

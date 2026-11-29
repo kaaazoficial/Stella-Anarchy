@@ -91,7 +91,8 @@ def build_admin_commands_help_text(prefix: str = "!") -> str:
         f"▸ {p}regalarpuntos @usuario <cantidad> — Entrega puntos a un miembro (solo propietario).",
         f"▸ {p}darmepuntos <cantidad> — Añade puntos a tu propia cuenta (solo propietario).",
         f"▸ {p}quitarpuntos @usuario <cantidad>|todo — Retira puntos a un miembro.",
-        f"▸ {p}quitarpuntos todos CONFIRMAR — Reinicia los puntos de todas las cuentas (acción irreversible).",
+        f"▸ {p}quitarpuntos todos CONFIRMAR — Reinicia los puntos disponibles de todas las cuentas.",
+        f"▸ {p}quitarbanco @usuario <cantidad|todo> — Retira puntos del banco de un miembro (solo propietario).",
         f"▸ {p}miuid — Consulta tu UID para verificar la autorización.",
         "▸ Los resultados administrativos se muestran en la sala donde se ejecuta el comando. Los intentos no autorizados no reciben respuesta.",
     ]

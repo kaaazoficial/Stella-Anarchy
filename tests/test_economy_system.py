@@ -449,6 +449,47 @@ def test_bank_snapshot_and_ranking_include_saved_points(tmp_path):
     assert profile["bank_points"] == 90
 
 
+def test_remove_bank_points_changes_only_bank_and_is_idempotent(tmp_path):
+    store = make_store(tmp_path, (("target", "Objetivo", 500),))
+    assert store.deposit_points("target", 350) == ("ok", 150, 350)
+
+    first = store.remove_bank_points("target", 200, operation_id="bank-remove-1")
+    second = store.remove_bank_points("target", 200, operation_id="bank-remove-1")
+
+    assert first == ("ok", 150, 150, 200)
+    assert second == first
+    assert store.points_balance("target") == 150
+    assert store.bank_balance("target") == 150
+    assert store.total_points_balance("target") == 300
+
+
+def test_owner_can_remove_everything_from_a_members_bank_without_touching_wallet(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0), ("target", "Objetivo", 500)))
+    assert store.deposit_points("target", 350) == ("ok", 150, 350)
+    bot = make_bot(store)
+    bot._mentioned_user = lambda message: ("target", "Objetivo")
+    message = {"_stella_event_id": "owner-bank-clear-1"}
+
+    asyncio.run(bot._remove_bank_points("room", "owner", "Dueño", "todo", message))
+
+    assert store.bank_balance("target") == 0
+    assert store.points_balance("target") == 150
+    assert "350 puntos" in bot.replies[-1]
+    assert "Cartera intacta: 150" in bot.replies[-1]
+
+
+def test_non_owner_cannot_remove_points_from_a_members_bank(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 500),))
+    assert store.deposit_points("member", 300)[0] == "ok"
+    bot = make_bot(store)
+    bot._mentioned_user = lambda message: ("member", "Miembro")
+
+    asyncio.run(bot._remove_bank_points("room", "member", "Miembro", "todo", {}))
+
+    assert store.bank_balance("member") == 300
+    assert "reservado al propietario" in bot.replies[-1]
+
+
 def test_bank_commands_report_wallet_and_bank_balances(tmp_path):
     store = make_store(tmp_path, (("member", "Miembro", 500),))
     bot = make_bot(store)

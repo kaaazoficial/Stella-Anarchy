@@ -799,20 +799,17 @@ def test_global_silence_blocks_voice_button_interactions():
 def test_sleep_social_action_does_not_assume_the_sender_gender():
     b = bot()
 
-    asyncio.run(
-        b._social_action(
-            "room-a",
-            "owner",
-            "Alex",
-            "@Persona",
-            {"_stella_social_action": "dormir"},
-        )
-    )
+    message = {"_stella_social_action": "dormir"}
+    asyncio.run(b._social_action("room-a", "owner", "Alex", "@Persona", message))
+    first_response = b.platform.sent[-1][1]
+    asyncio.run(b._social_action("room-a", "owner", "Alex", "@Persona", message))
+    second_response = b.platform.sent[-1][1]
 
-    assert b.platform.sent
-    assert "Alex se queda junto a y acompaña a @Persona." in b.platform.sent[0][1]
-    assert "dormido" not in b.platform.sent[0][1]
-    assert "dormida" not in b.platform.sent[0][1]
+    assert first_response != second_response
+    assert "Alex" in first_response and "@Persona" in first_response
+    assert "Alex" in second_response and "@Persona" in second_response
+    assert "dormido" not in first_response + second_response
+    assert "dormida" not in first_response + second_response
 
     async def remote_enabled(room_id, uid):
         return True
