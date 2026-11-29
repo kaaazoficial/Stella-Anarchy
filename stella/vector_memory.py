@@ -294,10 +294,17 @@ class VectorMemory:
             self.gemini_key = candidate_key
             self.gemini_key_source = source
             break
-        if response is None or response.status_code in {401, 403}:
-            if response is not None:
-                response.raise_for_status()
+        if response is None:
             raise RuntimeError("No Gemini embedding credentials are configured")
+        if response.status_code in {401, 403}:
+            self._record_embedding_failure(
+                httpx.HTTPStatusError(
+                    "Gemini embedding credentials were rejected",
+                    request=response.request,
+                    response=response,
+                )
+            )
+            response.raise_for_status()
         try:
             payload = response.json()
             values = payload.get("embedding", {}).get("values", [])
