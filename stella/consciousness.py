@@ -17,7 +17,11 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
-from stella.conversation_context import is_conversation_worthy
+from stella.conversation_context import (
+    is_clear_invitation,
+    is_conversation_worthy,
+    is_socially_engageable,
+)
 
 log = logging.getLogger("stella.consciousness")
 SCHEMA_VERSION = 1
@@ -42,6 +46,13 @@ INVITATIONS = (
 POSITIVE = re.compile(r"\b(?:gracias|genial|excelente|me alegra|que bien|jaja+|jeje+|me encanta|increible)\b", re.I)
 DISTRESS = re.compile(r"\b(?:triste|mal|agobi\w*|ansiedad|miedo|preocup\w*|llor\w*|sufro|solo|sola|necesito ayuda|me duele)\b", re.I)
 TENSION = re.compile(r"\b(?:enoj\w*|molest\w*|odio|rabia|furia|insulto\w*|pelea\w*|discusion\w*|amenaza\w*)\b", re.I)
+SOCIAL_OPINION = re.compile(
+    r"\b(?:yo creo|creo que|pienso que|opino que|para mi|en mi opinion|"
+    r"la verdad|me parece|no me parece|me gusta|no me gusta|prefiero|"
+    r"no estoy de acuerdo|tengo dudas|me sorprende|me llama la atencion|"
+    r"me da curiosidad)\b",
+    re.I,
+)
 
 ROOM_EVENTS = {
     "room.join": ("joins", "entrada de participante"),
@@ -318,7 +329,15 @@ class StellaConsciousness:
         # bot entrance. A direct call still follows the addressed-message path.
         if DISTRESS.search(normalized) or TENSION.search(normalized):
             return False
-        return True
+        # Avoid treating any sufficiently long status update as an invitation.
+        # Group openings, clear social shares/reactions and explicit opinions
+        # are eligible; the autonomous room scheduler separately considers
+        # broader substantive chat after a natural pause.
+        return (
+            is_clear_invitation(text)
+            or is_socially_engageable(text)
+            or bool(SOCIAL_OPINION.search(normalized))
+        )
 
     def request_restore(self, room_id: str) -> bool:
         key = str(room_id or "").strip()
