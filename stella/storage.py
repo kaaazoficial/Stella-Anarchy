@@ -1068,13 +1068,17 @@ class Store:
                 (op_id,),
             ).fetchone()
             if prior:
+                current = db.execute(
+                    "SELECT points,points_text FROM users WHERE uid=?", (str(uid),)
+                ).fetchone()
+                current_balance = self._read_points(current) if current else 0
                 if str(prior["operation_type"]) != "roulette":
-                    return "duplicate", self.points_balance(uid), {}
+                    return "duplicate", current_balance, {}
                 try:
                     result = json.loads(str(prior["result_json"] or "{}"))
                 except (TypeError, ValueError):
                     result = {}
-                return "ok", int(result.get("balance", self.points_balance(uid))), result
+                return "ok", int(result.get("balance", current_balance)), result
             row = db.execute(
                 "SELECT points,points_text FROM users WHERE uid=?", (str(uid),)
             ).fetchone()
@@ -1175,13 +1179,17 @@ class Store:
                 (op_id,),
             ).fetchone()
             if prior:
+                current = db.execute(
+                    "SELECT points,points_text FROM users WHERE uid=?", (str(sender_uid),)
+                ).fetchone()
+                current_balance = self._read_points(current) if current else 0
                 if str(prior["operation_type"]) != "gift":
-                    return "duplicate", self.points_balance(sender_uid)
+                    return "duplicate", current_balance
                 try:
                     result = json.loads(str(prior["result_json"] or "{}"))
-                    return "ok", int(result.get("sender_balance", self.points_balance(sender_uid)))
+                    return "ok", int(result.get("sender_balance", current_balance))
                 except (TypeError, ValueError):
-                    return "ok", self.points_balance(sender_uid)
+                    return "ok", current_balance
             sender = db.execute(
                 "SELECT points,points_text FROM users WHERE uid=?", (str(sender_uid),)
             ).fetchone()
