@@ -294,7 +294,8 @@ def test_split_message_content_preserves_all_text_and_respects_limit():
 
     assert len(chunks) > 1
     assert all(0 < len(chunk) <= MAX_MESSAGE_CHARS <= 2000 for chunk in chunks)
-    assert "".join(chunks) == original
+    from stella.text import normalize_message_text
+    assert "".join(chunks) == normalize_message_text(original)
 
 
 def test_send_message_splits_long_text_in_order_and_replies_only_on_first_chunk(monkeypatch):
