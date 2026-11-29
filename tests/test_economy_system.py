@@ -653,3 +653,46 @@ def test_owner_reply_grant_never_falls_back_to_unrelated_mention(tmp_path):
 
     assert store.points_balance("user-l") == 0
     assert "No se entregaron puntos" in bot.replies[-1]
+
+
+def test_reply_target_keeps_author_from_outer_reply_wrapper(tmp_path):
+    store = make_store(
+        tmp_path,
+        (("owner", "Dueño", 0), ("reply-target", "Destinatario", 0), ("user-l", "L", 0)),
+    )
+    bot = make_bot(store)
+    message = {
+        "replyMessage": {
+            "author": {"uid": "reply-target", "nickname": "Destinatario"},
+            "message": {
+                "messageId": "quoted-message",
+                "content": "mensaje original",
+            },
+        },
+        "mentions": [{"uid": "user-l", "nickname": "L"}],
+    }
+
+    target = asyncio.run(bot._resolve_reply_target("room", message, "owner"))
+
+    assert target == {"uid": "reply-target", "name": "Destinatario"}
+
+
+def test_owner_grant_by_nested_reply_wrapper_credits_quoted_author(tmp_path):
+    store = make_store(
+        tmp_path,
+        (("owner", "Dueño", 0), ("reply-target", "Destinatario", 0), ("user-l", "L", 0)),
+    )
+    bot = make_bot(store)
+    message = {
+        "reply": {
+            "sender": {"userId": "reply-target", "nickname": "Destinatario"},
+            "message": {"id": "quoted-message", "text": "mensaje original"},
+        },
+        "mentions": [{"uid": "user-l", "nickname": "L"}],
+    }
+
+    asyncio.run(bot._command("room", "owner", "Dueño", "regalarpuntos 10", message))
+
+    assert store.points_balance("reply-target") == 10
+    assert store.points_balance("user-l") == 0
+    assert "Destinatario" in bot.replies[-1]
