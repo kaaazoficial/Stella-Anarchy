@@ -543,6 +543,16 @@ def test_payment_accepts_formatted_amount_and_is_idempotent(tmp_path):
     assert store.points_balance("target") == 10000
 
 
+def test_payment_uses_verified_reply_target_when_no_structured_mention(tmp_path):
+    store = make_store(tmp_path, (("sender", "Emisor", 1000), ("target", "Destino", 0)))
+    bot = make_bot(store)
+    bot._mentioned_user = lambda _message: None
+    message = {"_stella_reply_target": {"uid": "target", "name": "Destino"}}
+    asyncio.run(bot._pay("room", "sender", "Emisor", "100", message))
+    assert store.points_balance("sender") == 900
+    assert store.points_balance("target") == 100
+
+
 def test_payment_parses_invisible_formatting_and_resolves_plain_mention(tmp_path):
     store = make_store(tmp_path, (("sender", "Emisor", 1000), ("member-uid", "UsuarioDestino_123", 0)))
     bot = make_bot(store)
