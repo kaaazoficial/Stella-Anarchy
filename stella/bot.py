@@ -1456,8 +1456,12 @@ class StellaBot:
             "replyToMessage", "reply_to_message", "replyMessageId",
             "reply_message_id", "replyToMessageId", "reply_to_message_id",
             "referencedMessageId", "referenced_message_id",
-            "quotedMessageId", "quoted_message_id", "parentMessageId",
-            "parent_message_id", "replyToId", "reply_to_id", "replyId", "reply_id",
+            "referencedMessage", "referenced_message",
+            "quotedMessageId", "quoted_message_id", "quotedMessage",
+            "quoted_message", "parentMessageId", "parent_message_id",
+            "replyToId", "reply_to_id", "replyId", "reply_id",
+            "reference", "messageReference", "message_reference",
+            "quote", "quoted", "replyInfo", "reply_info", "reply",
         )
         for key in reply_metadata_keys:
             if key not in message and key in event:
@@ -1709,7 +1713,12 @@ class StellaBot:
 
     @staticmethod
     def _reply_reference_objects(*sources: dict[str, Any]) -> list[dict[str, Any]]:
-        result = []
+        """Return reply wrappers and their nested message objects without losing wrapper authors.
+
+        Anarchy clients/webhooks may put the quoted author on the outer reply
+        object while the quoted message itself lives under reply.message.
+        Returning only the nested message silently discarded the recipient.
+        """
         reference_keys = (
             "replyMessage", "reply_message", "replyTo", "reply_to",
             "replyToMessage", "reply_to_message", "reference",
@@ -1718,16 +1727,36 @@ class StellaBot:
             "quotedMessage", "quoted_message", "quoted", "quote",
             "replyInfo", "reply_info", "reply",
         )
+        nested_keys = (
+            "message", "quotedMessage", "quoted_message", "replyMessage",
+            "reply_message", "replyToMessage", "reply_to_message",
+            "reference", "referencedMessage", "referenced_message",
+            "data", "result", "item",
+        )
+        queue: list[dict[str, Any]] = []
         for source in sources:
+            if not isinstance(source, dict):
+                continue
             for key in reference_keys:
                 value = source.get(key)
-                if not isinstance(value, dict):
-                    continue
-                nested = value.get("message")
-                if isinstance(nested, dict):
-                    result.append(nested)
-                else:
-                    result.append(value)
+                if isinstance(value, dict):
+                    queue.append(value)
+
+        result: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        while queue and len(result) < 32:
+            item = queue.pop(0)
+            marker = id(item)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            # Keep the wrapper itself: its author/sender is often the only
+            # authoritative recipient identity included by the webhook.
+            result.append(item)
+            for key in nested_keys:
+                child = item.get(key)
+                if isinstance(child, dict):
+                    queue.append(child)
         return result
 
     def _is_stella_reply(self, room_id: str, message: dict[str, Any], event: dict[str, Any] | None = None) -> bool:
@@ -2194,25 +2223,44 @@ class StellaBot:
                 return None
             return target
 
-        # Some event/webhook payload variants include the quoted message already.
+        # Resolve every available quoted object, including outer wrappers:
+        # some payloads place author/sender beside (not inside) reply.message.
         for quoted in self._reply_reference_objects(message):
-            author = quoted.get("author") or quoted.get("sender") or quoted.get("user")
-            target = normalize_author(author or quoted)
+            for author_key in ("author", "sender", "user", "member", "profile"):
+                author = quoted.get(author_key)
+                target = normalize_author(author)
+                if target:
+                    return target
+            # Some APIs put uid/userId and nickname directly on the reply wrapper.
+            target = normalize_author(quoted)
             if target:
                 return target
 
         reply_id = ""
-        for key in (
+        reply_id_keys = (
             "replyMessageId", "reply_message_id", "replyToMessageId",
             "reply_to_message_id", "referencedMessageId", "referenced_message_id",
             "quotedMessageId", "quoted_message_id", "parentMessageId",
             "parent_message_id", "replyToId", "reply_to_id", "replyId",
             "reply_id",
-        ):
+        )
+        for key in reply_id_keys:
             value = message.get(key)
             if isinstance(value, (str, int)) and str(value).strip():
                 reply_id = str(value).strip()
                 break
+        # A few webhook variants place the target ID in replyTo/reply/references
+        # as a scalar instead of an object.
+        if not reply_id:
+            for key in (
+                "replyTo", "reply_to", "reply", "reference",
+                "referencedMessage", "referenced_message", "quotedMessage",
+                "quoted_message",
+            ):
+                value = message.get(key)
+                if isinstance(value, (str, int)) and str(value).strip():
+                    reply_id = str(value).strip()
+                    break
         if not reply_id:
             for reference in self._reply_reference_objects(message):
                 for key in ("messageId", "message_id", "targetMessageId", "target_message_id", "id"):
@@ -2970,10 +3018,20 @@ class StellaBot:
             target_name = str(reply_target.get("name") or target_uid).strip() if target_uid else ""
             target = (target_uid, target_name[:80]) if target_uid else None
             if not target:
+                log.warning(
+                    "Point grant blocked: reply recipient could not be verified "
+                    "(reply metadata present=%s, reference objects=%s).",
+                    any(message.get(key) for key in (
+                        "replyMessageId", "reply_message_id", "replyToMessageId",
+                        "reply_to_message_id", "replyMessage", "reply_message",
+                        "replyTo", "reply_to", "reply",
+                    )),
+                    len(self._reply_reference_objects(message)),
+                )
                 await self._reply(
                     room_id,
                     "No pude verificar quién escribió el mensaje al que respondiste. "
-                    "No se entregaron puntos; vuelve a intentarlo respondiendo directamente a su mensaje.",
+                    "No se entregaron puntos; responde directamente a su mensaje original.",
                     message,
                 )
                 return
