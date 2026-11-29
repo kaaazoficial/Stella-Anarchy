@@ -453,3 +453,12 @@ async def test_ship_pairs_two_structured_anarchy_mentions_by_exact_labels():
     )
 
     assert "TargetOne + TargetTwo" in sent[0]
+
+
+def test_bare_mention_strings_are_not_assumed_to_be_account_uids():
+    bot = _mention_test_bot()
+
+    assert bot._structured_mention_targets({"mentions": ["display-label"]}, "sender") == []
+    assert bot._structured_mention_targets(
+        {"mentions": {"users": {"actual-uid": "Display label"}}}, "sender"
+    ) == [{"uid": "actual-uid", "name": "Display label"}]
