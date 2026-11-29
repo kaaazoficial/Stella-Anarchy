@@ -3211,7 +3211,7 @@ class StellaBot:
             flags=re.IGNORECASE,
         )
 
-        if target is None:
+        if target is None and not self._structured_mention_targets(message, uid):
             reply_target = message.get("_stella_reply_target")
             if isinstance(reply_target, dict) and reply_target.get("uid") and reply_target.get("name"):
                 target = (str(reply_target["uid"]), str(reply_target["name"])[:80])
