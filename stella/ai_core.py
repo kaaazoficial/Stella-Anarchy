@@ -2188,6 +2188,7 @@ class StellaAICore:
         provider_order: str | None = None,
     ) -> dict[str, str]:
         self._enforce_user_rate_limit(rate_key)
+        self.metrics["ai_requests"] += 1
         if str(provider_order or "").casefold() == "gemini_first":
             primary = self._gemini_provider_config()
             candidates = [
@@ -2334,7 +2335,7 @@ class StellaAICore:
         gemini_response_schema = (
             GEMINI_ANSWER_SCHEMA if schema_mode == "answer" else GEMINI_ACTION_SCHEMA
         )
-        prompt_instructions = instructions
+        prompt_instructions = str(instructions or "").strip() or "Responde de forma clara, segura y útil en español."
         if self.is_zai or self.is_cloudflare:
             prompt_instructions += (
                 "\n\nDevuelve exclusivamente un objeto JSON válido. "
@@ -2383,6 +2384,16 @@ class StellaAICore:
             candidate_messages,
             provider=self.provider_name,
         )
+        # Cloudflare's Worker rejects blank messages and unsupported roles.
+        recent_messages = [
+            {"role": str(item.get("role") or ""), "content": str(item.get("content") or "").strip()}
+            for item in recent_messages
+            if isinstance(item, dict)
+            and str(item.get("role") or "") in {"user", "assistant"}
+            and str(item.get("content") or "").strip()
+        ]
+        if not any(item["role"] == "user" for item in recent_messages):
+            raise RuntimeError("IA_SIN_MENSAJE_DE_USUARIO: no hay contexto válido para enviar al proveedor.")
         before_context_chars = sum(len(item["content"]) for item in candidate_messages)
         after_context_chars = sum(len(item["content"]) for item in recent_messages)
         self.metrics["ai_context_input_chars"] += after_context_chars
