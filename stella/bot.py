@@ -3297,6 +3297,13 @@ class StellaBot:
 
     async def _pay(self, room_id, uid, name, args, message):
         target = self._mentioned_user(message)
+        if not target:
+            reply_target = message.get("_stella_reply_target")
+            if isinstance(reply_target, dict):
+                target_uid = str(reply_target.get("uid") or "").strip()
+                target_name = str(reply_target.get("name") or target_uid).strip()
+                if target_uid:
+                    target = (target_uid, target_name[:80])
         clean_args = "".join(
             char for char in str(args or "")
             if unicodedata.category(char) not in {"Cf", "Cc"}
