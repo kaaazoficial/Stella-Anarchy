@@ -982,9 +982,9 @@ class StellaBot:
             key=lambda item: int(item.get("occurred_at_ms") or 0)
         )
         transcript = []
-        for item in selected[-10:]:
+        for item in selected[-8:]:
             speaker = str(item.get("actor_name") or "Participante").strip()[:48]
-            content = " ".join(str(item.get("content") or "").split())[:550]
+            content = " ".join(str(item.get("content") or "").split())[:400]
             if content:
                 transcript.append(f"{speaker}: {content}")
         if not transcript:
@@ -1018,7 +1018,7 @@ class StellaBot:
             return False
         try:
             answer = await asyncio.wait_for(
-                ask(prompt, system=system),
+                ask(prompt, system=system, max_output_tokens=180),
                 timeout=25.0,
             )
         except Exception as exc:
