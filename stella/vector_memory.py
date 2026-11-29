@@ -613,9 +613,9 @@ class VectorMemory:
             collection_url = f"{self.url}/collections/{quote(self.collection, safe='')}"
             cutoff = int(time.time())
             offset = None
-            deleted = 0
-            # Scroll without a range filter and delete explicit IDs. This avoids
-            # relying on Qdrant's range-index parser for legacy collections.
+            expired_ids: list[str | int] = []
+            # Scroll without a range filter. Collect IDs before deleting so the
+            # cursor is never invalidated by removal of the page's final point.
             while True:
                 body: dict[str, Any] = {
                     "limit": 256,
@@ -633,27 +633,30 @@ class VectorMemory:
                 response.raise_for_status()
                 result = response.json().get("result", {})
                 points = result.get("points", []) if isinstance(result, dict) else []
-                ids = [
-                    point["id"]
-                    for point in points
-                    if isinstance(point, dict)
-                    and isinstance(point.get("payload"), dict)
-                    and int(point["payload"].get("expires_at") or 0) > 0
-                    and int(point["payload"].get("expires_at") or 0) < cutoff
-                ]
-                if ids:
-                    self.metrics["qdrant_requests"] += 1
-                    deleted_response = await client.post(
-                        f"{collection_url}/points/delete?wait=true",
-                        headers=self._headers(),
-                        json={"points": ids},
-                    )
-                    deleted_response.raise_for_status()
-                    deleted += len(ids)
+                for point in points:
+                    if not isinstance(point, dict) or not isinstance(point.get("payload"), dict):
+                        continue
+                    try:
+                        expires_at = int(point["payload"].get("expires_at") or 0)
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if expires_at > 0 and expires_at < cutoff:
+                        expired_ids.append(point["id"])
                 next_offset = result.get("next_page_offset") if isinstance(result, dict) else None
                 if next_offset is None or not points:
                     break
                 offset = next_offset
+            deleted = 0
+            for start in range(0, len(expired_ids), 256):
+                batch = expired_ids[start:start + 256]
+                self.metrics["qdrant_requests"] += 1
+                deleted_response = await client.post(
+                    f"{collection_url}/points/delete?wait=true",
+                    headers=self._headers(),
+                    json={"points": batch},
+                )
+                deleted_response.raise_for_status()
+                deleted += len(batch)
             self.metrics["expired_points_deleted"] = (
                 self.metrics.get("expired_points_deleted", 0) + deleted
             )
