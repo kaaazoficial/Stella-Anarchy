@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
-from stella.config import get_gemini_embedding_api_key
+from stella.config import get_gemini_embedding_api_keys
 
 log = logging.getLogger("stella.vector_memory")
 
@@ -46,15 +46,12 @@ class VectorMemory:
         self.url = os.getenv("QDRANT_URL", "").strip().rstrip("/")
         self.api_key = os.getenv("QDRANT_API_KEY", "").strip()
         self.collection = os.getenv("QDRANT_COLLECTION", "stella_messages").strip()
-        self.gemini_key = get_gemini_embedding_api_key()
+        self.gemini_key_candidates = get_gemini_embedding_api_keys()
+        self.gemini_key = (
+            self.gemini_key_candidates[0][1] if self.gemini_key_candidates else ""
+        )
         self.gemini_key_source = (
-            "GEMINI_EMBEDDING_API_KEY"
-            if os.getenv("GEMINI_EMBEDDING_API_KEY", "").strip()
-            else "GOOGLE_API_KEY"
-            if os.getenv("GOOGLE_API_KEY", "").strip()
-            else "GEMINI_API_KEY"
-            if os.getenv("GEMINI_API_KEY", "").strip()
-            else "none"
+            self.gemini_key_candidates[0][0] if self.gemini_key_candidates else "none"
         )
         self.model = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2").strip()
         self.dimensions = max(128, min(3072, int(os.getenv("GEMINI_EMBEDDING_DIMENSIONS", "768"))))
@@ -281,16 +278,27 @@ class VectorMemory:
             if query else f"title: none | text: {text[:6000]}"
         )
         self.metrics["embedding_requests"] += 1
-        response = await client.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{quote(self.model, safe='')}:embedContent",
-            headers={"x-goog-api-key": self.gemini_key},
-            json={
-                "content": {"parts": [{"text": prompt}]},
-                "output_dimensionality": self.dimensions,
-            },
-        )
-        try:
+        response = None
+        for source, candidate_key in self.gemini_key_candidates:
+            response = await client.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{quote(self.model, safe='')}:embedContent",
+                headers={"x-goog-api-key": candidate_key},
+                json={
+                    "content": {"parts": [{"text": prompt}]},
+                    "output_dimensionality": self.dimensions,
+                },
+            )
+            if response.status_code in {401, 403}:
+                continue
             response.raise_for_status()
+            self.gemini_key = candidate_key
+            self.gemini_key_source = source
+            break
+        if response is None or response.status_code in {401, 403}:
+            if response is not None:
+                response.raise_for_status()
+            raise RuntimeError("No Gemini embedding credentials are configured")
+        try:
             payload = response.json()
             values = payload.get("embedding", {}).get("values", [])
             if (
@@ -602,19 +610,53 @@ class VectorMemory:
         try:
             await self.ensure_collection()
             client = await self._http()
-            self.metrics["qdrant_requests"] += 1
-            response = await client.post(
-                f"{self.url}/collections/{quote(self.collection, safe='')}/points/delete?wait=true",
-                headers=self._headers(),
-                json={
-                    "filter": {
-                        "must": [
-                            {"key": "expires_at", "range": {"lt": int(time.time())}}
-                        ]
-                    }
-                },
+            collection_url = f"{self.url}/collections/{quote(self.collection, safe='')}"
+            cutoff = int(time.time())
+            offset = None
+            deleted = 0
+            # Scroll without a range filter and delete explicit IDs. This avoids
+            # relying on Qdrant's range-index parser for legacy collections.
+            while True:
+                body: dict[str, Any] = {
+                    "limit": 256,
+                    "with_payload": ["expires_at"],
+                    "with_vector": False,
+                }
+                if offset is not None:
+                    body["offset"] = offset
+                self.metrics["qdrant_requests"] += 1
+                response = await client.post(
+                    f"{collection_url}/points/scroll",
+                    headers=self._headers(),
+                    json=body,
+                )
+                response.raise_for_status()
+                result = response.json().get("result", {})
+                points = result.get("points", []) if isinstance(result, dict) else []
+                ids = [
+                    point["id"]
+                    for point in points
+                    if isinstance(point, dict)
+                    and isinstance(point.get("payload"), dict)
+                    and int(point["payload"].get("expires_at") or 0) > 0
+                    and int(point["payload"].get("expires_at") or 0) < cutoff
+                ]
+                if ids:
+                    self.metrics["qdrant_requests"] += 1
+                    deleted_response = await client.post(
+                        f"{collection_url}/points/delete?wait=true",
+                        headers=self._headers(),
+                        json={"points": ids},
+                    )
+                    deleted_response.raise_for_status()
+                    deleted += len(ids)
+                next_offset = result.get("next_page_offset") if isinstance(result, dict) else None
+                if next_offset is None or not points:
+                    break
+                offset = next_offset
+            self.metrics["expired_points_deleted"] = (
+                self.metrics.get("expired_points_deleted", 0) + deleted
             )
-            response.raise_for_status()
             self.last_cleanup = time.time()
             self.qdrant_failure_count = 0
             self.qdrant_retry_after = 0.0
