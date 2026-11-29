@@ -96,7 +96,7 @@ def test_payment_success_reports_updated_balance():
     asyncio.run(bot._pay("room", "sender", "Emisor", "25", message))
 
     assert "Transferencia realizada: 25 puntos para Destino." in bot.replies[0]
-    assert "saldo actual: 75 puntos" in bot.replies[0].casefold()
+    assert "saldo disponible: 75 puntos" in bot.replies[0].casefold()
 
 
 def test_trivia_rejects_out_of_range_answers_without_ending_game():
