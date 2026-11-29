@@ -23,8 +23,8 @@ class FakeAI:
         self.on_call = on_call
         self.calls = []
 
-    async def ask(self, prompt, *, system=None):
-        self.calls.append((prompt, system))
+    async def ask(self, prompt, *, system=None, max_output_tokens=1200):
+        self.calls.append((prompt, system, max_output_tokens))
         if self.on_call:
             self.on_call()
         return self.answer
@@ -93,9 +93,10 @@ def test_autonomous_social_step_starts_a_new_room_message_without_a_reply():
 
         assert sent is True
         assert len(bot.ai.calls) == 1
-        prompt, system = bot.ai.calls[0]
+        prompt, system, output_budget = bot.ai.calls[0]
         assert "Podríamos hacer algo este fin de semana." in prompt
         assert "INICIATIVA SOCIAL AUTÓNOMA" in system
+        assert output_budget == 180
         assert bot.platform.sent
         room_id, content, reply_id = bot.platform.sent[0]
         assert room_id == "room-1"
