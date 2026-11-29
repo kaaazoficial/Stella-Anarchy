@@ -1260,8 +1260,8 @@ class StellaBot:
                     visit(entry, depth + 1)
                 return
             if isinstance(value, str):
-                if value.strip():
-                    items.append(value)
+                # A bare string may be a display label rather than a UID.
+                # Only accept strings when their UID is supplied as a map key.
                 return
             if not isinstance(value, dict):
                 return
