@@ -123,7 +123,7 @@ def test_readiness_reports_missing_credentials_without_values(monkeypatch):
     assert b"ANARCHY_BOT_TOKEN" in response.body
     assert b"ANARCHY_WEBHOOK_SECRET" in response.body
     assert b"database" in response.body
-    assert b"qdrant_economy" in response.body
+    assert b"qdrant_economy" not in response.body
     assert b"configured" not in response.body
 
 
@@ -228,3 +228,69 @@ def test_public_api_docs_are_disabled_by_default():
     assert main.app.docs_url is None
     assert main.app.redoc_url is None
     assert main.app.openapi_url is None
+
+
+
+def test_qdrant_outage_does_not_fail_chat_readiness(monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "verify_sqlite_database",
+        lambda path: {"ok": True, "integrity": "ok"},
+    )
+    monkeypatch.setattr(
+        main,
+        "settings",
+        SimpleNamespace(
+            database_path="unused",
+            bot_token="configured",
+            webhook_secret="configured",
+        ),
+    )
+    monkeypatch.setattr(
+        main,
+        "store",
+        SimpleNamespace(economy_memory=SimpleNamespace(ready=False)),
+    )
+
+    response = asyncio.run(main.readiness())
+
+    assert response.status_code == 200
+    assert json.loads(response.body) == {"ready": True, "missing": []}
+
+
+def test_health_reports_degraded_but_live_when_qdrant_is_down(monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "verify_sqlite_database",
+        lambda path: {"ok": True, "integrity": "ok"},
+    )
+    monkeypatch.setattr(
+        main,
+        "store",
+        SimpleNamespace(
+            economy_memory=SimpleNamespace(
+                ready=False,
+                status="Qdrant de economía pendiente de restauración",
+                diagnostics={"ready": False},
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        main,
+        "settings",
+        SimpleNamespace(
+            database_path="unused",
+            version="test",
+            bot_token="configured",
+            webhook_secret="configured",
+        ),
+    )
+    monkeypatch.setattr(main, "bot", SimpleNamespace(vector_memory=None))
+
+    response = asyncio.run(main.health())
+    payload = json.loads(response.body)
+
+    assert response.status_code == 200
+    assert payload["ok"] is True
+    assert payload["status"] == "degraded"
+    assert payload["checks"]["economy_storage_ready"] is False
