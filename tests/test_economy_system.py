@@ -603,3 +603,30 @@ def test_economy_admin_command_is_owner_only_and_shows_global_totals(tmp_path):
     assert "Patrimonio total: 150" in bot.replies[-1]
     asyncio.run(bot._economy_admin("room", "member", "Miembro", "", {}))
     assert "reservado al propietario" in bot.replies[-1]
+
+
+
+def test_owner_grant_by_reply_ignores_unrelated_mention_metadata(tmp_path):
+    store = make_store(
+        tmp_path,
+        (("owner", "Dueño", 0), ("reply-target", "Destinatario", 0), ("user-l", "L", 0)),
+    )
+    bot = make_bot(store)
+
+    async def resolve_reply_target(room_id, message, requester_uid):
+        return {"uid": "reply-target", "name": "Destinatario"}
+
+    bot._resolve_reply_target = resolve_reply_target
+    # Some Anarchy payloads attach a separate mention alongside reply metadata.
+    # The replied-to author must win for the amount-only command form.
+    message = {
+        "replyMessageId": "quoted-message",
+        "mentions": [{"uid": "user-l", "nickname": "L"}],
+    }
+    asyncio.run(
+        bot._command("room", "owner", "Dueño", "regalarpuntos 10.000", message)
+    )
+
+    assert store.points_balance("reply-target") == 10000
+    assert store.points_balance("user-l") == 0
+    assert "Destinatario" in bot.replies[-1]
