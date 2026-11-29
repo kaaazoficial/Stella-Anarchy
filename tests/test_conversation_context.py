@@ -134,3 +134,23 @@ def test_natural_opening_detector_handles_collective_opinions():
     assert is_clear_invitation("¿Qué opinan de cambiar el sistema de roles?")
     assert is_clear_invitation("¿Cuál elegirían para el próximo evento?")
     assert is_clear_invitation("Busco recomendaciones de juegos cooperativos.")
+
+
+
+def test_conversation_worthy_accepts_substantive_chat_without_punctuation():
+    from stella.conversation_context import is_conversation_worthy
+
+    assert is_conversation_worthy(
+        "Tostarlas trocearlas luego de enfriar y usarlas como topping para picar"
+    )
+    assert is_conversation_worthy(
+        "En mi cuarto se queda el calor afuera sí hace mucho frío"
+    )
+
+
+def test_opinion_cues_are_detected_without_broken_word_boundaries():
+    from stella.conversation_context import is_conversation_worthy
+
+    assert is_conversation_worthy("Yo creo que deberíamos cambiar la actividad")
+    assert is_conversation_worthy("La verdad me parece una buena idea")
+    assert is_conversation_worthy("Prefiero jugar algo cooperativo esta noche")
