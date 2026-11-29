@@ -93,19 +93,52 @@ async def _memory_maintenance_loop() -> None:
         await asyncio.sleep(interval)
 
 
+async def _economy_restore_loop(economy_memory: QdrantEconomyMemory) -> None:
+    """Retry the durable economy restore without taking the chat service offline."""
+    while not economy_memory.ready:
+        await asyncio.sleep(60)
+        try:
+            result = await asyncio.to_thread(economy_memory.restore_or_bootstrap, store)
+            log.info("Permanent economy storage recovered: mode=%s", result.get("mode", "unknown"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning(
+                "Economy storage remains unavailable; chat service stays online (%s).",
+                type(exc).__name__,
+            )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     store.initialize()
     store.cleanup_expired()
-    # Economy balances and reward cooldowns are restored from the dedicated,
-    # non-expiring Qdrant collection before webhook processing starts.
     economy_memory = QdrantEconomyMemory()
-    await asyncio.to_thread(economy_memory.restore_or_bootstrap, store)
+    # Attach the store before connecting so economy writes fail closed while the
+    # remote ledger is unavailable instead of silently committing unreplicated balances.
     store.economy_memory = economy_memory
-    log.info("Permanent economy storage ready: %s", economy_memory.status)
+    try:
+        result = await asyncio.to_thread(economy_memory.restore_or_bootstrap, store)
+        log.info(
+            "Permanent economy storage ready: mode=%s status=%s",
+            result.get("mode", "unknown"),
+            economy_memory.status,
+        )
+    except Exception as exc:
+        # Qdrant is not a prerequisite for receiving messages, commands or AI replies.
+        # Economy mutations remain protected by Store._persist_economy until restore succeeds.
+        log.error(
+            "Economy storage unavailable at startup; Stella will continue in degraded mode (%s).",
+            type(exc).__name__,
+        )
+
     maintenance_task = asyncio.create_task(
         _memory_maintenance_loop(),
         name="stella-memory-maintenance",
+    )
+    economy_recovery_task = asyncio.create_task(
+        _economy_restore_loop(economy_memory),
+        name="stella-economy-recovery",
     )
     archive = getattr(bot, "room_archive", None)
     start_archive_worker = getattr(archive, "start_worker", None)
@@ -118,9 +151,11 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         maintenance_task.cancel()
+        economy_recovery_task.cancel()
         try:
             await asyncio.gather(
                 maintenance_task,
+                economy_recovery_task,
                 return_exceptions=True,
             )
         finally:
@@ -270,7 +305,10 @@ async def health() -> JSONResponse:
     database_ok = bool(database.get("ok"))
     economy_memory = getattr(store, "economy_memory", None)
     economy_ok = bool(economy_memory is not None and getattr(economy_memory, "ready", False))
-    service_ok = database_ok and economy_ok
+    # Liveness must reflect the chat process and local database, not optional Qdrant.
+    # Qdrant degradation is reported separately and must not trigger Render restarts.
+    service_ok = database_ok
+    service_status = "healthy" if economy_ok else "degraded"
     vector_memory = getattr(bot, "vector_memory", None)
     vector_status = (
         str(getattr(vector_memory, "status", "no inicializada"))
@@ -316,7 +354,7 @@ async def health() -> JSONResponse:
             ai_diagnostics = {"status": "diagnostics_unavailable"}
     payload = {
         "ok": service_ok,
-        "status": "healthy" if service_ok else "unhealthy",
+        "status": service_status if service_ok else "unhealthy",
         "bot": "Stella",
         "version": settings.version,
         "uptime_seconds": max(0, int(time.monotonic() - PROCESS_STARTED_AT)),
@@ -355,9 +393,8 @@ async def readiness():
         missing.append("ANARCHY_WEBHOOK_SECRET")
     if not database.get("ok"):
         missing.append("database")
-    economy_memory = getattr(store, "economy_memory", None)
-    if economy_memory is None or not getattr(economy_memory, "ready", False):
-        missing.append("qdrant_economy")
+    # Qdrant backs durable economy data but is not required for chat readiness.
+    # Economy commands fail closed until its exact ledger has been restored.
     ready = not missing
     return JSONResponse(
         status_code=200 if ready else 503,
