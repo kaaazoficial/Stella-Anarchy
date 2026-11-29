@@ -1188,7 +1188,7 @@ class StellaBot:
         # Keep chat replies link-free; source names and attribution remain in the text.
         safe_text = re.sub(r"(?:https?://|www\.)[^\s<>]+", "[enlace omitido]", str(text), flags=re.IGNORECASE)
         await self.platform.send_message(
-            str(room_id), format_stella_text(safe_text)[:7000],
+            str(room_id), format_stella_text(safe_text),
             reply_id=str(reply_id) if reply_id else None,
         )
         consciousness = getattr(self, "consciousness", None)
