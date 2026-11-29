@@ -279,111 +279,133 @@ async def test_unauthorized_admin_command_is_audited_and_silent(monkeypatch):
     assert sent == []
 
 
-@pytest.mark.asyncio
-async def test_ship_uses_two_real_anarchy_mentions(monkeypatch):
+
+
+def _mention_test_bot():
     from types import SimpleNamespace
     from stella.bot import StellaBot
 
-    sent = []
     bot = object.__new__(StellaBot)
-    bot.settings = SimpleNamespace(command_prefix="!")
-    bot.store = SimpleNamespace(find_user_by_normalized_nickname=lambda _name: [])
-    bot._mention_targets = lambda _message, _uid: [
-        {"uid": "u2", "name": "Bea"},
-        {"uid": "u3", "name": "Cris"},
+    bot.platform = SimpleNamespace(identity={"uid": "stella-uid", "botId": "stella-bot"})
+    return bot
+
+
+def test_anarchy_mention_parser_uses_structured_uid_not_visible_text():
+    bot = _mention_test_bot()
+    message = {
+        "content": "!ship Bunny y Nicole",
+        "mentions": [
+            {"user": {"uid": "account-1", "nickname": "Bunny"}},
+            {"member": {"userId": "account-2", "displayName": "Nicole"}},
+        ],
+    }
+
+    assert bot._structured_mention_targets(message, "sender-uid") == [
+        {"uid": "account-1", "name": "Bunny"},
+        {"uid": "account-2", "name": "Nicole"},
+    ]
+    assert bot._mentioned_user({"content": "Nicole"}) is None
+
+
+def test_anarchy_mention_parser_handles_uid_indexed_and_nested_payloads():
+    bot = _mention_test_bot()
+    message = {
+        "mentions": {
+            "users": {
+                "account-1": {"nickname": "First"},
+                "account-2": {"profile": {"uid": "account-2", "nickname": "Second"}},
+            }
+        }
+    }
+
+    targets = bot._structured_mention_targets(message, "sender")
+    assert {target["uid"] for target in targets} == {"account-1", "account-2"}
+
+
+def test_anarchy_mention_parser_excludes_sender_and_stella():
+    bot = _mention_test_bot()
+    message = {
+        "mentions": [
+            {"uid": "sender", "nickname": "Sender"},
+            {"uid": "stella-uid", "nickname": "Stella"},
+            {"uid": "stella-bot", "nickname": "Stella bot"},
+            {"uid": "real-target", "nickname": "Target"},
+        ]
+    }
+
+    assert bot._structured_mention_targets(message, "sender") == [
+        {"uid": "real-target", "name": "Target"}
+    ]
+    assert bot._is_stella_mentioned({"mentions": [{"uid": "stella-uid"}]})
+    assert not bot._is_stella_mentioned({"content": "@Stella"})
+
+
+def test_single_recipient_resolution_rejects_ambiguous_multiple_mentions():
+    bot = _mention_test_bot()
+    message = {
+        "mentions": [
+            {"uid": "account-1", "nickname": "First"},
+            {"uid": "account-2", "nickname": "Second"},
+        ]
+    }
+
+    assert bot._mentioned_user(message) is None
+    assert bot._mentioned_user({"mentions": [{"uid": "account-1", "nickname": "First"}]}) == (
+        "account-1", "First"
+    )
+
+
+def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
+    store = Store(tmp_path / "mention-exact.sqlite3")
+    store.initialize()
+    store.touch_user("uid-l", "L")
+    store.touch_user("uid-nicole", "LADY_NICOLE")
+
+    assert store.find_user_by_normalized_nickname("Nicole") == []
+    assert store.find_user_by_normalized_nickname("L") == [{"uid": "uid-l", "nickname": "L"}]
+    assert store.find_user_by_normalized_nickname("LADYNICOLE") == [
+        {"uid": "uid-nicole", "nickname": "LADY_NICOLE"}
     ]
 
-    async def reply(_room, content, _message):
-        sent.append(content)
-
-    bot._reply = reply
-    await bot._ship("room", "u1", "Ana", "", {"mentions": []})
-
-    assert len(sent) == 1
-    assert "Ana + Bea" not in sent[0]
-    assert "Bea + Cris" in sent[0]
-    assert "Compatibilidad:" in sent[0]
-
 
 @pytest.mark.asyncio
-async def test_ship_with_one_mention_pairs_sender_and_mentioned_member():
+async def test_ship_keeps_unmarked_names_literal_and_never_resolves_them_to_accounts():
     from types import SimpleNamespace
     from stella.bot import StellaBot
 
     sent = []
-    bot = object.__new__(StellaBot)
+    bot = _mention_test_bot()
     bot.settings = SimpleNamespace(command_prefix="!")
-    bot.store = SimpleNamespace(find_user_by_normalized_nickname=lambda _name: [])
-    bot._mention_targets = lambda _message, _uid: [{"uid": "u2", "name": "Bea"}]
-
+    bot.store = SimpleNamespace()
     async def reply(_room, content, _message):
         sent.append(content)
-
     bot._reply = reply
-    await bot._ship("room", "u1", "Ana", "", {})
 
-    assert "Ana + Bea" in sent[0]
+    await bot._ship(
+        "room", "sender", "Sender", "Bunny y Nicole",
+        {"mentions": [{"uid": "unrelated-account", "nickname": "L"}]},
+    )
+
+    assert "Bunny + Nicole" in sent[0]
+    assert "L" not in sent[0]
 
 
 @pytest.mark.asyncio
-async def test_ship_reply_pairs_sender_with_quoted_anarchy_author():
+async def test_ship_resolves_explicit_anarchy_mention_by_uid_metadata_only():
     from types import SimpleNamespace
     from stella.bot import StellaBot
 
     sent = []
-    bot = object.__new__(StellaBot)
+    bot = _mention_test_bot()
     bot.settings = SimpleNamespace(command_prefix="!")
-    bot.store = SimpleNamespace(find_user_by_normalized_nickname=lambda _name: [])
-    bot._mention_targets = lambda _message, _uid: []
-    async def resolve(_room, _message, _uid):
-        return {"uid": "u2", "name": "Bea"}
-    bot._resolve_reply_target = resolve
-
+    bot.store = SimpleNamespace()
     async def reply(_room, content, _message):
         sent.append(content)
-
     bot._reply = reply
-    await bot._ship("room", "u1", "Ana", "", {"messageId": "m1"})
 
-    assert "Ana + Bea" in sent[0]
+    await bot._ship(
+        "room", "sender", "Sender", "@VisibleName",
+        {"mentions": [{"user": {"uid": "actual-account-uid", "nickname": "DifferentStoredLabel"}}]},
+    )
 
-
-@pytest.mark.asyncio
-async def test_ship_accepts_two_text_names_and_rejects_same_person():
-    from types import SimpleNamespace
-    from stella.bot import StellaBot
-
-    sent = []
-    bot = object.__new__(StellaBot)
-    bot.settings = SimpleNamespace(command_prefix="!")
-    bot.store = SimpleNamespace(find_user_by_normalized_nickname=lambda _name: [])
-
-    async def reply(_room, content, _message):
-        sent.append(content)
-
-    bot._reply = reply
-    bot._mention_targets = lambda _message, _uid: []
-    await bot._ship("room", "u1", "Ana", "Luna + Sol", {})
-    assert "Luna + Sol" in sent[-1]
-    await bot._ship("room", "u1", "Ana", "Ana + Ana", {})
-    assert "dos personas distintas" in sent[-1]
-
-
-@pytest.mark.asyncio
-async def test_ship_requires_explicit_anarchy_identity_for_at_mention():
-    from types import SimpleNamespace
-    from stella.bot import StellaBot
-
-    sent = []
-    bot = object.__new__(StellaBot)
-    bot.settings = SimpleNamespace(command_prefix="!")
-    bot.store = SimpleNamespace(find_user_by_normalized_nickname=lambda _name: [])
-    bot._mention_targets = lambda _message, _uid: []
-
-    async def reply(_room, content, _message):
-        sent.append(content)
-
-    bot._reply = reply
-    await bot._ship("room", "u1", "Ana", "@Fantasma + Luna", {})
-
-    assert "No pude identificar" in sent[0]
+    assert "Sender + VisibleName" in sent[0]
