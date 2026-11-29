@@ -1450,6 +1450,18 @@ class StellaBot:
         message = event.get("message") or {}
         if not isinstance(message, dict):
             return
+        message = dict(message)
+        reply_metadata_keys = (
+            "replyMessage", "reply_message", "replyTo", "reply_to",
+            "replyToMessage", "reply_to_message", "replyMessageId",
+            "reply_message_id", "replyToMessageId", "reply_to_message_id",
+            "referencedMessageId", "referenced_message_id",
+            "quotedMessageId", "quoted_message_id", "parentMessageId",
+            "parent_message_id", "replyToId", "reply_to_id", "replyId", "reply_id",
+        )
+        for key in reply_metadata_keys:
+            if key not in message and key in event:
+                message[key] = event[key]
         uid, name = self._author(message)
         content = str(message.get("content") or message.get("text") or message.get("body") or "")
 
@@ -1698,12 +1710,24 @@ class StellaBot:
     @staticmethod
     def _reply_reference_objects(*sources: dict[str, Any]) -> list[dict[str, Any]]:
         result = []
+        reference_keys = (
+            "replyMessage", "reply_message", "replyTo", "reply_to",
+            "replyToMessage", "reply_to_message", "reference",
+            "messageReference", "message_reference", "referenceMessage",
+            "reference_message", "referencedMessage", "referenced_message",
+            "quotedMessage", "quoted_message", "quoted", "quote",
+            "replyInfo", "reply_info", "reply",
+        )
         for source in sources:
-            for key in ("replyMessage", "reply_message", "replyTo", "reply_to", "reference", "messageReference", "message_reference", "referencedMessage", "referenced_message", "quotedMessage", "quoted_message", "reply"):
+            for key in reference_keys:
                 value = source.get(key)
-                if isinstance(value, dict):
-                    nested = value.get("message")
-                    result.append(nested if isinstance(nested, dict) else value)
+                if not isinstance(value, dict):
+                    continue
+                nested = value.get("message")
+                if isinstance(nested, dict):
+                    result.append(nested)
+                else:
+                    result.append(value)
         return result
 
     def _is_stella_reply(self, room_id: str, message: dict[str, Any], event: dict[str, Any] | None = None) -> bool:
@@ -2040,13 +2064,15 @@ class StellaBot:
         ).strip()
         amount_only_grant = (
             command in {"regalarpuntos", "darpuntos"}
-            and re.fullmatch(r"(?:\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+)", clean_target_args) is not None
+            and re.fullmatch(r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)", clean_target_args) is not None
         )
         if amount_only_grant:
             message["_stella_reply_only_target"] = True
             reply_target = await self._resolve_reply_target(room_id, message, uid)
             if reply_target:
                 message["_stella_reply_target"] = reply_target
+            else:
+                message["_stella_reply_target_unresolved"] = True
 
         needs_reply_target = (
             not args
@@ -2179,11 +2205,23 @@ class StellaBot:
         for key in (
             "replyMessageId", "reply_message_id", "replyToMessageId",
             "reply_to_message_id", "referencedMessageId", "referenced_message_id",
+            "quotedMessageId", "quoted_message_id", "parentMessageId",
+            "parent_message_id", "replyToId", "reply_to_id", "replyId",
+            "reply_id",
         ):
             value = message.get(key)
             if isinstance(value, (str, int)) and str(value).strip():
                 reply_id = str(value).strip()
                 break
+        if not reply_id:
+            for reference in self._reply_reference_objects(message):
+                for key in ("messageId", "message_id", "targetMessageId", "target_message_id", "id"):
+                    value = reference.get(key)
+                    if isinstance(value, (str, int)) and str(value).strip():
+                        reply_id = str(value).strip()
+                        break
+                if reply_id:
+                    break
         if not reply_id:
             return None
 
@@ -2931,6 +2969,14 @@ class StellaBot:
             target_uid = str(reply_target.get("uid") or "").strip() if isinstance(reply_target, dict) else ""
             target_name = str(reply_target.get("name") or target_uid).strip() if target_uid else ""
             target = (target_uid, target_name[:80]) if target_uid else None
+            if not target:
+                await self._reply(
+                    room_id,
+                    "No pude verificar quién escribió el mensaje al que respondiste. "
+                    "No se entregaron puntos; vuelve a intentarlo respondiendo directamente a su mensaje.",
+                    message,
+                )
+                return
         else:
             target = self._mentioned_user(message)
         # Accept plain integers and Spanish-style thousands separators
