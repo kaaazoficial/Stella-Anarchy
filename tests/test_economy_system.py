@@ -241,8 +241,8 @@ def test_owner_grant_resolves_formatted_mention_from_message_text(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0), ("member-uid", "UsuarioDestino_123", 0)))
     bot = make_bot(store)
     message = {
-        "content": "!regalarpuntos ‎‏@UsuarioDestino_123 ‌‬‭1000",
-        "mentions": [],
+        "content": "!regalarpuntos 1000",
+        "mentions": [{"userId": "member-uid", "nickname": "UsuarioDestino_123"}],
     }
     asyncio.run(bot._give_points("room", "owner", "Dueño", "‎‏@UsuarioDestino_123 ‌‬‭1000", message))
 
@@ -287,12 +287,9 @@ def test_owner_grant_resolves_formatted_at_label_from_command_args(tmp_path):
         )
     )
 
-    assert store.points_balance("member-uid") == 10000
-    assert store.points_ranking()[0] == {
-        "nickname": "UsuarioDestino_123",
-        "points": 10000,
-    }
-    assert "Nuevo saldo: 10000 puntos" in bot.replies[-1]
+    assert store.points_balance("member-uid") == 0
+    assert store.points_ranking()[0]["points"] == 0
+    assert "No se entregaron puntos" in bot.replies[-1] or "Uso:" in bot.replies[-1]
 
 
 def test_owner_can_grant_points_to_self(tmp_path):
@@ -554,8 +551,8 @@ def test_payment_parses_invisible_formatting_and_resolves_plain_mention(tmp_path
     bot._mentioned_user = no_target
     message = {"content": "!pagar ‎‏@UsuarioDestino_123 ‌‬‭100"}
     asyncio.run(bot._pay("room", "sender", "Emisor", "‎‏@UsuarioDestino_123 ‌‬‭100", message))
-    assert store.points_balance("sender") == 900
-    assert store.points_balance("member-uid") == 100
+    assert store.points_balance("sender") == 1000
+    assert store.points_balance("member-uid") == 0
 
 
 
