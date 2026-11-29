@@ -170,6 +170,17 @@ class QdrantEconomyMemory:
             "SELECT action,claimed_at FROM reward_claims WHERE uid=?",
             (str(uid),),
         ).fetchall()
+        work_window_row = db.execute(
+            "SELECT window_started_at,earned FROM work_reward_windows WHERE uid=?",
+            (str(uid),),
+        ).fetchone()
+        work_window = (
+            {
+                "window_started_at": float(work_window_row["window_started_at"]),
+                "earned": int(work_window_row["earned"]),
+            }
+            if work_window_row else None
+        )
         exact = str(row["points_text"] or "0")
         if exact == "0" and int(row["points"] or 0) != 0:
             exact = str(int(row["points"]))
@@ -188,6 +199,7 @@ class QdrantEconomyMemory:
             "reward_claims": {
                 str(claim["action"]): float(claim["claimed_at"]) for claim in claims
             },
+            "work_window": work_window,
             "updated_at": int(time.time()),
         }
         return {
@@ -328,7 +340,7 @@ class QdrantEconomyMemory:
 
     def _bootstrap_from_sqlite(self, store) -> dict[str, int]:
         records: list[dict[str, Any]] = []
-        users_count = wagers_count = operations_count = 0
+        users_count = wagers_count = operations_count = transactions_count = 0
         with store._session(store.connect()) as db:
             user_rows = db.execute("SELECT uid FROM users ORDER BY uid").fetchall()
             for row in user_rows:
@@ -348,6 +360,20 @@ class QdrantEconomyMemory:
             for row in operation_rows:
                 records.append(self._operation_record(dict(row)))
                 operations_count += 1
+            transaction_rows = db.execute(
+                """SELECT operation_id,event_type,summary,deltas_json,bank_deltas_json,created_at
+                   FROM economy_transactions"""
+            ).fetchall()
+            for row in transaction_rows:
+                records.append(self._transaction_record({
+                    "operation_id": str(row["operation_id"]),
+                    "type": str(row["event_type"]),
+                    "summary": str(row["summary"]),
+                    "deltas": json.loads(str(row["deltas_json"] or "[]")),
+                    "bank_deltas": json.loads(str(row["bank_deltas_json"] or "[]")),
+                    "created_at": float(row["created_at"]),
+                })[0])
+                transactions_count += 1
         self._upsert(records)
         marker = {
             "id": self._point_id("bootstrap:v1"),
@@ -359,6 +385,7 @@ class QdrantEconomyMemory:
                 "users": users_count,
                 "wagers": wagers_count,
                 "operations": operations_count,
+                "transactions": transactions_count,
             },
         }
         self._upsert([marker])
@@ -366,10 +393,11 @@ class QdrantEconomyMemory:
             "users": users_count,
             "wagers": wagers_count,
             "operations": operations_count,
+            "transactions": transactions_count,
         }
 
     def _restore_to_sqlite(self, store, points: list[dict[str, Any]]) -> dict[str, int]:
-        users = wagers = operations = claims = 0
+        users = wagers = operations = claims = transactions = 0
         with store._session(store.connect()) as db:
             for point in points:
                 payload = point.get("payload")
@@ -406,6 +434,18 @@ class QdrantEconomyMemory:
                         ),
                     )
                     db.execute("DELETE FROM reward_claims WHERE uid=?", (uid,))
+                    db.execute("DELETE FROM work_reward_windows WHERE uid=?", (uid,))
+                    work_window = payload.get("work_window")
+                    if isinstance(work_window, dict):
+                        try:
+                            db.execute(
+                                """INSERT OR REPLACE INTO work_reward_windows(uid,window_started_at,earned)
+                                   VALUES(?,?,?)""",
+                                (uid, float(work_window.get("window_started_at") or time.time()),
+                                 max(0, min(50_000, int(work_window.get("earned") or 0)))),
+                            )
+                        except (TypeError, ValueError, OverflowError):
+                            pass
                     reward_claims = payload.get("reward_claims")
                     if isinstance(reward_claims, dict):
                         for action, claimed_at in reward_claims.items():
@@ -476,11 +516,15 @@ class QdrantEconomyMemory:
                         ),
                     )
                     operations += 1
+                elif kind == "transaction":
+                    store._restore_economy_transaction(db, payload)
+                    transactions += 1
         return {
             "users": users,
             "claims": claims,
             "wagers": wagers,
             "operations": operations,
+            "transactions": transactions,
         }
 
     def restore_or_bootstrap(self, store) -> dict[str, Any]:
@@ -495,7 +539,7 @@ class QdrantEconomyMemory:
                 has_economy_records = any(
                     isinstance(point.get("payload"), dict)
                     and point["payload"].get("schema") == 1
-                    and point["payload"].get("kind") in {"user", "wager", "operation"}
+                    and point["payload"].get("kind") in {"user", "wager", "operation", "transaction"}
                     for point in existing
                 )
                 with store._session(store.connect()) as db:
@@ -504,7 +548,7 @@ class QdrantEconomyMemory:
                     # A fresh Render filesystem can still recover an interrupted/older
                     # Qdrant bootstrap instead of overwriting remote balances with empty SQLite.
                     restored = self._restore_to_sqlite(store, existing)
-                    counts = {key: restored.get(key, 0) for key in ("users", "wagers", "operations")}
+                    counts = {key: restored.get(key, 0) for key in ("users", "wagers", "operations", "transactions")}
                     self.last_restore_mode = "restored_existing"
                     result: dict[str, Any] = {"mode": "restored_existing", **restored}
                 else:

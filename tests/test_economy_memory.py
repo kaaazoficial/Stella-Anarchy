@@ -78,6 +78,8 @@ def test_qdrant_economy_bootstraps_and_restores_exact_unbounded_balances(tmp_pat
     assert source.grant_points(
         "member-1", "Miembro", 777, operation_id="grant-live-1"
     ) == ("ok", updated_balance)
+    work_status, _, work_paid, _, _ = source.claim_work_reward("member-1", 350, 60, 50_000)
+    assert (work_status, work_paid) == ("ok", 350)
     assert any(
         point["payload"].get("kind") == "transaction"
         and point["payload"].get("operation_id") == "grant-live-1"
@@ -90,8 +92,14 @@ def test_qdrant_economy_bootstraps_and_restores_exact_unbounded_balances(tmp_pat
     result = second_memory.restore_or_bootstrap(restored)
 
     assert result["mode"] == "restored"
-    assert restored.points_balance("member-1") == updated_balance
+    assert restored.points_balance("member-1") == updated_balance + 350
     assert restored.get_profile("member-1")["nickname"] == "Miembro"
+    history = restored.economy_transactions_for_user("member-1", 10)
+    assert any(row["event_type"] == "owner_grant" and row["delta"] == 777 for row in history)
+    assert any(row["event_type"] == "work" and row["delta"] == 350 for row in history)
+    with restored._session(restored.connect()) as db:
+        window = db.execute("SELECT earned FROM work_reward_windows WHERE uid='member-1'").fetchone()
+        assert int(window["earned"]) == 350
     assert second_memory.ready is True
     memory.close()
     second_memory.close()

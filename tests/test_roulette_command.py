@@ -92,3 +92,20 @@ def test_roulette_rejects_zero_stake_without_charging(tmp_path):
 
     assert store.points_balance("user") == 100
     assert "mayor que cero" in bot.replies[0]
+
+
+
+def test_roulette_event_replay_returns_the_original_spin_and_only_charges_once(tmp_path, monkeypatch):
+    store = make_store(tmp_path, 100)
+    bot = make_bot(store)
+    spins = iter([1, 0])
+    monkeypatch.setattr(random, "randint", lambda low, high: next(spins))
+    message = {"_stella_event_id": "roulette-event-1"}
+
+    asyncio.run(bot._roulette("room", "user", "Persona", "20 rojo", message))
+    first_reply = bot.replies[-1]
+    asyncio.run(bot._roulette("room", "user", "Persona", "20 rojo", message))
+
+    assert store.points_balance("user") == 120
+    assert "1 🔴 ROJO" in first_reply
+    assert bot.replies[-1] == first_reply

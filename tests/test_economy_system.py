@@ -54,14 +54,14 @@ def test_daily_and_work_handlers_deliver_points_and_report_cooldown(tmp_path, mo
     monkeypatch.setattr(random, "randint", lambda low, high: 30)
 
     asyncio.run(bot._daily("room", "member", "Miembro", "", {}))
-    assert store.points_balance("member") == 100
-    assert "+100 puntos" in bot.replies[-1]
+    assert store.points_balance("member") == 1000
+    assert "+1.000 puntos" in bot.replies[-1]
     asyncio.run(bot._daily("room", "member", "Miembro", "", {}))
     assert "Ya reclamaste" in bot.replies[-1]
 
     asyncio.run(bot._work("room", "member", "Miembro", "", {}))
-    assert store.points_balance("member") == 130
-    assert "+30 puntos" in bot.replies[-1]
+    assert store.points_balance("member") == 1350
+    assert "+350 puntos" in bot.replies[-1]
     asyncio.run(bot._work("room", "member", "Miembro", "", {}))
     assert "descansar" in bot.replies[-1]
 
@@ -375,15 +375,43 @@ def test_transfer_can_send_entire_balance_above_previous_cap(tmp_path):
     assert store.points_balance("target") == huge + 5
 
 
-def test_work_cooldown_is_one_minute_and_reward_is_moderate(tmp_path, monkeypatch):
+def test_work_salary_is_350_every_minute_and_limited_to_50000_per_24h(tmp_path):
     store = make_store(tmp_path, (("member", "Miembro", 0),))
     bot = make_bot(store)
-    monkeypatch.setattr(random, "randint", lambda low, high: 10)
     asyncio.run(bot._work("room", "member", "Miembro", "", {}))
-    assert store.points_balance("member") == 10
-    ok, remaining = store.claim_reward("member", "work", 10, 60)
-    assert ok is False
-    assert 0 < remaining <= 60
+    assert store.points_balance("member") == 350
+    assert "+350 puntos" in bot.replies[-1]
+    status, balance, paid, earned, wait = store.claim_work_reward("member", 350, 60, 50_000)
+    assert status == "cooldown"
+    assert balance == 350
+    assert paid == 0
+    assert 0 < wait <= 60
+
+
+def test_work_daily_cap_pays_only_the_remaining_amount_and_resets(tmp_path, monkeypatch):
+    from stella import storage as storage_module
+
+    store = make_store(tmp_path, (("member", "Miembro", 0),))
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(storage_module.time, "time", lambda: clock[0])
+    for _ in range(142):
+        status, _, paid, earned, _ = store.claim_work_reward("member", 350, 60, 50_000)
+        assert status == "ok"
+        assert paid == 350
+        clock[0] += 60
+    assert earned == 49_700
+    status, balance, paid, earned, _ = store.claim_work_reward("member", 350, 60, 50_000)
+    assert status == "ok"
+    assert paid == 300
+    assert earned == 50_000
+    assert balance == 50_000
+    clock[0] += 60
+    assert store.claim_work_reward("member", 350, 60, 50_000)[0] == "capped"
+    clock[0] = 1_800_000_000.0 + 86401
+    status, _, paid, earned, _ = store.claim_work_reward("member", 350, 60, 50_000)
+    assert status == "ok"
+    assert paid == 350
+    assert earned == 350
 
 
 def test_huge_all_in_wager_is_stored_without_sqlite_integer_overflow(tmp_path):
@@ -528,3 +556,50 @@ def test_payment_parses_invisible_formatting_and_resolves_plain_mention(tmp_path
     asyncio.run(bot._pay("room", "sender", "Emisor", "‎‏@UsuarioDestino_123 ‌‬‭100", message))
     assert store.points_balance("sender") == 900
     assert store.points_balance("member-uid") == 100
+
+
+
+def test_gift_transfer_wall_entry_and_affinity_are_atomic_and_idempotent(tmp_path):
+    store = make_store(tmp_path, (("sender", "Emisor", 100), ("target", "Destino", 0)))
+    first = store.send_gift("sender", "Emisor", "target", "Destino", "Un detalle", operation_id="gift-event-1")
+    second = store.send_gift("sender", "Emisor", "target", "Destino", "Un detalle", operation_id="gift-event-1")
+    assert first == ("ok", 80)
+    assert second == first
+    assert store.points_balance("sender") == 80
+    assert store.points_balance("target") == 20
+    assert store.get_affinity("sender", "target") == 2
+    gifts = store.received_gifts("target")
+    assert len(gifts) == 1
+    assert gifts[0]["message"] == "Un detalle"
+
+
+def test_user_economy_history_and_global_stats_track_wallet_and_bank(tmp_path):
+    store = make_store(tmp_path, (("sender", "Emisor", 100), ("target", "Destino", 0)))
+    assert store.transfer_points("sender", "target", 25, operation_id="history-pay-1") == "ok"
+    assert store.deposit_points("sender", 25, operation_id="history-bank-1")[0] == "ok"
+    history = store.economy_transactions_for_user("sender", 10)
+    assert len(history) == 2
+    assert history[0]["event_type"] == "bank_deposit"
+    assert history[0]["bank_delta"] == 25
+    assert history[0]["delta"] == -25
+    assert history[1]["event_type"] == "transfer"
+    assert history[1]["delta"] == -25
+    bot = make_bot(store)
+    asyncio.run(bot._movements("room", "sender", "Emisor", "", {}))
+    assert "Cartera -25" in bot.replies[-1]
+    stats = store.economy_stats()
+    assert stats["accounts"] == 2
+    assert stats["wallet_total"] == 75
+    assert stats["bank_total"] == 25
+    assert stats["total_wealth"] == 100
+    assert stats["transactions"] >= 2
+
+
+def test_economy_admin_command_is_owner_only_and_shows_global_totals(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 100), ("member", "Miembro", 50)))
+    bot = make_bot(store)
+    asyncio.run(bot._economy_admin("room", "owner", "Dueño", "", {}))
+    assert "ECONOMÍA GLOBAL" in bot.replies[-1]
+    assert "Patrimonio total: 150" in bot.replies[-1]
+    asyncio.run(bot._economy_admin("room", "member", "Miembro", "", {}))
+    assert "reservado al propietario" in bot.replies[-1]
