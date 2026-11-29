@@ -1541,8 +1541,9 @@ class StellaBot:
             "quote", "quoted", "replyInfo", "reply_info", "reply",
             "mentions", "mentionedUsers", "mentioned_users", "mention",
         )
+        mention_fields = {"mentions", "mentionedUsers", "mentioned_users", "mention"}
         for key in reply_metadata_keys:
-            if key not in message and key in event:
+            if key in event and (key not in message or (key in mention_fields and not message.get(key))):
                 message[key] = event[key]
         uid, name = self._author(message)
         content = str(message.get("content") or message.get("text") or message.get("body") or "")
@@ -2371,8 +2372,10 @@ class StellaBot:
         into account identities. A missing Anarchy UID means there is no target.
         """
         targets = self._structured_mention_targets(message)
-        if targets:
+        if len(targets) == 1:
             return targets[0]["uid"], targets[0]["name"][:80]
+        if len(targets) > 1:
+            return None
 
         reply_target = message.get("_stella_reply_target")
         if isinstance(reply_target, dict):
@@ -3662,8 +3665,8 @@ class StellaBot:
             for part in re.split(r"\s*(?:\+|,|\by\b)\s*", clean_args, flags=re.I)
             if part.strip()
         ]
-        mentions = self._mention_targets(message, uid)
         explicit_mentions = self._structured_mention_targets(message, uid)
+        mentions = explicit_mentions
 
         def clean_label(value: Any) -> str:
             value = "".join(
