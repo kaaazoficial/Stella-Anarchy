@@ -2815,9 +2815,60 @@ class StellaBot:
         if not self._is_admin(uid):
             await self._reply(room_id, "Solo un administrador puede consultar las métricas.", message)
             return
+
         values = getattr(self, "metrics", {})
-        keys = ("webhook_events", "webhook_dispatch_completed", "webhook_dispatch_failures", "text_messages_received", "commands_received", "ai_requests")
-        await self._reply(room_id, "📊 MÉTRICAS DE STELLA\n" + "\n".join(f"{key}: {int(values.get(key, 0))}" for key in keys), message)
+        keys = (
+            "webhook_events", "webhook_dispatch_completed",
+            "webhook_dispatch_failures", "text_messages_received",
+            "commands_received", "ai_requests",
+        )
+        lines = [
+            "📊 MÉTRICAS DE STELLA",
+            *(f"{key}: {int(values.get(key, 0))}" for key in keys),
+        ]
+
+        core = getattr(self, "ai_core", None)
+        if core is not None:
+            try:
+                usage = core.token_usage_snapshot()
+                providers = core.provider_usage_snapshot()
+                lines.extend([
+                    "",
+                    "🧠 CONSUMO IA · DESDE EL ÚLTIMO ARRANQUE",
+                    f"Tokens de entrada: {int(usage.get('input_tokens', 0)):,}",
+                    f"Tokens de salida: {int(usage.get('output_tokens', 0)):,}",
+                    f"Tokens totales: {int(usage.get('total_tokens', 0)):,}",
+                    f"Respuestas con uso informado: {int(usage.get('usage_responses', 0)):,}",
+                    f"Promedio por respuesta: {round(float(usage.get('avg_total_tokens_per_response') or 0)):,}",
+                    f"Última hora: {int(usage.get('last_hour_tokens', 0)):,} tokens",
+                ])
+                projected = usage.get("estimated_daily_tokens")
+                if projected is not None:
+                    lines.append(f"Proyección diaria: {int(projected):,} tokens (estimación)")
+                else:
+                    lines.append("Proyección diaria: aún no hay suficientes datos.")
+                lines.append("Por proveedor/modelo:")
+                if providers:
+                    for item in providers[:8]:
+                        total = int(item.get("input_tokens", 0)) + int(item.get("output_tokens", 0))
+                        row = (
+                            f"• {str(item.get('provider', 'Proveedor'))[:32]} / "
+                            f"{str(item.get('model', 'modelo'))[:42]}: {total:,} tokens "
+                            f"({int(item.get('responses', 0))} respuestas)"
+                        )
+                        if item.get("cost_known"):
+                            row += f" · USD {float(item.get('estimated_cost_usd', 0)):.6f} estimados"
+                        else:
+                            row += " · coste no configurado"
+                        lines.append(row)
+                else:
+                    lines.append("• Todavía no hay respuestas con tokens reportados.")
+                lines.append("Nota: los contadores se reinician al reiniciarse el proceso; no equivalen al historial de facturación del proveedor.")
+            except Exception as exc:
+                log.warning("AI usage report failed (%s).", type(exc).__name__)
+                lines.extend(["", "Consumo IA: no se pudo leer el contador en este momento."])
+
+        await self._reply(room_id, "\n".join(lines), message)
 
     async def _autotest(self, room_id, uid, name, args, message):
         if not self._is_admin(uid):
