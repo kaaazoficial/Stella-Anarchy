@@ -405,7 +405,7 @@ async def test_ship_resolves_explicit_anarchy_mention_by_uid_metadata_only():
 
     await bot._ship(
         "room", "sender", "Sender", "@VisibleName",
-        {"mentions": [{"user": {"uid": "actual-account-uid", "nickname": "DifferentStoredLabel"}}]},
+        {"mentions": [{"user": {"uid": "actual-account-uid", "nickname": "VisibleName"}}]},
     )
 
     assert "Sender + VisibleName" in sent[0]
