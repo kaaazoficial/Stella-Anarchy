@@ -249,11 +249,12 @@ async def test_ensure_room_publishes_one_shared_audio_track_and_registers_events
     assert ok
     state = voice.rooms["thread-1"]
     assert state["music_source"] is state["audio_source"]
-    assert state["speech_source"] is not state["music_source"]
-    assert len(room.local_participant.publications) == 2
+    assert state["speech_source"] is state["music_source"]
+    assert state["speech_audio_track"] is state["audio_track"]
+    assert len(room.local_participant.publications) == 1
     assert state["audio_publication_sid"] == "publication-1"
     assert state["speech_publication_sid"] == "publication-1"
-    assert "canales independientes" in message
+    assert "canal de audio compartido" in message
 
     await voice.leave_room("thread-1", request_leave=True)
     assert room.disconnect_calls == 1
@@ -367,7 +368,7 @@ async def test_failed_audio_publication_disconnects_and_releases_source():
     assert not ok
     assert "publish_music" in message
     assert room.disconnect_calls == 1
-    assert len(FakeSource.instances) == 2
+    assert len(FakeSource.instances) == 1
     assert all(source.closed for source in FakeSource.instances)
     assert platform.calls.count(("POST", "/live-rooms/thread-1/leave")) == 1
     assert not voice.rooms

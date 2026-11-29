@@ -579,18 +579,18 @@ class MusicVoice:
                     music_source = self._rtc.AudioSource(
                         SAMPLE_RATE, CHANNELS, queue_size_ms=1000
                     )
-                    speech_source = self._rtc.AudioSource(
-                        SAMPLE_RATE, CHANNELS, queue_size_ms=100
-                    )
+                    # One published Opus track avoids duplicate payload-type
+                    # negotiation when LiveKit advertises the codec with different
+                    # DTX parameters for two microphone publications. Music and
+                    # TTS take turns on this source through the speech playback gate.
+                    speech_source = music_source
                     state["audio_source"] = music_source
                     state["music_source"] = music_source
                     state["speech_source"] = speech_source
                     music_track = self._rtc.LocalAudioTrack.create_audio_track(
-                        "stella-music", music_source
+                        "stella-audio", music_source
                     )
-                    speech_track = self._rtc.LocalAudioTrack.create_audio_track(
-                        "stella-tts", speech_source
-                    )
+                    speech_track = music_track
                     state["audio_track"] = music_track
                     state["speech_audio_track"] = speech_track
 
@@ -604,25 +604,18 @@ class MusicVoice:
                     )
                     state["audio_publication_sid"] = getattr(music_publication, "sid", None)
 
-                    stage = "publish_speech"
-                    speech_publication = await self._publish_track_with_retry(
-                        thread_id, room, state, speech_track,
-                        self._rtc.TrackPublishOptions(
-                            source=self._rtc.TrackSource.SOURCE_MICROPHONE
-                        ),
-                        stage="lectura",
-                    )
-                    state["speech_publication_sid"] = getattr(speech_publication, "sid", None)
+                    # TTS shares the published track; the playback gate keeps
+                    # speech and music frames from overlapping.
+                    state["speech_publication_sid"] = state["audio_publication_sid"]
                     if self.rooms.get(thread_id) is not state or not self._room_is_connected(room, state):
                         raise RuntimeError("La conexión LiveKit se perdió después de publicar los canales de audio.")
 
                     log.info(
-                        "LiveKit connected for room %s; music and TTS tracks published (music_sid=%s, speech_sid=%s).",
+                        "LiveKit connected for room %s; one shared Opus track published (sid=%s).",
                         thread_id[:80],
                         str(state.get("audio_publication_sid") or "unavailable")[:80],
-                        str(state.get("speech_publication_sid") or "unavailable")[:80],
                     )
-                    return True, "Stella se unió a la llamada y publicó sus canales independientes de música y lectura."
+                    return True, "Stella se unió a la llamada con un canal de audio compartido para música y lectura."
                 except Exception as exc:
                     detail = str(exc or "").replace(room_token, "[redacted]")[:320]
                     log.warning(

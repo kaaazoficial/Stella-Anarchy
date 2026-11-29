@@ -39,6 +39,8 @@ async def test_gemini_auth_failure_opens_circuit_and_stops_repeated_requests(mon
     monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
     monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
     monkeypatch.setenv("GEMINI_API_KEY", "gemini-test")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_EMBEDDING_API_KEY", raising=False)
 
     memory = VectorMemory()
     fake_client = UnauthorizedGeminiClient()
@@ -150,6 +152,97 @@ async def test_vector_search_is_scoped_to_the_requesting_user(monkeypatch):
     must = fake_client.payload["filter"]["must"]
     assert {"key": "room_id", "match": {"value": "room-1"}} in must
     assert {"key": "uid", "match": {"value": "user-42"}} in must
+    await memory.close()
+
+
+class EmbeddingFallbackClient:
+    def __init__(self):
+        self.keys = []
+        self.is_closed = False
+
+    async def post(self, url, *, headers=None, json=None):
+        self.keys.append(headers["x-goog-api-key"])
+        request = httpx.Request("POST", url)
+        if len(self.keys) == 1:
+            return httpx.Response(401, request=request, json={"error": {"message": "invalid key"}})
+        return httpx.Response(
+            200, request=request,
+            json={"embedding": {"values": [0.25] * 768}},
+        )
+
+    async def aclose(self):
+        self.is_closed = True
+
+
+@pytest.mark.asyncio
+async def test_embedding_falls_back_from_invalid_dedicated_key_to_google_key(monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
+    monkeypatch.setenv("GEMINI_EMBEDDING_API_KEY", "invalid-dedicated")
+    monkeypatch.setenv("GOOGLE_API_KEY", "valid-google")
+    monkeypatch.setenv("GEMINI_API_KEY", "other-chat-key")
+
+    memory = VectorMemory()
+    client = EmbeddingFallbackClient()
+    memory.client = client
+
+    vector = await memory._embed_uncached("mensaje de prueba", query=False)
+
+    assert vector == [0.25] * 768
+    assert client.keys == ["invalid-dedicated", "valid-google"]
+    assert memory.gemini_key_source == "GOOGLE_API_KEY"
+    await memory.close()
+
+
+class ScrollCleanupClient:
+    def __init__(self):
+        self.calls = []
+        self.deleted = []
+        self.is_closed = False
+
+    async def post(self, url, *, headers=None, json=None):
+        self.calls.append((url, json))
+        request = httpx.Request("POST", url)
+        if url.endswith("/points/scroll"):
+            if "offset" not in json:
+                points = [
+                    {"id": "expired-1", "payload": {"expires_at": 1}},
+                    {"id": "recent-1", "payload": {"expires_at": 4_000_000_000}},
+                ]
+                return httpx.Response(200, request=request, json={
+                    "result": {"points": points, "next_page_offset": "page-2"}
+                })
+            return httpx.Response(200, request=request, json={
+                "result": {"points": [], "next_page_offset": None}
+            })
+        if url.endswith("/points/delete?wait=true"):
+            self.deleted.extend(json["points"])
+            return httpx.Response(200, request=request, json={"result": {"status": "completed"}})
+        raise AssertionError(url)
+
+    async def aclose(self):
+        self.is_closed = True
+
+
+@pytest.mark.asyncio
+async def test_vector_cleanup_scrolls_and_deletes_expired_ids_without_range_filter(monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test")
+    memory = VectorMemory()
+    memory.ready = True
+    client = ScrollCleanupClient()
+    memory.client = client
+
+    await memory.cleanup()
+
+    assert client.deleted == ["expired-1"]
+    assert memory.metrics["expired_points_deleted"] == 1
+    assert all(
+        "filter" not in body
+        for url, body in client.calls
+        if url.endswith("/points/scroll")
+    )
     await memory.close()
 
 

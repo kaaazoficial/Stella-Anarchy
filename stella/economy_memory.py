@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 import httpx
 
-from stella.config import get_gemini_embedding_api_key
+from stella.config import get_gemini_embedding_api_keys
 
 log = logging.getLogger("stella.economy_memory")
 _NAMESPACE = uuid.UUID("1be6fbb2-9505-4c6f-a07d-3e516e1d1a48")
@@ -37,7 +37,10 @@ class QdrantEconomyMemory:
         self.semantic_collection = os.getenv(
             "QDRANT_ECONOMY_SEMANTIC_COLLECTION", "stella_economy_semantic_v1"
         ).strip()
-        self.gemini_key = get_gemini_embedding_api_key()
+        self.gemini_key_candidates = get_gemini_embedding_api_keys()
+        self.gemini_key = (
+            self.gemini_key_candidates[0][1] if self.gemini_key_candidates else ""
+        )
         self.embedding_model = os.getenv(
             "GEMINI_EMBEDDING_MODEL", "gemini-embedding-2"
         ).strip()
@@ -618,16 +621,26 @@ class QdrantEconomyMemory:
         cached = self._embedding_cache.get(cache_key)
         if cached:
             return list(cached)
-        response = self.client.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{quote(self.embedding_model, safe='')}:embedContent",
-            headers={"x-goog-api-key": self.gemini_key},
-            json={
-                "content": {"parts": [{"text": f"title: none | text: {clean}"}]},
-                "output_dimensionality": self.embedding_dimensions,
-            },
-        )
-        response.raise_for_status()
+        response = None
+        for _source, candidate_key in self.gemini_key_candidates:
+            response = self.client.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{quote(self.embedding_model, safe='')}:embedContent",
+                headers={"x-goog-api-key": candidate_key},
+                json={
+                    "content": {"parts": [{"text": f"title: none | text: {clean}"}]},
+                    "output_dimensionality": self.embedding_dimensions,
+                },
+            )
+            if response.status_code in {401, 403}:
+                continue
+            response.raise_for_status()
+            self.gemini_key = candidate_key
+            break
+        if response is None or response.status_code in {401, 403}:
+            if response is not None:
+                response.raise_for_status()
+            raise RuntimeError("No Gemini embedding credentials are configured")
         values = response.json().get("embedding", {}).get("values", [])
         if (
             not isinstance(values, list)
