@@ -2030,6 +2030,24 @@ class StellaBot:
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
             "quitarbanco", "mencionar", "mention",
         }
+        # For owner grants written as "!regalarpuntos 10.000" while replying
+        # to a member, the quoted author is the recipient. Anarchy may also attach
+        # unrelated mention metadata (for example, a participant named "L");
+        # never let that metadata override the explicit reply target.
+        clean_target_args = "".join(
+            char for char in str(args or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
+        amount_only_grant = (
+            command in {"regalarpuntos", "darpuntos"}
+            and re.fullmatch(r"(?:\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+)", clean_target_args) is not None
+        )
+        if amount_only_grant:
+            message["_stella_reply_only_target"] = True
+            reply_target = await self._resolve_reply_target(room_id, message, uid)
+            if reply_target:
+                message["_stella_reply_target"] = reply_target
+
         needs_reply_target = (
             not args
             or (
@@ -2044,7 +2062,7 @@ class StellaBot:
                 and not (message.get("mentions") or self._reply_reference_objects(message))
             )
         )
-        if command in target_commands and needs_reply_target:
+        if command in target_commands and needs_reply_target and not amount_only_grant:
             reply_target = await self._resolve_reply_target(room_id, message, uid)
             if reply_target:
                 message["_stella_reply_target"] = reply_target
@@ -2908,7 +2926,13 @@ class StellaBot:
         if not authorized:
             await self._reply(room_id, "Este comando está reservado al propietario de Stella.", message)
             return
-        target = self._mentioned_user(message)
+        if message.get("_stella_reply_only_target"):
+            reply_target = message.get("_stella_reply_target")
+            target_uid = str(reply_target.get("uid") or "").strip() if isinstance(reply_target, dict) else ""
+            target_name = str(reply_target.get("name") or target_uid).strip() if target_uid else ""
+            target = (target_uid, target_name[:80]) if target_uid else None
+        else:
+            target = self._mentioned_user(message)
         # Accept plain integers and Spanish-style thousands separators
         # (10.000 / 10,000 / 10 000) without interpreting decimals.
         clean_args = "".join(
