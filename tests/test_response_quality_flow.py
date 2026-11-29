@@ -46,7 +46,7 @@ def test_global_chat_silence_cache_avoids_a_remote_read_for_every_message(monkey
     asyncio.run(scenario())
 
 
-def test_global_chat_silence_fails_closed_and_caches_the_failure(monkeypatch):
+def test_global_chat_silence_uses_last_verified_state_during_qdrant_failure(monkeypatch):
     now = [200.0]
 
     class SharedState:
@@ -62,9 +62,14 @@ def test_global_chat_silence_fails_closed_and_caches_the_failure(monkeypatch):
     monkeypatch.setattr("stella.bot.time.monotonic", lambda: now[0])
 
     async def scenario():
-        assert await bot._global_chat_silenced() is True
-        assert await bot._global_chat_silenced() is True
+        assert await bot._global_chat_silenced() is False
+        assert await bot._global_chat_silenced() is False
         assert bot.shared_state.calls == 1
+        bot._global_chat_silence_cache = (now[0] - 2, True)
+        bot._global_chat_silence_expiry_at = 9999999999
+        assert await bot._global_chat_silenced() is True
+        bot._global_chat_silence_expiry_at = 1
+        assert await bot._global_chat_silenced() is False
 
     asyncio.run(scenario())
 
