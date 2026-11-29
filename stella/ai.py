@@ -148,7 +148,7 @@ class StellaAI:
             raise RuntimeError("Groq devolvió una respuesta sin texto.")
         return answer
 
-    async def _ask_gemini(self, prompt: str, system: str) -> str:
+    async def _ask_gemini(self, prompt: str, system: str, max_output_tokens: int = 1200) -> str:
         if not self.gemini_key:
             raise RuntimeError("Gemini no está configurado.")
         client = await self._http()
@@ -163,7 +163,7 @@ class StellaAI:
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {
                     "temperature": 0.6,
-                    "maxOutputTokens": 1200,
+                    "maxOutputTokens": max_output_tokens,
                     "responseMimeType": "text/plain",
                 },
             },
@@ -174,7 +174,7 @@ class StellaAI:
         self.calls["gemini"] += 1
         return self._extract_gemini(response.json())
 
-    async def _ask_groq(self, prompt: str, system: str) -> str:
+    async def _ask_groq(self, prompt: str, system: str, max_output_tokens: int = 1200) -> str:
         if not self.groq_key:
             raise RuntimeError("Groq no está configurado.")
         client = await self._http()
@@ -188,7 +188,7 @@ class StellaAI:
                 "model": self.groq_model,
                 "instructions": system,
                 "input": [{"role": "user", "content": prompt}],
-                "max_output_tokens": 1200,
+                "max_output_tokens": max_output_tokens,
                 "reasoning": {"effort": "low"},
             },
         )
@@ -215,7 +215,7 @@ class StellaAI:
             ).strip()
         raise RuntimeError("Z.AI devolvió contenido vacío.")
 
-    async def _ask_zai(self, prompt: str, system: str) -> str:
+    async def _ask_zai(self, prompt: str, system: str, max_output_tokens: int = 1200) -> str:
         if not self.zai_key:
             raise RuntimeError("Z.AI no está configurado.")
         client = await self._http()
@@ -228,7 +228,7 @@ class StellaAI:
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
                 ],
-                "max_tokens": 1200,
+                "max_tokens": max_output_tokens,
                 "temperature": 0.6,
             },
         )
@@ -239,7 +239,8 @@ class StellaAI:
         return self._extract_zai(response.json())
 
     async def ask(
-        self, prompt: str, *, system: str | None = None, session_key: str | None = None
+        self, prompt: str, *, system: str | None = None, session_key: str | None = None,
+        max_output_tokens: int = 1200,
     ) -> str:
         text = str(prompt or "").strip()
         if not text:
@@ -299,7 +300,7 @@ class StellaAI:
             ):
                 continue
             try:
-                answer = await method(provider_prompt, instructions)
+                answer = await method(provider_prompt, instructions, max(64, min(1200, int(max_output_tokens))))
                 if key:
                     state = self._memory.setdefault(key, {"turns": [], "updated_at": time.monotonic()})
                     state["turns"].extend([
