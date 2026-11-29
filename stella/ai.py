@@ -300,7 +300,13 @@ class StellaAI:
             ):
                 continue
             try:
-                answer = await method(provider_prompt, instructions, max(64, min(1200, int(max_output_tokens))))
+                output_budget = max(64, min(1200, int(max_output_tokens)))
+                # Preserve the established two-argument provider hook for normal
+                # requests; only autonomous short replies need the third argument.
+                if output_budget >= 1200:
+                    answer = await method(provider_prompt, instructions)
+                else:
+                    answer = await method(provider_prompt, instructions, output_budget)
                 if key:
                     state = self._memory.setdefault(key, {"turns": [], "updated_at": time.monotonic()})
                     state["turns"].extend([
