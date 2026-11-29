@@ -159,6 +159,16 @@ class RoomArchive:
         self._recent_context_cache_rooms = 200
         self._recent_context_snapshot: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
         self._recent_context_snapshot_ttl_seconds = 10.0
+        try:
+            self.retention_days = max(1, min(365, int(os.getenv("ROOM_ARCHIVE_RETENTION_DAYS", "30"))))
+        except (TypeError, ValueError, OverflowError):
+            self.retention_days = 30
+        try:
+            self.cleanup_interval_seconds = max(3600, min(86400, int(os.getenv("ROOM_ARCHIVE_CLEANUP_INTERVAL_SECONDS", "21600"))))
+        except (TypeError, ValueError, OverflowError):
+            self.cleanup_interval_seconds = 21600
+        self.last_retention_cleanup = 0.0
+        self.retention_cleanup_runs = 0
 
     @property
     def enabled(self) -> bool:
@@ -215,6 +225,9 @@ class RoomArchive:
             "write_failures": self.write_failures,
             "worker_running": bool(self._worker_task and not self._worker_task.done()),
             "last_success_at": self.last_success_at or None,
+            "retention_days": self.retention_days,
+            "retention_cleanup_runs": self.retention_cleanup_runs,
+            "last_retention_cleanup": self.last_retention_cleanup or None,
         }
 
     @property
@@ -224,7 +237,7 @@ class RoomArchive:
         if not self.enabled:
             return "Qdrant no configurado; eventos protegidos en la cola local" + backlog
         if self.ready:
-            return "conectado: archivo cronológico activo, sin caducidad automática" + backlog
+            return f"conectado: archivo de sala con retención de {self.retention_days} días" + backlog
         return "configurado: el archivo se inicializará al procesar eventos" + backlog
 
     def start_worker(self) -> None:
@@ -240,6 +253,7 @@ class RoomArchive:
         while not self._worker_stop.is_set():
             try:
                 await self.flush_pending(limit=50)
+                await self.cleanup_expired_events()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -295,6 +309,48 @@ class RoomArchive:
             db.close()
 
     def _retry_sync(self, point_id: str, attempts: int, error: str) -> None:
+    def _prune_expired_outbox_sync(self, cutoff_seconds: int) -> int:
+        db = self._outbox_connection()
+        try:
+            cursor = db.execute(
+                "DELETE FROM room_archive_outbox WHERE created_at < ?",
+                (int(cutoff_seconds),),
+            )
+            db.commit()
+            return max(0, int(cursor.rowcount or 0))
+        finally:
+            db.close()
+
+    async def cleanup_expired_events(self, *, force: bool = False) -> int:
+        """Delete expired records from Qdrant and the local retry backlog."""
+        now_mono = time.monotonic()
+        if not force and now_mono - self.last_retention_cleanup < self.cleanup_interval_seconds:
+            return 0
+        cutoff_seconds = int(time.time()) - self.retention_days * 86400
+        cutoff_ms = cutoff_seconds * 1000
+        try:
+            pruned = await asyncio.to_thread(self._prune_expired_outbox_sync, cutoff_seconds)
+            if self.enabled:
+                await self.ensure_collection()
+                client = await self._http()
+                response = await client.post(
+                    f"{self._collection_url()}/points/delete?wait=true",
+                    headers=self._headers(),
+                    json={"filter": {"must": [{
+                        "key": "occurred_at_ms", "range": {"lt": cutoff_ms}
+                    }]}},
+                )
+                response.raise_for_status()
+            self.last_retention_cleanup = time.monotonic()
+            self.retention_cleanup_runs += 1
+            return pruned
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.last_retention_cleanup = time.monotonic()
+            self._report_failure("retention cleanup", exc)
+            return -1
+
         next_attempts = attempts + 1
         delay = min(900, max(5, 2 ** min(next_attempts, 10)))
         db = self._outbox_connection()
@@ -332,6 +388,9 @@ class RoomArchive:
         if not isinstance(safe_metadata, dict):
             safe_metadata = {"snapshot": safe_metadata}
         safe_content = _safe_text(content) if content is not None else None
+        event_ms = _to_epoch_ms(event_time, int(time.time() * 1000))
+        if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
+            return True
         safe_source_id = str(source_event_id or "").strip()[:160]
         safe_actor_uid = str(actor_uid or "").strip()[:160]
         safe_actor_name = _safe_text(str(actor_name or ""))[:120]
@@ -571,6 +630,8 @@ class RoomArchive:
         received_ns = time.time_ns()
         received_ms = received_ns // 1_000_000
         occurred_ms = _to_epoch_ms(event_time, received_ms)
+        if occurred_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
+            return True
         occurred_us = _to_epoch_us(event_time, received_ns // 1000)
         # Stable, near-microsecond ordering for webhook retries and bot echoes.
         # Qdrant integer payloads are signed 64-bit; microseconds * 1000 stays safe.
