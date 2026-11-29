@@ -55,6 +55,24 @@ _GLOBAL_CHAT_SILENCE_EXPIRY_KEY = "chat_silence_until"
 GLOBAL_CHAT_SILENCE_CACHE_SECONDS = 1.0
 GLOBAL_CHAT_SILENCE_MAX_SECONDS = 1800
 
+# Central catalogue for public interactions. Aliases always share a canonical response set.
+SOCIAL_ACTION_COMMANDS = {
+    "abrazo": "abrazo", "abrazar": "abrazo",
+    "beso": "beso", "besar": "beso",
+    "patada": "patada", "patear": "patada",
+    "golpe": "golpe", "golpear": "golpe",
+    "cachetada": "cachetada", "abofetear": "cachetada",
+    "acariciar": "acariciar", "mimar": "mimar", "morder": "morder",
+    "consolar": "consolar", "felicitar": "felicitar", "saludar": "saludar",
+    "proteger": "proteger", "bailar": "bailar", "cosquillas": "cosquillas",
+    "chocar": "chocar", "highfive": "chocar", "ayudar": "ayudar",
+    "regalar": "regalar", "acompanar": "acompanar", "asustar": "asustar",
+    "curar": "curar", "cargar": "cargar", "empujar": "empujar",
+    "reganar": "reganar", "admirar": "admirar", "apoyar": "apoyar",
+    "dormir": "dormir", "ignorar": "ignorar", "mirar": "mirar",
+    "invitar": "invitar",
+}
+
 def _social_interval(name: str, default: float, minimum: float, maximum: float) -> float:
     """Read a bounded autonomy interval; invalid environment values use safe defaults."""
     try:
@@ -1072,9 +1090,10 @@ class StellaBot:
         """Only SINNER_UID can change Stella's global speaking state."""
         return bool(uid) and uid in _uid_set(getattr(self.settings, "sinner_uid", ""))
 
-    def _cache_global_chat_silence(self, silenced: bool) -> None:
-        """Cache an authoritative shared setting for a very short interval."""
+    def _cache_global_chat_silence(self, silenced: bool, expires_at: int | None = None) -> None:
+        """Cache the last authoritative state and its expiry for outage fallback."""
         self._global_chat_silence_cache = (time.monotonic(), bool(silenced))
+        self._global_chat_silence_expiry_at = max(0, int(expires_at or 0)) if silenced else 0
 
     async def _global_chat_silenced(self) -> bool:
         """Read Qdrant, expire stale mutes and avoid a remote read for every event."""
@@ -1083,8 +1102,13 @@ class StellaBot:
         if isinstance(cached, tuple) and len(cached) == 2:
             try:
                 age = now_mono - float(cached[0])
+                cached_silenced = bool(cached[1])
+                expiry_at = int(getattr(self, "_global_chat_silence_expiry_at", 0) or 0)
+                if cached_silenced and expiry_at and expiry_at <= int(time.time()):
+                    self._cache_global_chat_silence(False)
+                    return False
                 if 0.0 <= age < GLOBAL_CHAT_SILENCE_CACHE_SECONDS:
-                    return bool(cached[1])
+                    return cached_silenced
             except (TypeError, ValueError, OverflowError):
                 self._global_chat_silence_cache = None
 
@@ -1094,6 +1118,7 @@ class StellaBot:
                 timeout=1.5,
             )
             silenced = value == "1"
+            expires_at = 0
             if silenced:
                 expiry_raw = await asyncio.wait_for(
                     self.shared_state.get_setting(_GLOBAL_CHAT_SILENCE_EXPIRY_KEY),
@@ -1110,13 +1135,24 @@ class StellaBot:
                     await self.shared_state.set_setting(_GLOBAL_CHAT_SILENCE_EXPIRY_KEY, "0")
                     log.warning("Expired or legacy global chat silence was cleared.")
                     silenced = False
-            self._cache_global_chat_silence(silenced)
+            self._cache_global_chat_silence(silenced, expires_at)
             return silenced
-        except Exception:
-            # Fail closed if the shared control plane is unavailable.
-            log.exception("Unable to read shared global chat-silence state; suppressing replies.")
-            self._cache_global_chat_silence(True)
-            return True
+        except Exception as exc:
+            # Qdrant is optional for chat. Preserve a verified mute, but never mute
+            # a cold-start process solely because the shared-state service is down.
+            last_known = getattr(self, "_global_chat_silence_cache", None)
+            last_silenced = bool(
+                isinstance(last_known, tuple) and len(last_known) == 2 and last_known[1]
+            )
+            expiry_at = int(getattr(self, "_global_chat_silence_expiry_at", 0) or 0)
+            if last_silenced and expiry_at and expiry_at <= int(time.time()):
+                last_silenced = False
+            self._cache_global_chat_silence(last_silenced, expiry_at)
+            log.warning(
+                "Shared chat-silence state unavailable (%s); using last verified state=%s.",
+                type(exc).__name__, "muted" if last_silenced else "active",
+            )
+            return last_silenced
 
     @staticmethod
     def _normalize_chat_control_phrase(value: str) -> str:
@@ -2142,13 +2178,7 @@ class StellaBot:
             "saludfuentes": self._sources,
             "eliminarmensajes": self._delete_own_messages,
         }
-        social_actions = {
-            "abrazo", "abrazar", "beso", "besar", "patada", "golpe", "cachetada",
-            "acariciar", "mimar", "morder", "consolar", "felicitar", "saludar",
-            "proteger", "bailar", "cosquillas", "chocar", "highfive", "ayudar",
-            "regalar", "acompanar", "asustar", "curar", "cargar", "empujar",
-            "reganar", "admirar", "apoyar", "dormir", "ignorar", "mirar", "invitar",
-        }
+        social_actions = set(SOCIAL_ACTION_COMMANDS)
         # When a command normally targets another person, a reply supplies that
         # person implicitly. Resolve the quoted message through Anarchy only when
         # the command lacks explicit arguments.
@@ -2169,13 +2199,23 @@ class StellaBot:
             command in {"regalarpuntos", "darpuntos"}
             and re.fullmatch(r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)", clean_target_args) is not None
         )
-        if amount_only_grant:
+        has_reply_reference = bool(self._reply_reference_objects(message)) or any(
+            message.get(key) for key in (
+                "replyMessageId", "reply_message_id", "replyToMessageId",
+                "reply_to_message_id", "replyMessage", "reply_message",
+                "replyTo", "reply_to", "reply",
+            )
+        )
+        if amount_only_grant and has_reply_reference:
+            # A verified reply author outranks incidental mention metadata.
             message["_stella_reply_only_target"] = True
             reply_target = await self._resolve_reply_target(room_id, message, uid)
             if reply_target:
                 message["_stella_reply_target"] = reply_target
             else:
                 message["_stella_reply_target_unresolved"] = True
+        else:
+            message.pop("_stella_reply_only_target", None)
 
         needs_reply_target = (
             not args
@@ -2200,7 +2240,7 @@ class StellaBot:
                     args = implicit_target
 
         if command in social_actions:
-            message["_stella_social_action"] = command
+            message["_stella_social_action"] = SOCIAL_ACTION_COMMANDS.get(command, command)
             await self._social_action(room_id, uid, name, args, message)
             return
         handler = routes.get(command)
@@ -2522,12 +2562,16 @@ class StellaBot:
             "webhook_dispatch_failures", "text_messages_received",
             "commands_received", "ai_requests",
         )
+        core = getattr(self, "ai_core", None)
+        core_metrics = getattr(core, "metrics", {}) if core is not None else {}
         lines = [
             "📊 MÉTRICAS DE STELLA",
-            *(f"{key}: {int(values.get(key, 0))}" for key in keys),
+            *(
+                f"{key}: {int(core_metrics.get('ai_requests', values.get(key, 0)) if key == 'ai_requests' else values.get(key, 0))}"
+                for key in keys
+            ),
         ]
 
-        core = getattr(self, "ai_core", None)
         if core is not None:
             try:
                 usage = core.token_usage_snapshot()
@@ -3439,8 +3483,7 @@ class StellaBot:
             return
 
         action = str(message.get("_stella_social_action") or "").casefold()
-        aliases = {"abrazar": "abrazo", "besar": "beso", "highfive": "chocar"}
-        action = aliases.get(action, action)
+        action = SOCIAL_ACTION_COMMANDS.get(action, action)
         responses = {
             "abrazo": (
                 "✨ {name} rodea a {target} con un abrazo cálido.",
