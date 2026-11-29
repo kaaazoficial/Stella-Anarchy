@@ -1235,7 +1235,7 @@ class StellaBot:
             or value.get("display_name") or value.get("username")
             or value.get("name") or value.get("label") or "usuario"
         )
-        name = re.sub(r"[\\x00-\\x1f\\x7f@<>]", "", " ".join(str(raw_name).split()))[:80]
+        name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(str(raw_name).split()))[:80]
         return {"uid": uid, "name": name or "usuario"}
 
     @staticmethod
