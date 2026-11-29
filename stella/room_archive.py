@@ -167,7 +167,7 @@ class RoomArchive:
             self.cleanup_interval_seconds = max(3600, min(86400, int(os.getenv("ROOM_ARCHIVE_CLEANUP_INTERVAL_SECONDS", "21600"))))
         except (TypeError, ValueError, OverflowError):
             self.cleanup_interval_seconds = 21600
-        self.last_retention_cleanup = 0.0
+        self.last_retention_cleanup = time.monotonic() - self.cleanup_interval_seconds
         self.retention_cleanup_runs = 0
 
     @property
@@ -308,7 +308,6 @@ class RoomArchive:
         finally:
             db.close()
 
-    def _retry_sync(self, point_id: str, attempts: int, error: str) -> None:
     def _prune_expired_outbox_sync(self, cutoff_seconds: int) -> int:
         db = self._outbox_connection()
         try:
@@ -351,6 +350,7 @@ class RoomArchive:
             self._report_failure("retention cleanup", exc)
             return -1
 
+    def _retry_sync(self, point_id: str, attempts: int, error: str) -> None:
         next_attempts = attempts + 1
         delay = min(900, max(5, 2 ** min(next_attempts, 10)))
         db = self._outbox_connection()
@@ -384,6 +384,9 @@ class RoomArchive:
         kind = str(event_type or "").strip().casefold()
         if not room or not kind:
             return False
+        event_ms = _to_epoch_ms(event_time, int(time.time() * 1000))
+        if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
+            return True
         safe_metadata = _safe_snapshot(metadata or {})
         if not isinstance(safe_metadata, dict):
             safe_metadata = {"snapshot": safe_metadata}
@@ -608,6 +611,9 @@ class RoomArchive:
         kind = str(event_type or "").strip().casefold()
         if not room or not kind or not self.enabled:
             return False
+        event_ms = _to_epoch_ms(event_time, int(time.time() * 1000))
+        if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
+            return True
 
         safe_metadata = _safe_snapshot(metadata or {})
         if not isinstance(safe_metadata, dict):
