@@ -39,7 +39,7 @@ def split_message_content(content: str, max_chars: int = MAX_MESSAGE_CHARS) -> l
     while start < len(text):
         end = min(start + max_chars, len(text))
         if end < len(text):
-            newline_at = text.rfind("\\n", start + 1, end)
+            newline_at = text.rfind("\n", start + 1, end)
             space_at = text.rfind(" ", start + 1, end)
             boundary = max(newline_at, space_at)
             # Avoid creating tiny blocks just because the next whitespace is

@@ -23,8 +23,8 @@ def _sections(p: str):
         ("2. SOCIAL Y PERFILES", [
             f"▸ {p}perfil [@usuario] · {p}bio <texto|-> · {p}miestado <texto|->.",
             f"▸ {p}actividad [hoy|semana] · {p}afinidad|amistad @usuario · {p}interaccion @usuario.",
-            f"▸ Afecto: {p}abrazo · {p}beso · {p}acariciar · {p}mimar · {p}consolar · {p}felicitar · {p}saludar.",
-            f"▸ Físicas: {p}patada · {p}golpe · {p}cachetada · {p}morder · {p}empujar · {p}cargar.",
+            f"▸ Afecto: {p}abrazo|abrazar · {p}beso|besar · {p}acariciar · {p}mimar · {p}consolar · {p}felicitar · {p}saludar.",
+            f"▸ Físicas: {p}patada|patear · {p}golpe|golpear · {p}cachetada|abofetear · {p}morder · {p}empujar · {p}cargar.",
             f"▸ Sociales: {p}proteger · {p}bailar · {p}cosquillas · {p}chocar · {p}ayudar · {p}apoyar · {p}acompañar.",
             f"▸ Otras: {p}asustar · {p}curar · {p}regañar · {p}admirar · {p}dormir · {p}ignorar · {p}mirar · {p}invitar.",
             f"▸ Vínculos: {p}roast @usuario · {p}regalo @usuario [mensaje] · {p}muro.",
@@ -69,7 +69,7 @@ def _sections(p: str):
             f"▸ {p}memoria desactivar|activar — Controla tu memoria personal en esta sala.",
             "▸ La memoria personal es independiente del archivo cronológico de actividad de la sala.",
             "▸ Stella recupera el hilo citado o el tema relacionado de la misma sala cuando le hablan.",
-            "▸ Stella también puede participar ante invitaciones claras al chat; no necesitas activar !presencia.",
+            "▸ Stella no inicia conversaciones por iniciativa propia; responde a menciones, respuestas dirigidas a ella o comandos.",
             "▸ El roleplay mantiene la escena y el personaje de Stella sin controlar personajes ajenos.",
         ]),
     ]

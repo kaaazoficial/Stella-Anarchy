@@ -411,13 +411,17 @@ async def metrics_endpoint(request: Request):
             raise HTTPException(status_code=401, detail="Unauthorized")
     ai_core = getattr(bot, "ai_core", None)
     provider_usage = []
+    metric_values = dict(METRICS)
     if ai_core is not None:
+        core_metrics = getattr(ai_core, "metrics", {})
+        if isinstance(core_metrics, dict):
+            metric_values.update(core_metrics)
         try:
             provider_usage = ai_core.provider_usage_snapshot()
         except Exception as exc:
             log.warning("AI provider usage metrics failed (%s).", type(exc).__name__)
     body, content_type = render_prometheus_metrics(
-        METRICS,
+        metric_values,
         uptime_seconds=time.monotonic() - PROCESS_STARTED_AT,
         provider_usage=provider_usage,
     )

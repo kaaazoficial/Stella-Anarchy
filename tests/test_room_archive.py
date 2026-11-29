@@ -51,6 +51,15 @@ class FakeQdrant:
                 if point["payload"]["room_id"] == room
             )
             return httpx.Response(200, request=request, json={"result": {"count": count}})
+        if "/points/delete" in url:
+            cutoff = json["filter"]["must"][0]["range"]["lt"]
+            expired = [
+                point_id for point_id, point in self.points.items()
+                if int(point["payload"].get("occurred_at_ms") or 0) < cutoff
+            ]
+            for point_id in expired:
+                self.points.pop(point_id, None)
+            return httpx.Response(200, request=request, json={"result": {"status": "completed"}})
         if url.endswith("/points/scroll"):
             clauses = json["filter"]["must"]
             room = clauses[0]["match"]["value"]
@@ -272,7 +281,19 @@ def test_archive_search_filters_by_content_user_and_timestamp(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_archive_reverse_pagination_uses_stable_order_cursor(monkeypatch):
+def test_archive_retention_deletes_expired_points(monkeypatch, tmp_path):
+    async def scenario():
+        monkeypatch.setenv("ROOM_ARCHIVE_OUTBOX_PATH", str(tmp_path / "archive-outbox.sqlite3"))
+        archive, fake = _archive(monkeypatch)
+        fake.points["expired"] = {"id": "expired", "payload": {"room_id": "room-1", "occurred_at_ms": 1}}
+        fake.points["recent"] = {"id": "recent", "payload": {"room_id": "room-1", "occurred_at_ms": int(__import__("time").time() * 1000)}}
+        assert await archive.cleanup_expired_events(force=True) >= 0
+        assert "expired" not in fake.points
+        assert "recent" in fake.points
+        await archive.close()
+    asyncio.run(scenario())
+
+
     async def scenario():
         archive, _fake = _archive(monkeypatch)
         for index in range(4):
