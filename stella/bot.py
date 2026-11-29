@@ -861,8 +861,10 @@ class StellaBot:
         room_cooldown = _social_interval(
             "STELLA_SOCIAL_ROOM_COOLDOWN_SECONDS", 180.0, 60.0, 1800.0
         )
+        # Stella should join an ongoing conversation after a short natural pause,
+        # not wait for the entire room to become inactive.
         min_idle = _social_interval(
-            "STELLA_SOCIAL_MIN_IDLE_SECONDS", 45.0, 15.0, 600.0
+            "STELLA_SOCIAL_MIN_IDLE_SECONDS", 8.0, 3.0, 120.0
         )
         max_idle = _social_interval(
             "STELLA_SOCIAL_MAX_IDLE_SECONDS", 1800.0, 120.0, 3600.0
@@ -917,6 +919,7 @@ class StellaBot:
         state["last_evaluated_at"] = clock
         state["last_evaluated_message_count"] = int(state.get("message_count", 1))
         activity_snapshot = float(state.get("last_user_activity", 0.0))
+        message_count_snapshot = int(state.get("message_count", 1))
 
         archive = getattr(self, "room_archive", None)
         reader = getattr(archive, "recent_room_context", None)
@@ -1034,7 +1037,12 @@ class StellaBot:
         current = self._social_room_activity.get(room_id)
         if current is not state:
             return False
-        if float(current.get("last_user_activity", 0.0)) > activity_snapshot:
+        # A few new messages while the model is thinking are normal in an
+        # active room. Do not discard every prepared reply just because the
+        # conversation continued; only drop it when the context moved on heavily.
+        new_messages = int(current.get("message_count", 0)) - message_count_snapshot
+        if new_messages > 8:
+            log.debug("Autonomous social reply became stale (%s new messages).", new_messages)
             return False
 
         safe_text = re.sub(
@@ -1055,6 +1063,7 @@ class StellaBot:
         self._social_activity_dirty = True
         self._social_autonomy_global_last_sent = spoke_at
         self._proactive_cooldown[room_id] = spoke_at + room_cooldown
+        log.info("Autonomous social message sent to room %s.", room_id)
         return True
 
     async def social_autonomy_loop(self) -> None:
