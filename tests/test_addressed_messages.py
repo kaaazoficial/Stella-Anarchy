@@ -82,6 +82,29 @@ def test_affection_without_address_does_not_trigger_stella():
     asyncio.run(b.handle_event({"type":"message","threadId":"r","message":{"content":"te quiero","author":{"uid":"u","nickname":"Persona"}}}))
     assert b.platform.sent == []
 
+
+@pytest.mark.parametrize("content", [
+    "¿Alguien sabe qué base de datos conviene para un proyecto pequeño?",
+    "Ayer descubrí una banda que tiene canciones buenísimas.",
+    "Yo creo que Minecraft funciona mejor cuando se juega en equipo.",
+])
+def test_ordinary_conversation_and_invitations_never_trigger_stella(content):
+    b = bot()
+    ai_calls = []
+
+    async def capture_ai(*args):
+        ai_calls.append(args)
+
+    b._ai_assist = capture_ai
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {"content": content, "author": {"uid": "u", "nickname": "Persona"}},
+    }))
+
+    assert ai_calls == []
+    assert b.platform.sent == []
+
 @pytest.mark.parametrize("content", [
     "Stella", "@Stella", "Stella?", "Stella.", "Stella!", "oye Stella",
     "Hey, Stella", "Hola Stella", "Stella, hola", "Stella ¿?",
@@ -791,192 +814,6 @@ def test_sleep_social_action_does_not_assume_the_sender_gender():
     assert "dormido" not in b.platform.sent[0][1]
     assert "dormida" not in b.platform.sent[0][1]
 
-
-def test_proactive_participation_works_without_presence_setting():
-    b = bot()
-    b._proactive_cooldown = {}
-    calls = []
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append((prompt, system))
-        return "Yo empezaría comparando las necesidades y el presupuesto."
-
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a",
-        "member",
-        "Alex",
-        "¿Alguien sabe qué base de datos conviene para un proyecto pequeño?",
-        {"messageId": "msg-1"},
-    ))
-
-    assert len(calls) == 1
-    assert len(b.platform.sent) == 1
-
-
-def test_proactive_participation_only_answers_clear_room_invitations_and_respects_cooldown():
-    b = bot()
-    b._proactive_cooldown = {}
-    calls = []
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append((prompt, system))
-        return "Yo empezaría comparando las necesidades, el volumen de datos y el presupuesto."
-
-    b.ai = SimpleNamespace(ask=fake_ask)
-    invitation = "¿Alguien sabe qué base de datos conviene para un proyecto pequeño?"
-    message = {"messageId": "msg-1"}
-
-    asyncio.run(b._maybe_proactive_reply("room-a", "member", "Alex", invitation, message))
-    asyncio.run(b._maybe_proactive_reply("room-a", "member-2", "Sam", invitation, {"messageId": "msg-2"}))
-
-    assert len(calls) == 1
-    assert "no ejecutes" in calls[0][1].casefold()
-    assert len(b.platform.sent) == 1
-    assert "presupuesto" in b.platform.sent[0][1].casefold()
-
-
-def test_proactive_participation_lets_ai_decide_about_ordinary_chat():
-    b = bot()
-    b._proactive_cooldown = {}
-    b._proactive_evaluation_cooldown = {}
-    calls = []
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append((prompt, system))
-        return "[NO_INTERVENIR]"
-
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member", "Alex", "Yo creo que Minecraft funciona mejor cuando se juega en equipo.", {}
-    ))
-
-    assert len(calls) == 1
-    assert "integrante más" in calls[0][1].casefold()
-    assert b.platform.sent == []
-
-
-def test_proactive_participation_reacts_to_social_updates_as_a_peer():
-    b = bot()
-    b._proactive_cooldown = {}
-    b._proactive_evaluation_cooldown = {}
-    calls = []
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append((prompt, system))
-        return "¿En serio? ¿Qué fue lo que más te gustó?"
-
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member", "Alex",
-        "Ayer descubrí una banda que tiene canciones buenísimas.",
-        {"messageId": "social-1"},
-    ))
-
-    assert len(calls) == 1
-    assert len(b.platform.sent) == 1
-    assert "integrante más" in calls[0][1].casefold() or "integrante más" in calls[0][1].casefold()
-
-
-
-def test_proactive_reply_does_not_enter_a_two_person_reply_chain():
-    b = bot()
-    b._proactive_cooldown = {}
-    b._proactive_evaluation_cooldown = {}
-    calls = []
-
-    class Archive:
-        async def recent_room_context(self, room, *, limit=24):
-            return [{
-                "message_id": "root",
-                "actor_uid": "member-a",
-                "content": "Estoy pensando en cambiar el nombre del proyecto.",
-                "reply_to_message_id": "",
-                "occurred_at_ms": 1_800_000_000_000,
-            }]
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append(prompt)
-        return "[NO_INTERVENIR]"
-
-    b.room_archive = Archive()
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member-b", "Alex",
-        "La verdad, yo mantendría el nombre actual.",
-        {"messageId": "reply-1", "replyMessageId": "root"},
-    ))
-
-    assert calls == []
-    assert b.platform.sent == []
-
-
-def test_proactive_reply_can_consider_a_reply_chain_with_three_members():
-    b = bot()
-    b._proactive_cooldown = {}
-    b._proactive_evaluation_cooldown = {}
-    calls = []
-
-    class Archive:
-        async def recent_room_context(self, room, *, limit=24):
-            return [
-                {
-                    "message_id": "reply-2",
-                    "actor_uid": "member-a",
-                    "content": "Yo elegiría la segunda opción.",
-                    "reply_to_message_id": "reply-1",
-                    "occurred_at_ms": 1_800_000_000_002,
-                },
-                {
-                    "message_id": "reply-1",
-                    "actor_uid": "member-b",
-                    "content": "La primera alternativa tiene más limitaciones.",
-                    "reply_to_message_id": "root",
-                    "occurred_at_ms": 1_800_000_000_001,
-                },
-                {
-                    "message_id": "root",
-                    "actor_uid": "member-a",
-                    "content": "¿Qué opción les parece mejor?",
-                    "reply_to_message_id": "",
-                    "occurred_at_ms": 1_800_000_000_000,
-                },
-            ]
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append((prompt, system))
-        return "[NO_INTERVENIR]"
-
-    b.room_archive = Archive()
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member-c", "Sam",
-        "Yo también creo que la segunda es más práctica.",
-        {"messageId": "reply-3", "replyMessageId": "reply-2"},
-    ))
-
-    assert len(calls) == 1
-    assert b.platform.sent == []
-
-
-
-def test_presence_command_is_only_an_explanatory_compatibility_alias():
-    b = bot()
-    asyncio.run(b._stella_presence("room-a", "member", "Persona", "activar", {}))
-    assert b.platform.sent
-    assert "no necesitas activar !presencia" in b.platform.sent[-1][1].casefold()
-    assert b.shared_state.values == {}
-
-
-
-def test_local_opt_out_blocks_persistent_memory_when_remote_storage_is_still_enabled():
-    b = bot()
-
     async def remote_enabled(room_id, uid):
         return True
 
@@ -1236,70 +1073,3 @@ def test_local_comeback_is_used_only_when_ai_generation_fails():
     assert b.platform.sent[0][1].removeprefix("[C] ") in _STELLA_INSULT_COMEBACKS
     assert fake.saved[0] == ("user", "Stella, putita")
     assert fake.saved[1][0] == "assistant"
-
-
-
-def test_proactive_participation_does_not_enter_a_reply_between_members():
-    b = bot()
-    b._proactive_cooldown = {}
-    calls = []
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append(prompt)
-        return "Podrían probar otra alternativa."
-
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member", "Alex",
-        "¿Qué les parece esta propuesta para el grupo?",
-        {"messageId": "msg-1", "replyMessageId": "other-member-message"},
-    ))
-
-    assert calls == []
-    assert b.platform.sent == []
-
-
-def test_proactive_participation_does_not_enter_a_message_with_mentions():
-    b = bot()
-    b._proactive_cooldown = {}
-    calls = []
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append(prompt)
-        return "Podrían probar otra alternativa."
-
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member", "Alex",
-        "¿Qué les parece esta propuesta para el grupo?",
-        {"messageId": "msg-1", "mentions": [{"uid": "other-member"}]},
-    ))
-
-    assert calls == []
-    assert b.platform.sent == []
-
-
-def test_proactive_participation_accepts_a_natural_opinion_invitation():
-    b = bot()
-    b._proactive_cooldown = {}
-    calls = []
-
-    async def fake_ask(prompt, *, system=None):
-        calls.append((prompt, system))
-        return "La segunda opción me parece más práctica para empezar."
-
-    b.ai = SimpleNamespace(ask=fake_ask)
-
-    asyncio.run(b._maybe_proactive_reply(
-        "room-a", "member", "Alex",
-        "¿Cuál elegirían para el próximo evento?",
-        {"messageId": "msg-1"},
-    ))
-
-    assert len(calls) == 1
-    assert len(b.platform.sent) == 1
-    assert b.platform.sent[0][1].startswith("[C] ")
-    assert b.platform.sent[0][1].endswith("La segunda opción me parece más práctica para empezar.")
-    assert "integrante más" in calls[0][1].casefold()
