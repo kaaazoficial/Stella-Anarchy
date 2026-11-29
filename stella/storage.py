@@ -330,6 +330,43 @@ class Store:
         )
         return "".join(char for char in normalized if char.isalnum())
 
+    def find_users_by_nickname_fragment(self, fragment: str) -> list[dict[str, str]]:
+        """Resolve a short, explicit nickname fragment to accounts without substring false positives.
+
+        Exact normalized nicknames take precedence. Otherwise the fragment must
+        be at least three characters and occur inside the normalized account
+        nickname (for example, "Nicole" matches "LADY_NICOLE", but never "L").
+        Ambiguous matches are returned together so callers can refuse to guess.
+        """
+        needle = self._normalize_member_nickname(str(fragment or ""))
+        if len(needle) < 3:
+            return []
+
+        with self._session(self.connect()) as db:
+            rows = db.execute("SELECT uid,nickname FROM users").fetchall()
+
+        normalized_rows: list[tuple[str, str, str]] = []
+        for row in rows:
+            nickname = str(row["nickname"] or "")
+            key = self._normalize_member_nickname(nickname)
+            if key:
+                normalized_rows.append((str(row["uid"]), nickname, key))
+
+        exact = [
+            {"uid": uid, "nickname": nickname}
+            for uid, nickname, key in normalized_rows
+            if key == needle
+        ]
+        if exact:
+            return exact
+
+        matches = [
+            {"uid": uid, "nickname": nickname}
+            for uid, nickname, key in normalized_rows
+            if needle in key
+        ]
+        return matches
+
     def find_user_by_normalized_nickname(self, normalized_text: str) -> list[dict[str, str]]:
         """Return unique known users whose normalized nickname appears in text."""
         needle = str(normalized_text or "")
