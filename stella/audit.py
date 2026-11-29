@@ -44,10 +44,6 @@ _SECRET_REPLACEMENTS = (
         re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
         "[EMAIL_OMITIDO]",
     ),
-    (
-        re.compile(r"(?<!\w)\+?\d[\d ()-]{7,}\d(?!\w)"),
-        "[TELEFONO_OMITIDO]",
-    ),
 )
 
 _PRIVATE_FIELDS = frozenset({
@@ -96,10 +92,8 @@ def redact_secrets(value: Any) -> str:
 
 
 def _content_logging_enabled() -> bool:
-    """Raw chat text is excluded from logs unless an operator explicitly opts in."""
-    return os.getenv("STELLA_AUDIT_LOG_CONTENT", "").strip().casefold() in {
-        "1", "true", "yes", "on",
-    }
+    """Never place raw member messages or identifiers in application logs."""
+    return False
 
 
 
