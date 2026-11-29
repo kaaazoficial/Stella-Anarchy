@@ -1,4 +1,5 @@
 const MODEL_DEFAULT = "@cf/zai-org/glm-4.7-flash";
+const GATEWAY_VERSION = "2026-11-29.1";
 const MAX_BODY_BYTES = 96 * 1024;
 const MAX_MESSAGES = 24;
 const MAX_MESSAGE_CHARS = 18_000;
@@ -78,6 +79,7 @@ export default {
       return json({
         status: "ok",
         service: "stella-cloudflare-ai-gateway",
+        gateway_version: GATEWAY_VERSION,
         ai_binding_configured: Boolean(env.AI && typeof env.AI.run === "function"),
         gateway_auth_configured: Boolean(env.STELLA_GATEWAY_TOKEN),
       });
