@@ -78,7 +78,7 @@ def test_room_wide_invitation_can_trigger_stella_without_presence_command():
     )
     bot.ai = SimpleNamespace(ask=AsyncMock(return_value="Yo probaría con una película de misterio."))
     bot._room_history_prompt = AsyncMock(side_effect=lambda room, uid, prompt, message: prompt)
-    bot._reply = AsyncMock()
+    bot.platform = SimpleNamespace(send_message=AsyncMock(return_value=True))
     # Isolate this test from the persistent global mute control. Production
     # instances always have Qdrant-backed shared_state.
     bot._global_chat_silenced = AsyncMock(return_value=False)
@@ -92,7 +92,9 @@ def test_room_wide_invitation_can_trigger_stella_without_presence_command():
             {"messageId": "m-1"},
         )
         assert bot.ai.ask.await_count == 1
-        bot._reply.assert_awaited_once()
+        bot.platform.send_message.assert_awaited_once()
+        assert bot.platform.send_message.await_args.args[0] == "room-1"
+        assert "película de misterio" in bot.platform.send_message.await_args.args[1]
         assert bot.ai.ask.await_args.kwargs["system"]
 
         # The room cooldown suppresses a second unsolicited answer.
@@ -104,7 +106,7 @@ def test_room_wide_invitation_can_trigger_stella_without_presence_command():
             {"messageId": "m-2"},
         )
         assert bot.ai.ask.await_count == 1
-        assert bot._reply.await_count == 1
+        assert bot.platform.send_message.await_count == 1
 
     asyncio.run(scenario())
 
