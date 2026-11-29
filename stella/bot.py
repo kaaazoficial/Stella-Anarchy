@@ -3652,17 +3652,18 @@ class StellaBot:
                 }:
                     return {"uid": str(target["uid"]), "name": clean_label(target["name"])}
 
-            resolver = getattr(self.store, "find_user_by_normalized_nickname", None)
+            resolver = getattr(self.store, "find_users_by_nickname_fragment", None)
             if callable(resolver):
-                matches = resolver(normalized)
+                matches = resolver(visible)
                 if len(matches) == 1:
-                    return {
-                        "uid": str(matches[0]["uid"]),
-                        "name": clean_label(matches[0].get("nickname") or visible),
-                    }
+                    # Keep the exact label supplied to !ship for presentation;
+                    # the resolved Anarchy UID is only the stable identity key.
+                    return {"uid": str(matches[0]["uid"]), "name": visible}
+                if len(matches) > 1:
+                    return None
 
-            # Bare names remain available for fictional characters and OCs.
-            # An explicit @label, however, must identify a real Anarchy account.
+            # Never infer an account from a one-character/substring accident.
+            # Bare names may still represent fictional characters or OCs.
             if explicit_mention:
                 return None
             return {"uid": "", "name": visible}
