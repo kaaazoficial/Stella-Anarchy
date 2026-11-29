@@ -284,3 +284,87 @@ def test_successful_outgoing_message_is_archived_with_reply_and_author(monkeypat
         assert fields["content"] == "Respuesta de Stella"
 
     asyncio.run(scenario())
+
+
+def test_split_message_content_preserves_all_text_and_respects_limit():
+    from stella.platform import split_message_content, MAX_MESSAGE_CHARS
+
+    original = ("Párrafo con contenido importante.\\n" * 180) + ("x" * 2400)
+    chunks = split_message_content(original)
+
+    assert len(chunks) > 1
+    assert all(0 < len(chunk) <= MAX_MESSAGE_CHARS <= 2000 for chunk in chunks)
+    assert "".join(chunks) == original
+
+
+def test_send_message_splits_long_text_in_order_and_replies_only_on_first_chunk(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        content = ("Primera parte con información.\\n" * 180) + ("final" * 500)
+        from stella.platform import split_message_content
+        expected = split_message_content(content)
+        responses = [
+            {"ok": True, "status": 200, "data": {"message": {"messageId": f"out-{i}"}}}
+            for i in range(len(expected))
+        ]
+        client, calls = _client_with_responses(responses)
+
+        result = await client.send_message("room", content, reply_id="incoming-1")
+
+        assert result is True
+        assert [call[2]["content"] for call in calls] == expected
+        assert all(len(call[2]["content"]) <= 2000 for call in calls)
+        assert calls[0][2]["replyMessageId"] == "incoming-1"
+        assert all("replyMessageId" not in call[2] for call in calls[1:])
+
+    asyncio.run(scenario())
+
+
+def test_send_message_returns_last_chunk_id_and_attaches_buttons_to_final_chunk(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        from stella.platform import split_message_content
+        chunks = split_message_content("texto " * 800)
+        responses = [
+            {"ok": True, "status": 200, "data": {"message": {"messageId": f"id-{i}"}}}
+            for i in range(len(chunks))
+        ]
+        client, calls = _client_with_responses(responses)
+
+        result = await client.send_message(
+            "room", "texto " * 800,
+            buttons=[{"id": "continue", "label": "Continuar"}],
+            return_message_id=True,
+        )
+
+        assert result == f"id-{len(chunks) - 1}"
+        assert all("buttons" not in call[2] for call in calls[:-1])
+        assert calls[-1][2]["buttons"] == [{"id": "continue", "label": "Continuar"}]
+
+    asyncio.run(scenario())
+
+
+def test_send_message_stops_remaining_chunks_after_non_rate_limit_failure(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": True, "status": 200, "data": {}},
+            {"ok": False, "status": 400, "data": {}},
+            {"ok": True, "status": 200, "data": {}},
+        ])
+
+        result = await client.send_message("room", "z" * 5000)
+
+        assert result is False
+        assert len(calls) == 2
+
+    asyncio.run(scenario())
