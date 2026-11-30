@@ -30,7 +30,9 @@ export async function generateReply(event, env) {
   const nickname = String(author.nickname ?? author.name ?? "alguien").slice(0, 60);
   let userText = String(data.content ?? data.text ?? message.content ?? message.text ?? "").trim();
   const prefix = String(env.ANARCHY_COMMAND_PREFIX ?? "!");
-  if (prefix && userText.startsWith(prefix)) userText = userText.slice(prefix.length).trim();
+  const commandPrefixes = [...new Set([prefix, "!", "-", "/"].filter(Boolean))];
+  const matchedPrefix = commandPrefixes.find((item) => userText.startsWith(item));
+  if (matchedPrefix) userText = userText.slice(matchedPrefix.length).trim();
   userText = userText.slice(0, MAX_USER_TEXT);
   if (!userText) return "";
   const roomContext = collectContext(data);
