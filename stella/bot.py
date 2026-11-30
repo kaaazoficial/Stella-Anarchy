@@ -3348,11 +3348,13 @@ class StellaBot:
         if result == "ok":
             balance = await asyncio.to_thread(self.store.points_balance, uid)
             response = labels["ok"] + f"\nTu saldo disponible: {balance} puntos."
-            self.store.create_notification(
-                room_id, target[0], "payment", "Recibiste una transferencia",
-                f"{name[:80]} te transfirió {amount} puntos.",
-                dedupe_key=f"payment:{operation_id or time.time_ns()}",
-            )
+            notify = getattr(self.store, "create_notification", None)
+            if callable(notify):
+                notify(
+                    room_id, target[0], "payment", "Recibiste una transferencia",
+                    f"{name[:80]} te transfirió {amount} puntos.",
+                    dedupe_key=f"payment:{operation_id or time.time_ns()}",
+                )
         else:
             response = labels.get(result, "No pude completar la transferencia. No se descontaron puntos.")
         await self._reply(room_id, response, message)
