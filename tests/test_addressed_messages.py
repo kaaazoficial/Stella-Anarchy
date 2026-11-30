@@ -142,7 +142,7 @@ def test_structured_stella_mention_is_recognized():
 
 
 def test_common_prefix_commands_work_without_name_or_reply():
-    for command in ("!ayuda", "!menu", "!ping"):
+    for command in ("!ayuda", "!menu", "!ping", "-ayuda", "-menu", "-ping", "/ayuda", "/menu", "/ping"):
         b=bot()
         calls=[]
         async def capture(*args):
@@ -159,7 +159,10 @@ def test_common_prefix_commands_work_without_name_or_reply():
 
 
 def test_calling_stella_by_name_allows_prefixed_command():
-    for content in ("Stella !menu", "@Stella !ayuda", "oye Stella -ping"):
+    for content in (
+        "Stella !menu", "@Stella !ayuda", "oye Stella -ping",
+        "Stella /menu", "@Stella /ayuda", "oye Stella /ping",
+    ):
         b=bot()
         calls=[]
         async def capture(*args):
@@ -180,7 +183,7 @@ def test_reply_to_stella_allows_prefixed_command_without_name():
     async def capture(*args):
         calls.append(args)
     b._command=capture
-    asyncio.run(b.handle_event({"type":"message","threadId":"r","message":{"content":"!menu","replyMessageId":"stella-msg","author":{"uid":"u","nickname":"Persona"}}}))
+    asyncio.run(b.handle_event({"type":"message","threadId":"r","message":{"content":"/menu","replyMessageId":"stella-msg","author":{"uid":"u","nickname":"Persona"}}}))
     assert len(calls) == 1
     assert calls[0][3] == "menu"
 
@@ -302,10 +305,10 @@ def test_owner_can_restore_chat_with_reversible_command_while_silenced():
 def test_owner_can_toggle_silence_with_commands():
     b=bot()
 
-    asyncio.run(b.handle_event(_message("!silenciarchat", "owner")))
+    asyncio.run(b.handle_event(_message("/silenciarchat", "owner")))
     assert b.shared_state.values["chat_silence"] == "1"
 
-    asyncio.run(b.handle_event(_message("!despertar", "owner")))
+    asyncio.run(b.handle_event(_message("/despertar", "owner")))
     assert b.shared_state.values["chat_silence"] == "0"
 
 
