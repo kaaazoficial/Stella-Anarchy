@@ -2481,7 +2481,7 @@ class StellaBot:
                 return
             lines = [f"🎶 PLAYLIST · {rest}"]
             lines.extend(f"{i}. {t['title']} — {t['creator']} · {t['license']}" for i, t in enumerate(tracks, 1))
-            await self._reply(room_id, "\n".join(lines), message)
+            await self._reply(room_id, chr(10).join(lines), message)
             return
         if action in {"borrar", "eliminar", "delete"}:
             ok = self.store.delete_playlist(room_id, uid, rest)
