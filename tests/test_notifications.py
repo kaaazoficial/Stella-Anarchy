@@ -83,3 +83,31 @@ def test_notifications_expire_after_thirty_days(tmp_path):
     assert result["notifications_expired"] == 1
     rows = store.list_notifications("room", "user")
     assert [row["title"] for row in rows] == ["New"]
+
+
+def test_successful_payment_creates_recipient_notification():
+    class PaymentStore:
+        def __init__(self):
+            self.notification = None
+        def transfer_points(self, sender, target, amount, *, operation_id=None):
+            return "ok"
+        def points_balance(self, uid):
+            return 75
+        def create_notification(self, room, uid, kind, title, body, *, dedupe_key=None):
+            self.notification = (room, uid, kind, title, body, dedupe_key)
+            return True
+
+    bot = object.__new__(StellaBot)
+    bot.store = PaymentStore()
+    bot.settings = type("Settings", (), {"command_prefix": "!"})()
+    replies = []
+    async def reply(room, text, message):
+        replies.append(text)
+    bot._reply = reply
+    bot._mentioned_user = lambda message: ("recipient", "Destino")
+    asyncio.run(bot._pay("room", "sender", "Emisor", "25", {"_stella_event_id": "payment-event"}))
+    assert bot.store.notification[:5] == (
+        "room", "recipient", "payment", "Recibiste una transferencia",
+        "Emisor te transfirió 25 puntos.",
+    )
+    assert bot.store.notification[5] == "payment:payment-event"
