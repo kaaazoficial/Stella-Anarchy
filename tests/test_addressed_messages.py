@@ -205,6 +205,17 @@ def test_help_command_sends_all_six_pages():
     assert "ADMINISTRACIÓN" not in delivered
     assert "!historial" not in delivered
 
+def test_help_lists_all_supported_prefixes_and_category_filter_keeps_default_prefix():
+    from stella.help import build_commands_help_text, filter_commands_help_text
+
+    help_text = build_commands_help_text("!")
+    assert "[C] Prefijos aceptados: ! · - · /" in help_text
+
+    filtered = filter_commands_help_text(help_text, "social")
+    assert "!perfil" in filtered
+    assert " ! · - · /" not in filtered
+
+
 def test_unknown_command_suggests_typo_without_executing_it():
     b=bot()
     handled=[]
