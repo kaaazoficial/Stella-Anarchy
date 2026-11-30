@@ -108,8 +108,9 @@ def build_admin_commands_help_text(prefix: str = "!") -> str:
 
 
 def _intro(p: str):
+    accepted_prefixes = " · ".join(dict.fromkeys((p, "!", "-", "/")))
     return ["[CB] ✦ STELLA · GUÍA DE COMANDOS ✦",
-            f"[C] Prefijos aceptados: {' / '.join(dict.fromkeys((p, '!', '-')))}",
+            f"[C] Prefijos aceptados: {accepted_prefixes}",
             f"[C] Usa {p}menu para consultar el catálogo completo.",
             "[C] Puedes enviar comandos directamente con el prefijo; no necesitas mencionar a Stella.",
             "[C] Funciones generales · Comandos y accesos.", "[C]"]
