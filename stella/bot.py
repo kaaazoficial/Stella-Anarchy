@@ -4260,7 +4260,7 @@ class StellaBot:
         parts = str(args or "").strip().split(maxsplit=1)
         action = parts[0].casefold() if parts else "lista"
         rest = parts[1].strip() if len(parts) > 1 else ""
-        if action in {"leer", "lista", "listar", "list", "nuevas", "no_leidas", "no-leidas"}:
+        if action in {"leer", "lista", "listar", "list", "nuevas", "no_leidas", "no-leidas", "todas", "todo"}:
             unread = action not in {"todas", "todo"}
             rows = self.store.list_notifications(room_id, uid, unread_only=unread, limit=10)
             if not rows:
