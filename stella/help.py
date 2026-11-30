@@ -166,7 +166,8 @@ def filter_commands_help_text(
     p = "!"
     for line in str(help_text).splitlines():
         if line.startswith("[C] Prefijos aceptados: "):
-            p = line.split(": ",1)[1].split(" / ",1)[0].strip() or "!"
+            accepted = line.split(": ", 1)[1]
+            p = accepted.split(" · ", 1)[0].split(" / ", 1)[0].strip() or "!"
             break
     title, entries = _sections(p)[index]
     return "\n".join([f"[CB] ✦ STELLA · {title} ✦", SEPARATOR, "[C]", *[f"[C] {e}" for e in entries]])
