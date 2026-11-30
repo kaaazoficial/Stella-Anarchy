@@ -1904,7 +1904,7 @@ class StellaBot:
         content = str(message.get("content") or message.get("text") or "").strip()
         prefixes = tuple(dict.fromkeys((
             str(getattr(self.settings, "command_prefix", "!") or "!").strip() or "!",
-            "!", "-",
+            "!", "-", "/",
         )))
         if any(content.startswith(prefix) and len(content) > len(prefix) for prefix in prefixes):
             return False
