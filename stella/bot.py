@@ -1625,6 +1625,7 @@ class StellaBot:
             str(self.settings.command_prefix or "!").strip() or "!",
             "!",
             "-",
+            "/",
         )))
         # Some Anarchy clients prepend the replied-to user's @label before the
         # command. Strip only a leading user mention and only when a reply target
@@ -1637,7 +1638,7 @@ class StellaBot:
         )
         if has_reply_context:
             candidate = re.sub(
-                r"^(?:(?:<@!?[A-Za-z0-9_-]{1,160}>|@[A-Za-z0-9_.-]{1,64})[\s,;:]+)+(?=[!/-])",
+                r"^(?:(?:<@!?[A-Za-z0-9_-]{1,160}>|@[A-Za-z0-9_.-]{1,64})[\s,;:]+)+(?=[-!/])",
                 "",
                 command_content,
             ).strip()
@@ -1650,7 +1651,7 @@ class StellaBot:
             None,
         )
         prefixed_named_call = re.search(
-            r"(?<!\w)@?(?:stella|stell|stela)(?!\w)\s*([!/-]\s*.+)$",
+            r"(?<!\w)@?(?:stella|stell|stela)(?!\w)\s*([-!/]\s*.+)$",
             content,
             flags=re.IGNORECASE,
         )
