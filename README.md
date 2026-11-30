@@ -6,7 +6,7 @@ Stella is an independent Python bot for Anarchy Apps. It has its own codebase, c
 
 - Signed Anarchy webhook receiver with timestamp validation, HMAC-SHA256 verification, streamed payload limits, 15-minute in-memory event de-duplication and bounded caches.
 - Anarchy API client for sending chat messages and replies. At startup, Stella calls `GET /me` and logs its authenticated `botId` and account `uid`; this works before Stella joins any chat.
-- General commands: `!ayuda`, `!ping`, `!miuid`, `!azar`, `!frase`.
+- General commands: `!ayuda`, `!ping`, `!miuid`, `!azar`, `!frase`. Every command also accepts `/` and `-` as alternatives to the preferred `!` prefix.
 - General utilities: safe mathematical evaluation with `!calcular` (`!calc`, `!matematica`), date/time and IANA time zones with `!fecha` and `!zona`, spelling suggestions with `!ortografia`, link inspection with `!analizar`, and AI-assisted text operations with `!analizartexto resumir|corregir|reescribir|extraer|contradicciones` (`!texto`).
 - Community entertainment added: `!trivia` / `!responder`, `!adivina` / `!intento`, `!verdad`, `!8ball`, `!elige`, `!chiste`, `!reto`, `!ship`, `!roast`, and text-based social actions such as `!abrazo`, `!beso`, `!golpear`, `!patear`, `!saludar`, `!consolar`, and `!ayudar`. Active game rounds are volatile and expire; they are not written to SQLite.
 - `!ayuda` and `!menu` expose the full command catalogue with category filters: `ia`, `social`, `juegos`, `musica`, `multimedia`, and `admin`. Stella can also be addressed by name for supported natural-language commands.
@@ -66,7 +66,7 @@ Set these variables in the hosting provider. Never commit real credentials.
 | `ANARCHY_WEBHOOK_SECRET` | Yes | HMAC webhook signing secret |
 | `ADMIN_UIDS` | No | Administrator UIDs separated by comma, semicolon or newline |
 | `SINNER_UID` | No | Exact owner UID; exclusive access to global chat silence controls |
-| `COMMAND_PREFIX` | No | Command prefix; defaults to `!` |
+| `COMMAND_PREFIX` | No | Preferred prefix displayed in help; defaults to `!`. All commands also accept `!`, `-` and `/`. |
 | `ANARCHY_API_BASE` | No | Anarchy API base URL |
 | `DATA_DIR` | No | SQLite directory; defaults to `./data` |
 | `CLOUDFLARE_AI_GATEWAY_URL` | No | Private Cloudflare Worker inference endpoint; defaults to the configured Anarchy Worker URL |
