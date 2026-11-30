@@ -14,7 +14,8 @@ export function normalizeEvent(event, env) {
   const botId = String(env.ANARCHY_BOT_ID ?? "");
   const isOwnMessage = author?.is_bot === true || author?.bot === true || (botId && String(author?.id ?? "") === botId);
   const prefix = String(env.ANARCHY_COMMAND_PREFIX ?? "!");
-  const isCommand = Boolean(prefix && content.trimStart().startsWith(prefix));
+  const commandPrefixes = [...new Set([prefix, "!", "-", "/"].filter(Boolean))];
+  const isCommand = commandPrefixes.some((item) => content.trimStart().startsWith(item));
   const isMentioned = Boolean(data.is_mention === true || data.mentioned === true || (botId && mentions.some((item) => String(item?.id ?? "") === botId)));
   const isReply = Boolean(data.is_reply === true || data.reply_to || data.reply_to_message_id || message.reply_to);
   const explicitlyAddressed = ["command", "mention", "reply"].includes(eventType);
