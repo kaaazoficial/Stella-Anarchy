@@ -72,3 +72,14 @@ def test_notification_handler_lists_marks_and_clears_only_callers_items():
     assert bot.store.marked == ("room", "user", [7])
     asyncio.run(bot._notifications("room", "user", "Persona", "borrar", {}))
     assert bot.store.cleared == ("room", "user")
+
+
+def test_notifications_expire_after_thirty_days(tmp_path):
+    store = Store(tmp_path / "stella.sqlite3")
+    store.initialize()
+    store.create_notification("room", "user", "payment", "Old", "Expired", dedupe_key="old", now=100)
+    store.create_notification("room", "user", "payment", "New", "Kept", dedupe_key="new", now=40 * 86400)
+    result = store.cleanup_expired(now=70 * 86400)
+    assert result["notifications_expired"] == 1
+    rows = store.list_notifications("room", "user")
+    assert [row["title"] for row in rows] == ["New"]
