@@ -253,10 +253,15 @@ async def receive_webhook(request: Request) -> dict[str, bool]:
         if event_type in {"message", "message.created", "message_create"}:
             METRICS["text_messages_received"] += 1
             content = str(message.get("content") or message.get("text") or "")
-            if content.startswith(settings.command_prefix):
+            command_prefixes = tuple(dict.fromkeys((settings.command_prefix, "!", "-", "/")))
+            detected_prefix = next(
+                (prefix for prefix in command_prefixes if prefix and content.startswith(prefix)),
+                None,
+            )
+            if detected_prefix:
                 METRICS["commands_received"] += 1
                 command = content.split(maxsplit=1)[0].casefold()
-                if command in {settings.command_prefix + "ia", settings.command_prefix + "asistente"}:
+                if command in {detected_prefix + "ia", detected_prefix + "asistente"}:
                     METRICS["ai_requests"] += 1
         try:
             await bot.handle_event(event)
