@@ -170,6 +170,20 @@ class Store:
                     created_at REAL NOT NULL,
                     PRIMARY KEY(event_id, user_uid)
                 );
+                CREATE TABLE IF NOT EXISTS community_notifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    room_id TEXT NOT NULL,
+                    user_uid TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    dedupe_key TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    read_at REAL,
+                    UNIQUE(room_id,user_uid,dedupe_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_notifications_inbox
+                    ON community_notifications(room_id,user_uid,read_at,created_at DESC);
                 CREATE TABLE IF NOT EXISTS activity_daily (
                     room_id TEXT NOT NULL,
                     user_uid TEXT NOT NULL,
@@ -1598,19 +1612,33 @@ class Store:
     def rsvp_event(self, room_id: str, event_id: int, user_uid: str, nickname: str) -> str:
         with self._session(self.connect()) as db:
             row = db.execute(
-                "SELECT id,closed FROM community_events WHERE id=? AND room_id=?",
+                "SELECT id,creator_uid,title,closed FROM community_events WHERE id=? AND room_id=?",
                 (int(event_id), str(room_id)),
             ).fetchone()
             if not row:
                 return "missing"
             if row["closed"]:
                 return "closed"
+            existing = db.execute(
+                "SELECT 1 FROM event_rsvps WHERE event_id=? AND user_uid=?",
+                (int(event_id), str(user_uid)),
+            ).fetchone()
             db.execute(
                 """INSERT INTO event_rsvps(event_id,user_uid,nickname,created_at)
                    VALUES(?,?,?,?) ON CONFLICT(event_id,user_uid) DO UPDATE SET
                    nickname=excluded.nickname,created_at=excluded.created_at""",
                 (int(event_id), str(user_uid), str(nickname)[:80], time.time()),
             )
+            if not existing and str(row["creator_uid"]) != str(user_uid):
+                db.execute(
+                    """INSERT OR IGNORE INTO community_notifications
+                       (room_id,user_uid,kind,title,body,dedupe_key,created_at)
+                       VALUES(?,?,?,?,?,?,?)""",
+                    (str(room_id), str(row["creator_uid"]), "event_rsvp",
+                     "Nueva asistencia a tu evento",
+                     f"{str(nickname)[:80]} se apuntó a {str(row['title'])[:120]}.",
+                     f"event-rsvp:{int(event_id)}:{str(user_uid)}", time.time()),
+                )
             return "ok"
 
     def close_event(self, room_id: str, event_id: int, requester_uid: str, is_admin: bool = False) -> str:
@@ -1627,6 +1655,67 @@ class Store:
                 return "denied"
             db.execute("UPDATE community_events SET closed=1 WHERE id=?", (int(event_id),))
             return "ok"
+
+    def create_notification(
+        self, room_id: str, user_uid: str, kind: str, title: str, body: str,
+        *, dedupe_key: str | None = None, now: float | None = None,
+    ) -> bool:
+        """Store a bounded, room-scoped inbox item; never sends a private message."""
+        room, user = str(room_id).strip(), str(user_uid).strip()
+        if not room or not user:
+            return False
+        key = str(dedupe_key or uuid.uuid4())[:180]
+        with self._session(self.connect()) as db:
+            cursor = db.execute(
+                """INSERT OR IGNORE INTO community_notifications
+                   (room_id,user_uid,kind,title,body,dedupe_key,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (room, user, str(kind)[:40], str(title)[:120], str(body)[:500],
+                 key, time.time() if now is None else float(now)),
+            )
+            return cursor.rowcount > 0
+
+    def list_notifications(
+        self, room_id: str, user_uid: str, *, unread_only: bool = True, limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        condition = " AND read_at IS NULL" if unread_only else ""
+        with self._session(self.connect()) as db:
+            rows = db.execute(
+                "SELECT id,kind,title,body,created_at,read_at FROM community_notifications "
+                "WHERE room_id=? AND user_uid=?" + condition +
+                " ORDER BY created_at DESC,id DESC LIMIT ?",
+                (str(room_id), str(user_uid), max(1, min(20, int(limit)))),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def mark_notifications_read(
+        self, room_id: str, user_uid: str, notification_ids: list[int] | None = None,
+        *, now: float | None = None,
+    ) -> int:
+        stamp = time.time() if now is None else float(now)
+        with self._session(self.connect()) as db:
+            if notification_ids:
+                ids = [int(value) for value in notification_ids[:20]]
+                placeholders = ",".join("?" for _ in ids)
+                cursor = db.execute(
+                    f"UPDATE community_notifications SET read_at=? WHERE room_id=? AND user_uid=? "
+                    f"AND read_at IS NULL AND id IN ({placeholders})",
+                    (stamp, str(room_id), str(user_uid), *ids),
+                )
+            else:
+                cursor = db.execute(
+                    "UPDATE community_notifications SET read_at=? WHERE room_id=? AND user_uid=? AND read_at IS NULL",
+                    (stamp, str(room_id), str(user_uid)),
+                )
+            return max(0, cursor.rowcount)
+
+    def clear_notifications(self, room_id: str, user_uid: str) -> int:
+        with self._session(self.connect()) as db:
+            cursor = db.execute(
+                "DELETE FROM community_notifications WHERE room_id=? AND user_uid=?",
+                (str(room_id), str(user_uid)),
+            )
+            return max(0, cursor.rowcount)
 
     def record_activity(self, room_id: str, user_uid: str, now: float | None = None) -> None:
         from datetime import datetime, timezone
