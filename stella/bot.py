@@ -1443,38 +1443,6 @@ class StellaBot:
         await self._reply(room_id, content, message)
 
     async def handle_event(self, event: dict[str, Any]) -> None:
-        # Current bot API delivers button presses as component_click with the
-        # message/user/component fields nested under data. Keep legacy event
-        # compatibility for existing message and voice integrations.
-        payload = event.get("data") if isinstance(event.get("data"), dict) else {}
-        raw_type = str(event.get("type") or "").strip().casefold()
-        if raw_type == "component_click":
-            event = {
-                **event,
-                "type": "interaction",
-                "thread_id": payload.get("thread_id") or payload.get("threadId"),
-                "message_id": payload.get("message_id") or payload.get("messageId"),
-                "button_id": payload.get("component_id") or payload.get("componentId"),
-                "user": payload.get("user") or {},
-                "event_id": event.get("id"),
-            }
-        elif raw_type == "command":
-            # Commands use the same event pipeline as legacy message events.
-            author = payload.get("author") or {}
-            event = {
-                **event,
-                "type": "message",
-                "thread_id": payload.get("thread_id") or payload.get("threadId"),
-                "message": {
-                    **payload,
-                    "messageId": payload.get("message_id") or payload.get("messageId"),
-                    "author": {
-                        **author,
-                        "uid": author.get("id") or author.get("uid"),
-                        "nickname": author.get("nickname") or author.get("display_name"),
-                    },
-                },
-            }
         event_type = str(event.get("type") or "").strip().casefold()
         room_id = str(event.get("threadId") or event.get("thread_id") or "").strip()
         if not room_id:
@@ -3908,9 +3876,9 @@ class StellaBot:
             target_label = "@" + target_name
             rendered = selected.format(name=name, target=target_label)
             reply_id = message.get("messageId") or message.get("id")
-            components = [
-                {"type": "button", "id": "social_accept", "label": "ACEPTAR", "style": "primary"},
-                {"type": "button", "id": "social_reject", "label": "RECHAZAR", "style": "danger"},
+            buttons = [
+                {"id": "social_accept", "label": "ACEPTAR"},
+                {"id": "social_reject", "label": "RECHAZAR"},
             ]
             sent_id = await self.platform.send_message(
                 str(room_id),
@@ -3919,7 +3887,7 @@ class StellaBot:
                     "¿Aceptas?"
                 ),
                 reply_id=str(reply_id) if reply_id else None,
-                components=components,
+                buttons=buttons,
                 return_message_id=True,
             )
             if not sent_id:
@@ -3966,14 +3934,14 @@ class StellaBot:
                 return
             target_uid, target_name = mentioned
             source_id = message.get("messageId") or message.get("id")
-            components = [
-                {"type": "button", "id": "social_counter", "label": "DEVOLVER GOLPE", "style": "secondary"}
+            buttons = [
+                {"id": "social_counter", "label": "DEVOLVER GOLPE"}
             ]
             sent_id = await self.platform.send_message(
                 str(room_id),
                 rendered,
                 reply_id=str(source_id) if source_id else None,
-                components=components,
+                buttons=buttons,
                 return_message_id=True,
             )
             if not sent_id:
@@ -4005,7 +3973,7 @@ class StellaBot:
     async def _handle_social_interaction(self, room_id: str, event: dict[str, Any]) -> bool:
         """Handle consent buttons; only the addressed member may decide."""
         message_id = str(event.get("messageId") or event.get("message_id") or "").strip()
-        button_id = str(event.get("buttonId") or event.get("button_id") or event.get("component_id") or "").strip()
+        button_id = str(event.get("buttonId") or event.get("button_id") or "").strip()
         if not message_id:
             return False
 
