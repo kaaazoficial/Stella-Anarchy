@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+from stella.bot import (
+    CONSENT_REQUIRED_SOCIAL_ACTIONS,
+    SOCIAL_ACTION_COMMANDS,
+    SOCIAL_INTERACTION_TTL_SECONDS,
+    StellaBot,
+)
+
+
+class FakePlatform:
+    def __init__(self):
+        self.sent = []
+        self.edited = []
+
+    async def send_message(self, room_id, content, **kwargs):
+        self.sent.append((room_id, content, kwargs))
+        if kwargs.get("return_message_id"):
+            return "prompt-1"
+        return True
+
+    async def edit_message(self, room_id, message_id, *, remove_buttons=True):
+        self.edited.append((room_id, message_id, remove_buttons))
+        return True
+
+
+class FakeStore:
+    def __init__(self):
+        self.affinity = []
+
+    def add_affinity(self, sender_uid, target_uid, amount):
+        self.affinity.append((sender_uid, target_uid, amount))
+
+
+def make_bot():
+    bot = object.__new__(StellaBot)
+    bot.settings = SimpleNamespace(command_prefix="!")
+    bot.platform = FakePlatform()
+    bot.store = FakeStore()
+    bot._social_interactions = {}
+    bot._mentioned_user = lambda _message: ("target-uid", "Destino")
+    return bot
+
+
+def test_consent_catalogue_covers_contact_and_participation_actions():
+    assert "beso" in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert "abrazo" in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert "tomarmano" in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert "saludar" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert SOCIAL_ACTION_COMMANDS["besar"] == "beso"
+
+
+def test_social_action_posts_buttons_and_binds_only_the_real_recipient():
+    bot = make_bot()
+    message = {
+        "_stella_social_action": "beso",
+        "messageId": "source-message",
+    }
+
+    asyncio.run(bot._social_action("room-1", "sender-uid", "Sinner", "@Destino", message))
+
+    assert len(bot.platform.sent) == 1
+    room_id, content, kwargs = bot.platform.sent[0]
+    assert room_id == "room-1"
+    assert "Sinner" in content
+    assert kwargs["reply_id"] == "source-message"
+    assert kwargs["buttons"] == [
+        {"id": "social_accept", "label": "ACEPTAR"},
+        {"id": "social_reject", "label": "RECHAZAR"},
+    ]
+    session = bot._social_interactions[("room-1", "prompt-1")]
+    assert session["target_uid"] == "target-uid"
+    assert session["sender_uid"] == "sender-uid"
+    assert session["action"] == "beso"
+    assert session["expires_at"] - session["created_at"] == SOCIAL_INTERACTION_TTL_SECONDS
+
+
+def test_consent_button_from_another_member_is_ignored():
+    bot = make_bot()
+    bot._social_interactions[("room-1", "prompt-1")] = {
+        "target_uid": "target-uid",
+        "sender_uid": "sender-uid",
+        "sender_name": "Sinner",
+        "target_name": "Destino",
+        "response": "Sinner besa a Destino.",
+        "created_at": 1,
+        "expires_at": 10**12,
+    }
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_accept", "user": {"uid": "intruder"}},
+    ))
+
+    assert handled is True
+    assert ("room-1", "prompt-1") in bot._social_interactions
+    assert bot.platform.sent == []
+    assert bot.platform.edited == []
+
+
+def test_recipient_accepts_once_and_buttons_are_removed():
+    bot = make_bot()
+    bot._social_interactions[("room-1", "prompt-1")] = {
+        "target_uid": "target-uid",
+        "sender_uid": "sender-uid",
+        "sender_name": "Sinner",
+        "target_name": "Destino",
+        "response": "Sinner besa a @Destino.",
+        "created_at": 1,
+        "expires_at": 10**12,
+    }
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_accept", "user": {"uid": "target-uid"}},
+    ))
+
+    assert handled is True
+    assert ("room-1", "prompt-1") not in bot._social_interactions
+    assert bot.platform.edited == [("room-1", "prompt-1", True)]
+    assert len(bot.platform.sent) == 1
+    assert "Sinner besa a @Destino." in bot.platform.sent[0][1]
+    assert bot.store.affinity == [("sender-uid", "target-uid", 1)]
+
+
+def test_recipient_rejects_without_executing_action():
+    bot = make_bot()
+    bot._social_interactions[("room-1", "prompt-1")] = {
+        "target_uid": "target-uid",
+        "sender_uid": "sender-uid",
+        "sender_name": "Sinner",
+        "target_name": "Destino",
+        "response": "Sinner besa a @Destino.",
+        "created_at": 1,
+        "expires_at": 10**12,
+    }
+
+    asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_reject", "user": {"uid": "target-uid"}},
+    ))
+
+    assert ("room-1", "prompt-1") not in bot._social_interactions
+    assert len(bot.platform.sent) == 1
+    assert "rechazó" in bot.platform.sent[0][1]
+    assert bot.store.affinity == []
+
+
+def test_expired_consent_prompt_cannot_be_used():
+    bot = make_bot()
+    bot._social_interactions[("room-1", "prompt-1")] = {
+        "target_uid": "target-uid",
+        "sender_uid": "sender-uid",
+        "sender_name": "Sinner",
+        "target_name": "Destino",
+        "response": "Sinner besa a @Destino.",
+        "created_at": 1,
+        "expires_at": 0,
+    }
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_accept", "user": {"uid": "target-uid"}},
+    ))
+
+    assert handled is True
+    assert ("room-1", "prompt-1") not in bot._social_interactions
+    assert bot.platform.edited == [("room-1", "prompt-1", True)]
+    assert bot.platform.sent == []

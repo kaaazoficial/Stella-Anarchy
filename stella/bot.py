@@ -114,6 +114,17 @@ SOCIAL_ACTION_COMMANDS = {
     "recibir": "recibir", "darbienvenida": "recibir",
 }
 
+# Actions involving physical contact, intimacy, or active participation require
+# the recipient's explicit choice before Stella describes them as completed.
+CONSENT_REQUIRED_SOCIAL_ACTIONS = frozenset({
+    "abrazo", "beso", "patada", "golpe", "cachetada", "acariciar", "mimar",
+    "morder", "bailar", "cosquillas", "cargar", "empujar", "tomarmano",
+    "pasear", "invitar", "arropar", "peinar", "masajear", "acurrucar",
+})
+SOCIAL_INTERACTION_TTL_SECONDS = 300
+MAX_PENDING_SOCIAL_INTERACTIONS = 1000
+
+
 def _social_interval(name: str, default: float, minimum: float, maximum: float) -> float:
     """Read a bounded autonomy interval; invalid environment values use safe defaults."""
     try:
@@ -600,6 +611,8 @@ class StellaBot:
         self._auto_reply_cooldown: dict[tuple[str, int], float] = {}
         # Game sessions exist only in RAM and expire automatically.
         self._game_sessions: dict[str, dict[str, Any]] = {}
+        # Pending consent prompts are process-local, bounded, and short-lived.
+        self._social_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._background_tasks: set[asyncio.Task] = set()
 
     def _ai_allowed_commands(self, uid: str) -> frozenset[str]:
@@ -1558,6 +1571,8 @@ class StellaBot:
                 nickname=user.get("nickname") or user.get("displayName"),
                 event_id=event.get("eventId"),
             )
+            if await self._handle_social_interaction(room_id, event):
+                return
             await self.voice.handle_interaction(event)
             return
         if event_type in {"room.end", "room.kicked", "thread.removed"}:
@@ -1567,6 +1582,10 @@ class StellaBot:
             clear_voice_room(room_id)
             await self.voice.leave_room(room_id, request_leave=False)
             self.voice.search_results.pop(room_id, None)
+            social_sessions = getattr(self, "_social_interactions", {})
+            for social_key in list(social_sessions):
+                if social_key[0] == room_id:
+                    social_sessions.pop(social_key, None)
             for interaction_key in list(self.voice.interaction_sessions):
                 if interaction_key[0] == room_id:
                     self.voice.interaction_sessions.pop(interaction_key, None)
@@ -3838,13 +3857,141 @@ class StellaBot:
             recent.pop(next(iter(recent)))
 
         mentioned = self._mentioned_user(message)
+        rendered = selected.format(name=name, target=target)
+
+        if action in CONSENT_REQUIRED_SOCIAL_ACTIONS:
+            # A visible @label is not an identity. Only a verified Anarchy
+            # mention or reply author can receive and authorize this action.
+            if not mentioned or mentioned[0] == uid:
+                await self._reply(
+                    room_id,
+                    "Para esta interacción necesito una mención real de Anarchy "
+                    "o una respuesta al mensaje de la persona destinataria.",
+                    message,
+                )
+                return
+            target_uid, target_name = mentioned
+            target_label = "@" + target_name
+            rendered = selected.format(name=name, target=target_label)
+            reply_id = message.get("messageId") or message.get("id")
+            buttons = [
+                {"id": "social_accept", "label": "ACEPTAR"},
+                {"id": "social_reject", "label": "RECHAZAR"},
+            ]
+            sent_id = await self.platform.send_message(
+                str(room_id),
+                format_stella_text(
+                    f"💌 {name} quiere realizar la interacción «{action.replace('_', ' ')}» contigo. "
+                    "¿Aceptas?"
+                ),
+                reply_id=str(reply_id) if reply_id else None,
+                buttons=buttons,
+                return_message_id=True,
+            )
+            if not sent_id:
+                await self._reply(
+                    room_id,
+                    "No pude publicar la solicitud de interacción. Inténtalo de nuevo.",
+                    message,
+                )
+                return
+            now = time.monotonic()
+            sessions = getattr(self, "_social_interactions", None)
+            if not isinstance(sessions, dict):
+                sessions = {}
+                self._social_interactions = sessions
+            for key, session in list(sessions.items()):
+                if session.get("expires_at", 0) <= now:
+                    sessions.pop(key, None)
+            while len(sessions) >= MAX_PENDING_SOCIAL_INTERACTIONS:
+                oldest_key = min(
+                    sessions,
+                    key=lambda key: sessions[key].get("created_at", 0),
+                )
+                sessions.pop(oldest_key, None)
+            sessions[(str(room_id), str(sent_id))] = {
+                "target_uid": str(target_uid),
+                "target_name": str(target_name),
+                "sender_uid": str(uid),
+                "sender_name": str(name),
+                "action": action,
+                "response": rendered,
+                "created_at": now,
+                "expires_at": now + SOCIAL_INTERACTION_TTL_SECONDS,
+            }
+            return
+
         if mentioned and mentioned[0] != uid:
             self.store.add_affinity(uid, mentioned[0], 1)
-        await self._reply(
-            room_id,
-            selected.format(name=name, target=target),
-            message,
+        await self._reply(room_id, rendered, message)
+
+    async def _handle_social_interaction(self, room_id: str, event: dict[str, Any]) -> bool:
+        """Handle consent buttons; only the addressed member may decide."""
+        message_id = str(event.get("messageId") or event.get("message_id") or "").strip()
+        button_id = str(event.get("buttonId") or event.get("button_id") or "").strip()
+        if button_id not in {"social_accept", "social_reject"} or not message_id:
+            return False
+
+        sessions = getattr(self, "_social_interactions", None)
+        key = (str(room_id), message_id)
+        session = sessions.get(key) if isinstance(sessions, dict) else None
+        if not isinstance(session, dict):
+            return False
+
+        now = time.monotonic()
+        if session.get("expires_at", 0) <= now:
+            sessions.pop(key, None)
+            editor = getattr(self.platform, "edit_message", None)
+            if callable(editor):
+                await editor(str(room_id), message_id, remove_buttons=True)
+            return True
+
+        user = event.get("user") or event.get("author") or {}
+        if not isinstance(user, dict):
+            user = {}
+        actor_uid = str(
+            user.get("uid") or user.get("userId") or user.get("user_id")
+            or user.get("id") or ""
+        ).strip()
+        if not actor_uid or actor_uid != str(session.get("target_uid") or ""):
+            audit_event(
+                "chat.social_interaction.unauthorized",
+                room_id=str(room_id),
+                message_id=message_id,
+                actor_uid=actor_uid or None,
+            )
+            return True
+
+        # Consume before network operations so duplicate webhooks cannot decide twice.
+        sessions.pop(key, None)
+        editor = getattr(self.platform, "edit_message", None)
+        if callable(editor):
+            await editor(str(room_id), message_id, remove_buttons=True)
+
+        accepted = button_id == "social_accept"
+        if accepted:
+            result_text = str(session.get("response") or "La interacción fue aceptada.")
+            sender_uid = str(session.get("sender_uid") or "")
+            if sender_uid and sender_uid != actor_uid:
+                self.store.add_affinity(sender_uid, actor_uid, 1)
+        else:
+            result_text = (
+                f"🙅 @{session.get('target_name') or 'La persona destinataria'} "
+                f"rechazó la interacción de {session.get('sender_name') or 'otra persona'}."
+            )
+        await self.platform.send_message(
+            str(room_id),
+            format_stella_text(result_text),
+            reply_id=message_id,
         )
+        audit_event(
+            "chat.social_interaction.decided",
+            room_id=str(room_id),
+            message_id=message_id,
+            accepted=accepted,
+            actor_uid=actor_uid,
+        )
+        return True
 
     async def _roast(self, room_id, uid, name, args, message):
         target = args.strip()

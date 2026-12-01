@@ -88,11 +88,24 @@ def test_new_interactions_are_registered_and_route_to_their_canonical_actions():
     assert called == [(action, "@Destino") for action in NEW_INTERACTIONS.values()]
 
 
-def test_every_new_interaction_has_a_specific_response_and_reply_target():
+def test_every_new_interaction_has_a_specific_response_or_consent_prompt():
+    from stella.bot import CONSENT_REQUIRED_SOCIAL_ACTIONS
+
     bot = object.__new__(StellaBot)
     bot.settings = SimpleNamespace(command_prefix="!")
-    bot._mentioned_user = lambda _message: None
+    bot._social_interactions = {}
+    bot._mentioned_user = lambda message: (
+        ("target-uid", "Destino")
+        if message.get("_stella_social_action") in CONSENT_REQUIRED_SOCIAL_ACTIONS
+        else None
+    )
     replies = []
+
+    class Platform:
+        async def send_message(self, room_id, content, **kwargs):
+            return "prompt-" + str(len(bot._social_interactions) + 1)
+
+    bot.platform = Platform()
 
     async def reply(room_id, content, message):
         replies.append(content)
@@ -105,9 +118,13 @@ def test_every_new_interaction_has_a_specific_response_and_reply_target():
             await bot._social_action("room", "member", "Miembro", "@Destino", message)
 
     asyncio.run(scenario())
-    assert len(replies) == len(set(NEW_INTERACTIONS.values()))
+    expected_direct = set(NEW_INTERACTIONS.values()) - CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert len(replies) == len(expected_direct)
     assert all("@Destino" in response for response in replies)
     assert all("comparte un momento" not in response for response in replies)
+    assert len(bot._social_interactions) == len(
+        set(NEW_INTERACTIONS.values()) & CONSENT_REQUIRED_SOCIAL_ACTIONS
+    )
 
 
 def test_new_social_commands_appear_in_public_help_catalogue():
