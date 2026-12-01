@@ -1130,3 +1130,31 @@ def test_local_comeback_is_used_only_when_ai_generation_fails():
     assert b.platform.sent[0][1].removeprefix("[C] ") in _STELLA_INSULT_COMEBACKS
     assert fake.saved[0] == ("user", "Stella, putita")
     assert fake.saved[1][0] == "assistant"
+
+@pytest.mark.parametrize("content", [
+    "-jalarlo de la correa-",
+    "-darle papitas-",
+    "-darle un gansito-",
+    "/tomar su taza de té con calma",
+])
+def test_roleplay_emotes_starting_with_command_symbols_are_not_commands(content):
+    b = bot()
+    ai_calls = []
+
+    async def capture_ai(*args):
+        ai_calls.append(args)
+
+    b._ai_assist = capture_ai
+    asyncio.run(b.handle_event(_message(content)))
+
+    assert b.platform.sent == []
+    assert ai_calls == []
+
+
+def test_valid_command_name_with_trailing_punctuation_is_normalized():
+    b = bot()
+    asyncio.run(b.handle_event(_message("/pasear.")))
+
+    assert len(b.platform.sent) == 1
+    assert "Uso: !pasear @usuario" in b.platform.sent[0][1]
+    assert "No reconozco" not in b.platform.sent[0][1]
