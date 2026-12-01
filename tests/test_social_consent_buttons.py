@@ -45,11 +45,14 @@ def make_bot():
     return bot
 
 
-def test_consent_catalogue_covers_contact_and_participation_actions():
-    assert "beso" in CONSENT_REQUIRED_SOCIAL_ACTIONS
-    assert "abrazo" in CONSENT_REQUIRED_SOCIAL_ACTIONS
-    assert "tomarmano" in CONSENT_REQUIRED_SOCIAL_ACTIONS
+def test_consent_catalogue_is_limited_to_intimate_interactions():
+    assert CONSENT_REQUIRED_SOCIAL_ACTIONS == {
+        "beso", "morder", "acariciar", "mimar", "tomarmano",
+        "masajear", "acurrucar",
+    }
+    assert "abrazo" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert "saludar" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert "patada" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert SOCIAL_ACTION_COMMANDS["besar"] == "beso"
 
 
