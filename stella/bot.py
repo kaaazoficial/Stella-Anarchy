@@ -610,6 +610,7 @@ class StellaBot:
         self._game_sessions: dict[str, dict[str, Any]] = {}
         # Pending consent prompts are process-local, bounded, and short-lived.
         self._social_interactions: dict[tuple[str, str], dict[str, Any]] = {}
+        self._social_counter_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._background_tasks: set[asyncio.Task] = set()
 
     def _ai_allowed_commands(self, uid: str) -> frozenset[str]:
@@ -1615,6 +1616,10 @@ class StellaBot:
             for social_key in list(social_sessions):
                 if social_key[0] == room_id:
                     social_sessions.pop(social_key, None)
+            counter_sessions = getattr(self, "_social_counter_interactions", {})
+            for counter_key in list(counter_sessions):
+                if counter_key[0] == room_id:
+                    counter_sessions.pop(counter_key, None)
             for interaction_key in list(self.voice.interaction_sessions):
                 if interaction_key[0] == room_id:
                     self.voice.interaction_sessions.pop(interaction_key, None)
@@ -3979,6 +3984,9 @@ class StellaBot:
             if not isinstance(sessions, dict):
                 sessions = {}
                 self._social_counter_interactions = sessions
+            while len(sessions) >= MAX_PENDING_SOCIAL_INTERACTIONS:
+                oldest_key = min(sessions, key=lambda item: sessions[item].get("created_at", 0))
+                sessions.pop(oldest_key, None)
             sessions[(str(room_id), str(sent_id))] = {
                 "target_uid": str(target_uid),
                 "target_name": str(target_name),
@@ -4007,6 +4015,12 @@ class StellaBot:
             counter = counter_sessions.get(key) if isinstance(counter_sessions, dict) else None
             if not isinstance(counter, dict):
                 return False
+            if counter.get("expires_at", 0) <= time.monotonic():
+                counter_sessions.pop(key, None)
+                editor = getattr(self.platform, "edit_message", None)
+                if callable(editor):
+                    await editor(str(room_id), message_id, remove_buttons=True)
+                return True
             user = event.get("user") or event.get("author") or {}
             if not isinstance(user, dict):
                 user = {}
