@@ -1582,6 +1582,10 @@ class StellaBot:
             clear_voice_room(room_id)
             await self.voice.leave_room(room_id, request_leave=False)
             self.voice.search_results.pop(room_id, None)
+            social_sessions = getattr(self, "_social_interactions", {})
+            for social_key in list(social_sessions):
+                if social_key[0] == room_id:
+                    social_sessions.pop(social_key, None)
             for interaction_key in list(self.voice.interaction_sessions):
                 if interaction_key[0] == room_id:
                     self.voice.interaction_sessions.pop(interaction_key, None)
