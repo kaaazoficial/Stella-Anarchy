@@ -21,7 +21,7 @@ log = logging.getLogger("stella.platform")
 MAX_MESSAGE_CHARS = 1900
 
 _SAFE_API_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-_SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\\[\\]-]{1,80}$")
+_SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,80}$")
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
 
 
