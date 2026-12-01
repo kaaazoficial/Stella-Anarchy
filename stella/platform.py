@@ -421,9 +421,23 @@ class AnarchyClient:
         target_id = str(message_id or "").strip()
         if not room_id or not target_id:
             return False
+        # Anarchy documents PATCH /threads/:threadId/messages/:messageId
+        # with {"removeButtons": true}; removing buttons is allowed at any time.
         result = await self.request(
             "PATCH",
             f"/threads/{quote(room_id, safe='')}/messages/{quote(target_id, safe='')}",
             json_body={"removeButtons": True} if remove_buttons else {},
         )
-        return bool(result.get("ok"))
+        if not result.get("ok"):
+            data = result.get("data")
+            if not isinstance(data, dict):
+                data = {}
+            log.error(
+                "Anarchy could not remove buttons (HTTP %s, cause=%s, field=%s): %s",
+                result.get("status"),
+                data.get("anarchy:error") or data.get("error"),
+                data.get("anarchy:field") or data.get("field"),
+                str(data.get("anarchy:message") or data.get("message") or "no API detail")[:240],
+            )
+            return False
+        return True
