@@ -10,11 +10,22 @@ class Platform:
         self.sent = []
         self.read_messages = {}
         self.read_requests = []
+        self.sent_options = []
         self.ids = {"stella-msg"}
     def has_sent_message(self, room, message_id):
         return message_id in self.ids
-    async def send_message(self, room, content, reply_id=None):
+    async def send_message(
+        self, room, content, reply_id=None, *, buttons=None, return_message_id=False
+    ):
         self.sent.append((room, content, reply_id))
+        self.sent_options.append({
+            "buttons": buttons,
+            "return_message_id": return_message_id,
+        })
+        if return_message_id:
+            message_id = f"sent-{len(self.sent)}"
+            self.ids.add(message_id)
+            return message_id
         return True
     async def get_message(self, room, message_id):
         self.read_requests.append((room, message_id))
@@ -710,7 +721,7 @@ def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call
     assert "Uso:" not in b.platform.sent[0][1]
 
 
-def test_explicit_social_command_target_overrides_replied_author():
+def test_unverified_textual_target_does_not_override_verified_replied_author():
     b = bot()
     b.platform.read_messages["90212"] = {
         "messageId": "90212",
@@ -725,10 +736,36 @@ def test_explicit_social_command_target_overrides_replied_author():
             "author": {"uid": "sender-uid", "nickname": "Persona"},
         },
     }))
-    assert len(b.platform.sent) == 1
-    response = b.platform.sent[0][1]
-    assert "@OtraPersona" in response
-    assert "Persona del reply" not in response
+
+    session = b._social_interactions[("r", "sent-1")]
+    assert session["target_uid"] == "reply-uid"
+    assert session["target_name"] == "Persona del reply"
+    assert b.platform.sent_options[0]["buttons"] == [
+        {"id": "social_accept", "label": "ACEPTAR"},
+        {"id": "social_reject", "label": "RECHAZAR"},
+    ]
+
+
+def test_structured_mention_overrides_verified_replied_author():
+    b = bot()
+    b.platform.read_messages["90214"] = {
+        "messageId": "90214",
+        "author": {"uid": "reply-uid", "nickname": "Persona del reply"},
+    }
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "content": "!besar @OtraPersona",
+            "mentions": [{"uid": "mention-uid", "nickname": "OtraPersona"}],
+            "replyMessageId": "90214",
+            "author": {"uid": "sender-uid", "nickname": "Persona"},
+        },
+    }))
+
+    session = b._social_interactions[("r", "sent-1")]
+    assert session["target_uid"] == "mention-uid"
+    assert session["target_name"] == "OtraPersona"
 
 
 def test_affinity_and_duel_can_use_the_replied_to_author():
