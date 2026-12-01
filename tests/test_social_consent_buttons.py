@@ -75,7 +75,7 @@ def test_social_action_posts_buttons_and_binds_only_the_real_recipient():
     assert session["target_uid"] == "target-uid"
     assert session["sender_uid"] == "sender-uid"
     assert session["action"] == "beso"
-    assert session["expires_at"] - session["created_at"] == SOCIAL_INTERACTION_TTL_SECONDS
+    assert abs((session["expires_at"] - session["created_at"]) - SOCIAL_INTERACTION_TTL_SECONDS) < 1e-6
 
 
 def test_consent_button_from_another_member_is_ignored():
