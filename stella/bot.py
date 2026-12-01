@@ -114,13 +114,10 @@ SOCIAL_ACTION_COMMANDS = {
     "recibir": "recibir", "darbienvenida": "recibir",
 }
 
-# Actions involving physical contact, intimacy, or active participation require
-# the recipient's explicit choice before Stella describes them as completed.
-CONSENT_REQUIRED_SOCIAL_ACTIONS = frozenset({
-    "abrazo", "beso", "patada", "golpe", "cachetada", "acariciar", "mimar",
-    "morder", "bailar", "cosquillas", "cargar", "empujar", "tomarmano",
-    "pasear", "invitar", "arropar", "peinar", "masajear", "acurrucar",
-})
+# Only intimate or notably close-contact interactions ask for explicit consent.
+# Friendly gestures, greetings, jokes and ordinary social actions execute normally.
+CONSENT_REQUIRED_SOCIAL_ACTIONS = frozenset({"beso", "abrazo"})
+SOCIAL_COUNTER_ACTIONS = frozenset({"golpe", "patada", "cachetada"})
 SOCIAL_INTERACTION_TTL_SECONDS = 300
 MAX_PENDING_SOCIAL_INTERACTIONS = 1000
 
@@ -613,6 +610,7 @@ class StellaBot:
         self._game_sessions: dict[str, dict[str, Any]] = {}
         # Pending consent prompts are process-local, bounded, and short-lived.
         self._social_interactions: dict[tuple[str, str], dict[str, Any]] = {}
+        self._social_counter_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._background_tasks: set[asyncio.Task] = set()
 
     def _ai_allowed_commands(self, uid: str) -> frozenset[str]:
@@ -1586,6 +1584,10 @@ class StellaBot:
             for social_key in list(social_sessions):
                 if social_key[0] == room_id:
                     social_sessions.pop(social_key, None)
+            counter_sessions = getattr(self, "_social_counter_interactions", {})
+            for counter_key in list(counter_sessions):
+                if counter_key[0] == room_id:
+                    counter_sessions.pop(counter_key, None)
             for interaction_key in list(self.voice.interaction_sessions):
                 if interaction_key[0] == room_id:
                     self.voice.interaction_sessions.pop(interaction_key, None)
@@ -3921,6 +3923,49 @@ class StellaBot:
             }
             return
 
+        if action in SOCIAL_COUNTER_ACTIONS:
+            if not mentioned or mentioned[0] == uid:
+                await self._reply(
+                    room_id,
+                    "Para esta interacción necesito una mención real de Anarchy "
+                    "o una respuesta al mensaje de la persona destinataria.",
+                    message,
+                )
+                return
+            target_uid, target_name = mentioned
+            source_id = message.get("messageId") or message.get("id")
+            buttons = [
+                {"id": "social_counter", "label": "DEVOLVER GOLPE"}
+            ]
+            sent_id = await self.platform.send_message(
+                str(room_id),
+                rendered,
+                reply_id=str(source_id) if source_id else None,
+                buttons=buttons,
+                return_message_id=True,
+            )
+            if not sent_id:
+                await self._reply(room_id, rendered, message)
+                return
+            now = time.monotonic()
+            sessions = getattr(self, "_social_counter_interactions", None)
+            if not isinstance(sessions, dict):
+                sessions = {}
+                self._social_counter_interactions = sessions
+            while len(sessions) >= MAX_PENDING_SOCIAL_INTERACTIONS:
+                oldest_key = min(sessions, key=lambda item: sessions[item].get("created_at", 0))
+                sessions.pop(oldest_key, None)
+            sessions[(str(room_id), str(sent_id))] = {
+                "target_uid": str(target_uid),
+                "target_name": str(target_name),
+                "sender_uid": str(uid),
+                "sender_name": str(name),
+                "action": action,
+                "created_at": now,
+                "expires_at": now + SOCIAL_INTERACTION_TTL_SECONDS,
+            }
+            return
+
         if mentioned and mentioned[0] != uid:
             self.store.add_affinity(uid, mentioned[0], 1)
         await self._reply(room_id, rendered, message)
@@ -3929,11 +3974,43 @@ class StellaBot:
         """Handle consent buttons; only the addressed member may decide."""
         message_id = str(event.get("messageId") or event.get("message_id") or "").strip()
         button_id = str(event.get("buttonId") or event.get("button_id") or "").strip()
-        if button_id not in {"social_accept", "social_reject"} or not message_id:
+        if not message_id:
+            return False
+
+        key = (str(room_id), message_id)
+        if button_id == "social_counter":
+            counter_sessions = getattr(self, "_social_counter_interactions", None)
+            counter = counter_sessions.get(key) if isinstance(counter_sessions, dict) else None
+            if not isinstance(counter, dict):
+                return False
+            if counter.get("expires_at", 0) <= time.monotonic():
+                counter_sessions.pop(key, None)
+                editor = getattr(self.platform, "edit_message", None)
+                if callable(editor):
+                    await editor(str(room_id), message_id, remove_buttons=True)
+                return True
+            user = event.get("user") or event.get("author") or {}
+            if not isinstance(user, dict):
+                user = {}
+            actor_uid = str(user.get("uid") or user.get("userId") or user.get("user_id") or user.get("id") or "").strip()
+            if actor_uid != str(counter.get("target_uid") or ""):
+                audit_event("chat.social_counter.unauthorized", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid or None)
+                return True
+            counter_sessions.pop(key, None)
+            editor = getattr(self.platform, "edit_message", None)
+            if callable(editor):
+                await editor(str(room_id), message_id, remove_buttons=True)
+            counter_text = (
+                f"🥊 @{counter.get('target_name') or 'La persona destinataria'} "
+                f"devuelve el golpe a @{counter.get('sender_name') or 'quien inició la interacción'}."
+            )
+            await self.platform.send_message(str(room_id), format_stella_text(counter_text), reply_id=message_id)
+            audit_event("chat.social_counter.used", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid)
+            return True
+        if button_id not in {"social_accept", "social_reject"}:
             return False
 
         sessions = getattr(self, "_social_interactions", None)
-        key = (str(room_id), message_id)
         session = sessions.get(key) if isinstance(sessions, dict) else None
         if not isinstance(session, dict):
             return False

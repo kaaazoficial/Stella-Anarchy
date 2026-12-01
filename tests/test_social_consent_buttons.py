@@ -45,11 +45,11 @@ def make_bot():
     return bot
 
 
-def test_consent_catalogue_covers_contact_and_participation_actions():
-    assert "beso" in CONSENT_REQUIRED_SOCIAL_ACTIONS
-    assert "abrazo" in CONSENT_REQUIRED_SOCIAL_ACTIONS
-    assert "tomarmano" in CONSENT_REQUIRED_SOCIAL_ACTIONS
+def test_consent_catalogue_is_limited_to_intimate_interactions():
+    assert CONSENT_REQUIRED_SOCIAL_ACTIONS == {"beso", "abrazo"}
+    assert "morder" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert "saludar" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert "patada" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert SOCIAL_ACTION_COMMANDS["besar"] == "beso"
 
 
@@ -170,3 +170,50 @@ def test_expired_consent_prompt_cannot_be_used():
     assert ("room-1", "prompt-1") not in bot._social_interactions
     assert bot.platform.edited == [("room-1", "prompt-1", True)]
     assert bot.platform.sent == []
+
+
+
+def test_counterattack_button_is_created_for_hit_actions():
+    bot = make_bot()
+    message = {"_stella_social_action": "golpe", "messageId": "source-message"}
+
+    asyncio.run(bot._social_action("room-1", "sender-uid", "Sinner", "@Destino", message))
+
+    room_id, content, kwargs = bot.platform.sent[0]
+    assert room_id == "room-1"
+    assert "Sinner" in content
+    assert kwargs["buttons"] == [{"id": "social_counter", "label": "DEVOLVER GOLPE"}]
+    assert bot._social_counter_interactions[("room-1", "prompt-1")]["target_uid"] == "target-uid"
+
+
+def test_only_recipient_can_return_a_hit_once():
+    bot = make_bot()
+    bot._social_counter_interactions = {
+        ("room-1", "prompt-1"): {
+            "target_uid": "target-uid",
+            "sender_uid": "sender-uid",
+            "sender_name": "Sinner",
+            "target_name": "Destino",
+            "action": "golpe",
+            "created_at": 1,
+            "expires_at": 10**12,
+        }
+    }
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_counter", "user": {"uid": "intruder"}},
+    ))
+    assert handled is True
+    assert ("room-1", "prompt-1") in bot._social_counter_interactions
+    assert bot.platform.sent == []
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_counter", "user": {"uid": "target-uid"}},
+    ))
+    assert handled is True
+    assert ("room-1", "prompt-1") not in bot._social_counter_interactions
+    assert bot.platform.edited == [("room-1", "prompt-1", True)]
+    assert len(bot.platform.sent) == 1
+    assert "devuelve el golpe" in bot.platform.sent[0][1]
