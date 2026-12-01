@@ -549,3 +549,42 @@ def test_groq_token_window_guard_blocks_an_over_budget_request(monkeypatch):
         assert state["cooldown_until"] > now
     finally:
         core._provider_override.reset(token)
+
+
+
+def test_output_token_budgets_cover_complex_requests_without_unbounded_generation():
+    from stella.ai_core import output_token_budget_for_difficulty
+
+    assert output_token_budget_for_difficulty("simple") == 192
+    assert output_token_budget_for_difficulty("standard") == 480
+    assert output_token_budget_for_difficulty("complex") == 1200
+    assert output_token_budget_for_difficulty("unknown") == 480
+
+
+def test_anti_repetition_context_keeps_only_one_short_previous_reply(monkeypatch):
+    from stella.ai_core import StellaAICore
+
+    core = StellaAICore()
+    monkeypatch.setattr(core, "_primary_provider_config", lambda: {
+        "name": "Google Gemini", "key": "test-key",
+        "url": "https://generativelanguage.googleapis.com/v1beta", "model": "gemini-test",
+    })
+    key = "room:user"
+    core._append_history(key, "assistant", "Respuesta antigua que ya no hace falta.")
+    core._append_history(key, "assistant", "Esta es la respuesta más reciente. " + "x" * 200)
+    captured = {}
+
+    async def fake_request(instructions, messages, request_func, **kwargs):
+        captured["instructions"] = instructions
+        return {"kind": "answer", "answer": "Respuesta."}
+
+    monkeypatch.setattr(core, "_request_assist_json", fake_request)
+    asyncio.run(core.assist(
+        "¿Qué opinas de este tema?", key, object(),
+        allowed_commands=frozenset(),
+    ))
+
+    guidance = captured["instructions"].split("REFERENCIAS ANTIRREPETICIÓN", 1)[1]
+    assert "Esta es la respuesta más reciente." in guidance
+    assert "Respuesta antigua" not in guidance
+    assert len(guidance.split("No continúes sus temas", 1)[0]) < 250
