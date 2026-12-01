@@ -114,12 +114,11 @@ SOCIAL_ACTION_COMMANDS = {
     "recibir": "recibir", "darbienvenida": "recibir",
 }
 
-# Actions involving physical contact, intimacy, or active participation require
-# the recipient's explicit choice before Stella describes them as completed.
+# Only intimate or notably close-contact interactions ask for explicit consent.
+# Friendly gestures, greetings, jokes and ordinary social actions execute normally.
 CONSENT_REQUIRED_SOCIAL_ACTIONS = frozenset({
-    "abrazo", "beso", "patada", "golpe", "cachetada", "acariciar", "mimar",
-    "morder", "bailar", "cosquillas", "cargar", "empujar", "tomarmano",
-    "pasear", "invitar", "arropar", "peinar", "masajear", "acurrucar",
+    "beso", "morder", "acariciar", "mimar", "tomarmano",
+    "masajear", "acurrucar",
 })
 SOCIAL_INTERACTION_TTL_SECONDS = 300
 MAX_PENDING_SOCIAL_INTERACTIONS = 1000
