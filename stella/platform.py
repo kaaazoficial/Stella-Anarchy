@@ -354,12 +354,18 @@ class AnarchyClient:
                     return True, message_id
 
                 if int(result.get("status") or 0) != 429:
+                    error_data = result.get("data")
+                    if not isinstance(error_data, dict):
+                        error_data = {}
                     log.error(
-                        "Anarchy rejected message block %s/%s (HTTP %s); "
+                        "Anarchy rejected message block %s/%s (HTTP %s, cause=%s, field=%s): %s; "
                         "remaining blocks were not sent.",
                         index + 1,
                         len(chunks),
                         result.get("status"),
+                        error_data.get("anarchy:error") or error_data.get("error"),
+                        error_data.get("anarchy:field") or error_data.get("field"),
+                        str(error_data.get("anarchy:message") or error_data.get("message") or "no API detail")[:240],
                     )
                     return False, None
 
