@@ -46,11 +46,8 @@ def make_bot():
 
 
 def test_consent_catalogue_is_limited_to_intimate_interactions():
-    assert CONSENT_REQUIRED_SOCIAL_ACTIONS == {
-        "beso", "morder", "acariciar", "mimar", "tomarmano",
-        "masajear", "acurrucar",
-    }
-    assert "abrazo" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert CONSENT_REQUIRED_SOCIAL_ACTIONS == {"beso", "abrazo"}
+    assert "morder" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert "saludar" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert "patada" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert SOCIAL_ACTION_COMMANDS["besar"] == "beso"
@@ -70,9 +67,9 @@ def test_social_action_posts_buttons_and_binds_only_the_real_recipient():
     assert room_id == "room-1"
     assert "Sinner" in content
     assert kwargs["reply_id"] == "source-message"
-    assert kwargs["buttons"] == [
-        {"id": "social_accept", "label": "ACEPTAR"},
-        {"id": "social_reject", "label": "RECHAZAR"},
+    assert kwargs["components"] == [
+        {"type": "button", "id": "social_accept", "label": "ACEPTAR", "style": "primary"},
+        {"type": "button", "id": "social_reject", "label": "RECHAZAR", "style": "danger"},
     ]
     session = bot._social_interactions[("room-1", "prompt-1")]
     assert session["target_uid"] == "target-uid"
