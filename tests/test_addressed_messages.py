@@ -693,9 +693,15 @@ def test_social_command_reply_automatically_targets_quoted_author():
     assert b.platform.read_requests == [("r", "90210")]
     assert len(b.platform.sent) == 1
     response = b.platform.sent[0][1]
-    assert "@Persona X" in response
-    assert "beso" in response.casefold()
-    assert "Uso:" not in response
+    assert "quiere realizar la interacción" in response
+    assert "¿Aceptas?" in response
+    session = b._social_interactions[("r", "sent-1")]
+    assert session["target_uid"] == "target-uid"
+    assert session["target_name"] == "Persona X"
+    assert b.platform.sent_options[0]["buttons"] == [
+        {"id": "social_accept", "label": "ACEPTAR"},
+        {"id": "social_reject", "label": "RECHAZAR"},
+    ]
 
 
 def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call():
@@ -717,51 +723,51 @@ def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call
 
     assert b.platform.read_requests == []
     assert len(b.platform.sent) == 1
-    assert "@Persona Y" in b.platform.sent[0][1]
-    assert "Uso:" not in b.platform.sent[0][1]
+    assert "quiere realizar la interacción" in b.platform.sent[0][1]
+    session = b._social_interactions[("r", "sent-1")]
+    assert session["target_uid"] == "target-uid"
+    assert session["target_name"] == "Persona Y"
+    assert b.platform.sent_options[0]["return_message_id"] is True
 
 
 def test_unverified_textual_target_does_not_override_verified_replied_author():
     b = bot()
-    b.platform.read_messages["90212"] = {
-        "messageId": "90212",
-        "author": {"uid": "reply-uid", "nickname": "Persona del reply"},
-    }
-    asyncio.run(b.handle_event({
-        "type": "message",
-        "threadId": "r",
-        "message": {
-            "content": "!besar @OtraPersona",
-            "replyMessageId": "90212",
-            "author": {"uid": "sender-uid", "nickname": "Persona"},
+    b._social_interactions = {}
+    message = {
+        "_stella_social_action": "beso",
+        "messageId": "source-message",
+        "_stella_reply_target": {
+            "uid": "reply-uid",
+            "name": "Persona del reply",
         },
-    }))
+    }
+
+    asyncio.run(b._social_action(
+        "r", "sender-uid", "Persona", "@OtraPersona", message
+    ))
 
     session = b._social_interactions[("r", "sent-1")]
     assert session["target_uid"] == "reply-uid"
     assert session["target_name"] == "Persona del reply"
-    assert b.platform.sent_options[0]["buttons"] == [
-        {"id": "social_accept", "label": "ACEPTAR"},
-        {"id": "social_reject", "label": "RECHAZAR"},
-    ]
+    assert "OtraPersona" not in session["target_name"]
 
 
 def test_structured_mention_overrides_verified_replied_author():
     b = bot()
-    b.platform.read_messages["90214"] = {
-        "messageId": "90214",
-        "author": {"uid": "reply-uid", "nickname": "Persona del reply"},
-    }
-    asyncio.run(b.handle_event({
-        "type": "message",
-        "threadId": "r",
-        "message": {
-            "content": "!besar @OtraPersona",
-            "mentions": [{"uid": "mention-uid", "nickname": "OtraPersona"}],
-            "replyMessageId": "90214",
-            "author": {"uid": "sender-uid", "nickname": "Persona"},
+    b._social_interactions = {}
+    message = {
+        "_stella_social_action": "beso",
+        "messageId": "source-message",
+        "_stella_reply_target": {
+            "uid": "reply-uid",
+            "name": "Persona del reply",
         },
-    }))
+        "mentions": [{"uid": "mention-uid", "nickname": "OtraPersona"}],
+    }
+
+    asyncio.run(b._social_action(
+        "r", "sender-uid", "Persona", "@OtraPersona", message
+    ))
 
     session = b._social_interactions[("r", "sent-1")]
     assert session["target_uid"] == "mention-uid"
