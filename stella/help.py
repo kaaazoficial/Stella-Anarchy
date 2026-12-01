@@ -45,6 +45,7 @@ def _sections(p: str):
             f"▸ {p}apostar @usuario <puntos|todo> · {p}aceptarapuesta <ID> · {p}rechazarapuesta <ID> · {p}misapuestas — Retos de dados entre miembros.",
             f"▸ {p}encuesta <pregunta> | <opción 1> | <opción 2> — votar, resultados, cerrar, lista.",
             f"▸ {p}evento|eventos — lista, crear, apuntarse o cerrar por ID.",
+            "▸ Los comandos de economía están desactivados en la sala 191.",
         ]),
         ("4. MÚSICA, VOZ Y LECTURA", [
             f"▸ {p}join · {p}salirsala · {p}voz participantes|hablando|estado.",

@@ -55,6 +55,22 @@ _GLOBAL_CHAT_SILENCE_EXPIRY_KEY = "chat_silence_until"
 GLOBAL_CHAT_SILENCE_CACHE_SECONDS = 1.0
 GLOBAL_CHAT_SILENCE_MAX_SECONDS = 1800
 
+# Commands that read or modify the community points economy.
+# Keep the RP action "!regalar @usuario" outside this set; only
+# "!regalar puntos ..." is normalized to "regalarpuntos" below.
+ECONOMY_COMMANDS = frozenset({
+    "puntos", "saldo", "ranking", "top", "banco", "movimientos", "economia",
+    "regalarpuntos", "darpuntos", "darmepuntos", "quitarpuntos", "quitarbanco",
+    "ruleta", "apostar", "aceptarapuesta", "rechazarapuesta", "misapuestas",
+    "diario", "daily", "trabajar", "pagar", "transferir", "regalo", "muro",
+})
+
+
+def economy_command_blocked(room_id: Any, command: str) -> bool:
+    """Return whether an economy command must be disabled in room 191."""
+    return str(room_id or "").strip() == "191" and str(command or "").casefold() in ECONOMY_COMMANDS
+
+
 # Central catalogue for public interactions. Aliases always share a canonical response set.
 SOCIAL_ACTION_COMMANDS = {
     "abrazo": "abrazo", "abrazar": "abrazo",
@@ -2127,6 +2143,13 @@ class StellaBot:
             if not remainder or remainder[0].isspace():
                 command = "regalarpuntos"
                 args = remainder.strip()
+
+        # Restrict the complete economy command family to every room except 191.
+        # This runs before reply-target resolution or any balance/store operation.
+        if economy_command_blocked(room_id, command):
+            await self._reply(room_id, "La economía está desactivada en esta sala.", message)
+            return
+
         routes = {
             "ayuda": self._help_command, "help": self._help_command, "comandos": self._help_command, "menu": self._help_command,
             "amistad": self._affinity, "daily": self._daily, "calc": self._calculate,
