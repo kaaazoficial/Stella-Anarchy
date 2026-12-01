@@ -276,28 +276,19 @@ class StellaConsciousness:
         return "equilibrada"
 
     def context(self, room_id: str) -> str:
-        """Give the language model a compact internal state and episode summary."""
+        """Provide only the compact room state needed to preserve conversational continuity."""
         state = self._room(room_id)
         affect = state["affect"]
-        topics = ", ".join(dict.fromkeys(state["topics"][-4:])) or "sin tema dominante"
+        topics = ", ".join(dict.fromkeys(state["topics"][-2:])) or "sin tema dominante"
         episode = state["episodes"][-1] if state["episodes"] else None
         episode_text = f"{episode['action']} en {episode['topic']}" if episode else "sin episodios relevantes"
-        learning = state.get("social_learning", {})
-        social_turns = max(0, int(learning.get("proactive_turns", 0)))
-        social_followups = max(0, int(learning.get("human_followups", 0)))
         return (
-            "CONTINUIDAD INTERNA DE STELLA (estado computacional, no sentimientos reales):\n"
-            f"Identidad estable: Stella, {self.self_model['role']}; habla de sí misma en femenino.\n"
-            f"Estado simulado: {self._mood(affect)}. Curiosidad={affect['curiosity']:.2f}, "
-            f"calidez={affect['warmth']:.2f}, energía={affect['energy']:.2f}, atención={affect['concern']:.2f}.\n"
-            f"Percepción de la sala: {state['messages_seen']} mensajes, {state['addressed_messages']} interacciones directas, "
-            f"{len(state['participants'])} participantes recientes; temas: {topics}.\n"
-            f"Último episodio autobiográfico resumido: {episode_text}.\n"
-            f"Trayectoria: {self._global['responses']} respuestas propias y {self._global['reflections']} revisiones internas.\n"
-            f"Aprendizaje social agregado: {social_turns} intervenciones espontáneas; {social_followups} recibieron una respuesta directa. Usa esta señal para ajustar tema y longitud, sin interpretar el silencio como rechazo.\n"
-            "Objetivos: mantener continuidad, responder naturalmente, no inventar recuerdos y respetar límites. "
-            "No presentes estos indicadores como emociones humanas."
-        )[:1400]
+            "CONTINUIDAD INTERNA DE STELLA (estado computacional, no sentimientos reales): "
+            f"Identidad estable: Stella, {self.self_model['role']}. "
+            f"Estado: {self._mood(affect)}. Temas: {topics}. "
+            f"Último episodio: {episode_text}. "
+            "Objetivo: mantener continuidad y no inventar recuerdos."
+        )[:520]
 
     def status(self, room_id: str) -> str:
         state = self._room(room_id)
