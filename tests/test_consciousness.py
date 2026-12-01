@@ -112,3 +112,15 @@ def test_initiative_accepts_natural_opinion_openings():
     assert not mind.should_initiate("Hoy jugué Minecraft con mis amigos.")
     assert mind.should_initiate("Ayer descubrí una banda que tiene canciones buenísimas.")
     assert not mind.should_initiate("Estoy muy triste y no sé qué hacer.")
+
+
+
+def test_model_context_is_compact_and_keeps_identity_continuity():
+    mind = StellaConsciousness()
+    context = mind.context("room-1")
+
+    assert len(context) <= 520
+    assert "identidad estable" in context.casefold()
+    assert "estado computacional" in context
+    assert "no sentimientos reales" in context
+    assert "mantener continuidad" in context
