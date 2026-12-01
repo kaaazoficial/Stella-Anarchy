@@ -825,7 +825,7 @@ def compact_provider_messages(
         else "CLOUDFLARE_AI_MAX_INPUT_TOKENS" if is_cloudflare
         else "GEMINI_MAX_INPUT_TOKENS"
     )
-    default_budget = 3600 if (is_groq or is_zai or is_cloudflare) else 5200
+    default_budget = 3000
     try:
         budget = int(max_input_tokens or os.getenv(env_name, str(default_budget)))
     except (TypeError, ValueError):
