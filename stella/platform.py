@@ -258,36 +258,52 @@ class AnarchyClient:
         *,
         reply_id: str | None = None,
         buttons: list[dict[str, str]] | None = None,
+        components: list[dict[str, Any]] | None = None,
         return_message_id: bool = False,
     ) -> bool | str:
         """Send one message or split long text into ordered, rate-limited blocks."""
         room_id = str(thread_id)
         chunks = split_message_content(content)
-        if buttons is not None:
-            if len(buttons) > 5 or any(
-                not isinstance(button, dict)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", str(button.get("id") or ""))
-                or not 1 <= len(str(button.get("label") or "")) <= 40
-                for button in buttons
+        # Current Anarchy bot API uses "components", not the legacy "buttons"
+        # field. Accept the old helper argument but always emit documented
+        # component objects on the wire.
+        supplied_components = components
+        if supplied_components is None and buttons is not None:
+            supplied_components = [
+                {"type": "button", **button} for button in buttons if isinstance(button, dict)
+            ]
+        if supplied_components is not None:
+            if len(supplied_components) > 5 or any(
+                not isinstance(component, dict)
+                or not re.fullmatch(r"[a-z0-9_-]{1,32}", str(component.get("id") or ""))
+                or not 1 <= len(str(component.get("label") or "")) <= 40
+                or component.get("type", "button") != "button"
+                or component.get("style", "secondary") not in {"primary", "secondary", "danger"}
+                for component in supplied_components
             ):
-                log.warning("Refusing invalid Anarchy button payload.")
+                log.warning("Refusing invalid Anarchy component payload.")
                 return False
-            normalized_buttons = [
-                {"id": str(button["id"]), "label": str(button["label"])}
-                for button in buttons
+            normalized_components = [
+                {
+                    "type": "button",
+                    "id": str(component["id"]),
+                    "label": str(component["label"]),
+                    "style": str(component.get("style") or "secondary"),
+                }
+                for component in supplied_components
             ]
         else:
-            normalized_buttons = None
+            normalized_components = None
 
         async def send_chunk(index: int, chunk: str) -> tuple[bool, str | None]:
             chunk_reply_id = reply_id if index == 0 else None
             body: dict[str, Any] = {"content": chunk}
             if chunk_reply_id:
-                body["replyMessageId"] = chunk_reply_id
+                body["reply_to"] = chunk_reply_id
             # Buttons belong to the final block so their message ID points to
             # the completed response, not to an intermediate fragment.
-            if normalized_buttons is not None and index == len(chunks) - 1:
-                body["buttons"] = normalized_buttons
+            if normalized_components is not None and index == len(chunks) - 1:
+                body["components"] = normalized_components
 
             for attempt in range(self._message_max_attempts):
                 cooldown = self._message_backoff_until - time.monotonic()
@@ -346,7 +362,7 @@ class AnarchyClient:
                             content=body.get("content", ""),
                             metadata={
                                 "origin": "anarchy.send_message",
-                                "buttons": body.get("buttons") or [],
+                                "components": body.get("components") or [],
                                 "chunk_index": index + 1,
                                 "chunk_count": len(chunks),
                             },
@@ -417,7 +433,7 @@ class AnarchyClient:
             return False
         result = await self.request(
             "PATCH",
-            f"/threads/{quote(room_id, safe='')}/messages/{quote(target_id, safe='')}",
-            json_body={"removeButtons": True} if remove_buttons else {},
+            f"/messages/{quote(target_id, safe='')}",
+            json_body={"components": []} if remove_buttons else {},
         )
         return bool(result.get("ok"))
