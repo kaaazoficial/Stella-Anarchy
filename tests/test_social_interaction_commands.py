@@ -29,3 +29,96 @@ def test_interaction_aliases_route_to_canonical_actions():
 
     asyncio.run(scenario())
     assert called == [("golpe", "@Destino"), ("patada", "@Destino")]
+
+
+NEW_INTERACTIONS = {
+    "tomarmano": "tomarmano",
+    "tomarlamano": "tomarmano",
+    "pasear": "pasear",
+    "caminar": "pasear",
+    "escuchar": "escuchar",
+    "oir": "escuchar",
+    "animar": "animar",
+    "alentar": "animar",
+    "agradecer": "agradecer",
+    "dargracias": "agradecer",
+    "disculparse": "disculparse",
+    "pedirdisculpas": "disculparse",
+    "aplaudir": "aplaudir",
+    "sonreir": "sonreir",
+    "guinar": "guinar",
+    "cantar": "cantar",
+    "cocinar": "cocinar",
+    "compartir": "compartir",
+    "arropar": "arropar",
+    "peinar": "peinar",
+    "sorprender": "sorprender",
+    "brindar": "brindar",
+    "dedicar": "dedicar",
+    "rescatar": "rescatar",
+    "salvar": "rescatar",
+    "bromear": "bromear",
+    "masajear": "masajear",
+    "acurrucar": "acurrucar",
+    "despeinar": "despeinar",
+    "despedir": "despedir",
+    "deciradios": "despedir",
+    "recibir": "recibir",
+    "darbienvenida": "recibir",
+}
+
+
+def test_new_interactions_are_registered_and_route_to_their_canonical_actions():
+    assert all(SOCIAL_ACTION_COMMANDS[alias] == action for alias, action in NEW_INTERACTIONS.items())
+    bot = object.__new__(StellaBot)
+    bot.settings = SimpleNamespace(command_prefix="!")
+    called = []
+
+    async def capture(room_id, uid, name, args, message):
+        called.append((message["_stella_social_action"], args))
+
+    bot._social_action = capture
+    bot._mentioned_user = lambda _message: None
+
+    async def scenario():
+        for alias in NEW_INTERACTIONS:
+            await bot._command("room", "member", "Miembro", f"{alias} @Destino", {})
+
+    asyncio.run(scenario())
+    assert called == [(action, "@Destino") for action in NEW_INTERACTIONS.values()]
+
+
+def test_every_new_interaction_has_a_specific_response_and_reply_target():
+    bot = object.__new__(StellaBot)
+    bot.settings = SimpleNamespace(command_prefix="!")
+    bot._mentioned_user = lambda _message: None
+    replies = []
+
+    async def reply(room_id, content, message):
+        replies.append(content)
+
+    bot._reply = reply
+
+    async def scenario():
+        for action in sorted(set(NEW_INTERACTIONS.values())):
+            message = {"_stella_social_action": action}
+            await bot._social_action("room", "member", "Miembro", "@Destino", message)
+
+    asyncio.run(scenario())
+    assert len(replies) == len(set(NEW_INTERACTIONS.values()))
+    assert all("@Destino" in response for response in replies)
+    assert all("comparte un momento" not in response for response in replies)
+
+
+def test_new_social_commands_appear_in_public_help_catalogue():
+    from stella.help import build_commands_help_text, filter_commands_help_text
+
+    help_text = filter_commands_help_text(build_commands_help_text("!"), "social")
+    for command in (
+        "!tomarmano", "!pasear", "!escuchar", "!animar", "!agradecer",
+        "!disculparse", "!aplaudir", "!sonreir", "!guinar", "!cantar",
+        "!cocinar", "!compartir", "!arropar", "!peinar", "!sorprender",
+        "!brindar", "!dedicar", "!rescatar", "!bromear", "!masajear",
+        "!acurrucar", "!despeinar", "!despedir", "!recibir",
+    ):
+        assert command in help_text
