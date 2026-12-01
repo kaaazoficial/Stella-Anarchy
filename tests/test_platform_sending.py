@@ -371,7 +371,9 @@ def test_send_message_stops_remaining_chunks_after_non_rate_limit_failure(monkey
     asyncio.run(scenario())
 
 def test_error_metadata_extracts_safe_code_fields_and_request_id():
-    metadata = AnarchyClient._extract_error_metadata(
+    from stella.platform import _extract_error_metadata
+
+    metadata = _extract_error_metadata(
         {
             "error": {
                 "code": "invalid_payload",
