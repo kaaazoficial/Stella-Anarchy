@@ -20,6 +20,73 @@ log = logging.getLogger("stella.platform")
 # Keep a safety margin below Anarchy's 2,000-character message ceiling.
 MAX_MESSAGE_CHARS = 1900
 
+_SAFE_API_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+_SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\\[\\]-]{1,80}$")
+_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+
+
+def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
+    """Extract safe machine-readable details without logging chat content.
+
+    API error messages can echo user-supplied text, so only codes, field names
+    and request identifiers are returned for operational logs.
+    """
+    if not isinstance(data, dict):
+        data = {}
+    error = data.get("error")
+    objects = [data]
+    if isinstance(error, dict):
+        objects.append(error)
+    code = ""
+    fields: set[str] = set()
+    for item in objects:
+        for key in ("code", "errorCode", "error_code", "type"):
+            value = item.get(key)
+            candidate = str(value).strip() if isinstance(value, (str, int)) else ""
+            if candidate and _SAFE_API_CODE.fullmatch(candidate):
+                code = candidate
+                break
+        for key in ("field", "path", "param", "parameter"):
+            value = item.get(key)
+            candidate = str(value).strip() if isinstance(value, str) else ""
+            if candidate and _SAFE_API_FIELD.fullmatch(candidate):
+                fields.add(candidate)
+        for key in ("errors", "details", "validationErrors", "validation_errors"):
+            nested = item.get(key)
+            if isinstance(nested, dict):
+                candidates = nested.keys()
+            elif isinstance(nested, list):
+                candidates = (
+                    entry.get("field") or entry.get("path") or entry.get("param")
+                    for entry in nested if isinstance(entry, dict)
+                )
+            else:
+                candidates = ()
+            for value in candidates:
+                candidate = str(value or "").strip()
+                if _SAFE_API_FIELD.fullmatch(candidate):
+                    fields.add(candidate)
+        if code:
+            break
+    request_id = ""
+    for header in ("x-request-id", "request-id", "x-correlation-id", "cf-ray"):
+        try:
+            value = headers.get(header)
+        except (AttributeError, TypeError):
+            value = None
+        candidate = str(value or "").strip()
+        if candidate and _SAFE_REQUEST_ID.fullmatch(candidate):
+            request_id = candidate
+            break
+    metadata: dict[str, Any] = {}
+    if code:
+        metadata["error_code"] = code
+    if fields:
+        metadata["error_fields"] = sorted(fields)[:8]
+    if request_id:
+        metadata["request_id"] = request_id
+    return metadata
+
 
 def split_message_content(content: str, max_chars: int = MAX_MESSAGE_CHARS) -> list[str]:
     """Split normalized chat text into complete, ordered chunks without data loss.
@@ -97,15 +164,25 @@ class AnarchyClient:
                 data = response.json()
             except ValueError:
                 data = {"message": response.text[:500]}
-            return {
+            result = {
                 "ok": response.is_success,
                 "status": response.status_code,
                 "data": data,
                 "retry_after": response.headers.get("retry-after"),
             }
+            if not response.is_success:
+                result.update(_extract_error_metadata(data, response.headers))
+            return result
         except httpx.HTTPError as exc:
-            log.warning("Anarchy API request failed: %s", type(exc).__name__)
-            return {"ok": False, "status": 502, "data": {}}
+            error_type = type(exc).__name__
+            log.warning("Anarchy API request failed: %s", error_type)
+            return {
+                "ok": False,
+                "status": 502,
+                "data": {},
+                "error_code": "transport_error",
+                "error_type": error_type,
+            }
 
     async def upload_bytes(
         self, path: str, content: bytes, content_type: str
@@ -356,10 +433,16 @@ class AnarchyClient:
                 if int(result.get("status") or 0) != 429:
                     log.error(
                         "Anarchy rejected message block %s/%s (HTTP %s); "
-                        "remaining blocks were not sent.",
+                        "api_code=%s api_fields=%s request_id=%s. "
+                        "Remaining blocks were not sent; non-429 POSTs are not "
+                        "retried because the API does not expose an idempotency "
+                        "contract and a retry could duplicate a delivered message.",
                         index + 1,
                         len(chunks),
                         result.get("status"),
+                        result.get("error_code", "-"),
+                        ",".join(result.get("error_fields") or []) or "-",
+                        result.get("request_id", "-"),
                     )
                     return False, None
 
