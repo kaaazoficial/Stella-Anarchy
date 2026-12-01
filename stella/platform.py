@@ -150,16 +150,48 @@ class AnarchyClient:
         if not self.token:
             log.error("ANARCHY_BOT_TOKEN is not configured.")
             return {"ok": False, "status": 503, "data": {}}
-        try:
-            response = await self._client.request(
-                method,
-                f"{self.api_base}{path}",
-                headers={
-                    "Authorization": f"Bot {self.token}",
-                    "Accept": "application/json",
-                },
-                json=json_body,
-            )
+
+        normalized_method = str(method or "").strip().upper()
+        # Only retry idempotent reads. Replaying POST/PATCH/DELETE after a
+        # timeout could duplicate a message or repeat a destructive action.
+        retryable_read = normalized_method in {"GET", "HEAD", "OPTIONS"}
+        max_attempts = 2 if retryable_read else 1
+        retryable_statuses = {408, 425, 429, 500, 502, 503, 504}
+
+        for attempt in range(max_attempts):
+            try:
+                response = await self._client.request(
+                    normalized_method,
+                    f"{self.api_base}{path}",
+                    headers={
+                        "Authorization": f"Bot {self.token}",
+                        "Accept": "application/json",
+                    },
+                    json=json_body,
+                )
+            except httpx.HTTPError as exc:
+                if (
+                    retryable_read
+                    and attempt + 1 < max_attempts
+                    and isinstance(exc, httpx.TransportError)
+                ):
+                    log.debug(
+                        "Retrying transient Anarchy read after %s.",
+                        type(exc).__name__,
+                    )
+                    await asyncio.sleep(0.5)
+                    continue
+
+                error_type = type(exc).__name__
+                log.warning("Anarchy API request failed: %s", error_type)
+                return {
+                    "ok": False,
+                    "status": 502,
+                    "data": {},
+                    "error_code": "transport_error",
+                    "error_type": error_type,
+                }
+
             try:
                 data = response.json()
             except ValueError:
@@ -172,17 +204,33 @@ class AnarchyClient:
             }
             if not response.is_success:
                 result.update(_extract_error_metadata(data, response.headers))
+
+            if (
+                retryable_read
+                and response.status_code in retryable_statuses
+                and attempt + 1 < max_attempts
+            ):
+                delay = 0.5
+                if response.status_code == 429:
+                    delay = self._retry_after_seconds(
+                        response.headers.get("retry-after"), delay
+                    )
+                    # Do not hold a webhook/read request for a long rate-limit
+                    # window; return the original response so callers can
+                    # surface or handle its Retry-After value.
+                    if delay > 4.0:
+                        return result
+                log.debug(
+                    "Retrying transient Anarchy read after HTTP %s.",
+                    response.status_code,
+                )
+                await asyncio.sleep(delay)
+                continue
+
             return result
-        except httpx.HTTPError as exc:
-            error_type = type(exc).__name__
-            log.warning("Anarchy API request failed: %s", error_type)
-            return {
-                "ok": False,
-                "status": 502,
-                "data": {},
-                "error_code": "transport_error",
-                "error_type": error_type,
-            }
+
+        # The loop always returns the final response or transport failure.
+        return {"ok": False, "status": 502, "data": {}, "error_code": "retry_exhausted"}
 
     async def upload_bytes(
         self, path: str, content: bytes, content_type: str
