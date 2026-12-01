@@ -71,6 +71,31 @@ SOCIAL_ACTION_COMMANDS = {
     "reganar": "reganar", "admirar": "admirar", "apoyar": "apoyar",
     "dormir": "dormir", "ignorar": "ignorar", "mirar": "mirar",
     "invitar": "invitar",
+    # New social and roleplay interactions. Aliases share one response catalogue.
+    "tomarmano": "tomarmano", "tomarlamano": "tomarmano", "agarrarlamano": "tomarmano",
+    "pasear": "pasear", "paseo": "pasear", "caminar": "pasear",
+    "escuchar": "escuchar", "oír": "escuchar", "oir": "escuchar",
+    "animar": "animar", "alentar": "animar",
+    "agradecer": "agradecer", "dargracias": "agradecer",
+    "disculparse": "disculparse", "pedirdisculpas": "disculparse",
+    "aplaudir": "aplaudir", "aplausos": "aplaudir",
+    "sonreir": "sonreir", "sonrisa": "sonreir",
+    "guinar": "guinar", "guiñar": "guinar",
+    "cantar": "cantar",
+    "cocinar": "cocinar",
+    "compartir": "compartir",
+    "arropar": "arropar", "tapar": "arropar",
+    "peinar": "peinar", "peinarse": "peinar",
+    "sorprender": "sorprender", "sorpresa": "sorprender",
+    "brindar": "brindar",
+    "dedicar": "dedicar",
+    "rescatar": "rescatar", "salvar": "rescatar",
+    "bromear": "bromear", "broma": "bromear",
+    "masajear": "masajear", "masaje": "masajear",
+    "acurrucar": "acurrucar",
+    "despeinar": "despeinar",
+    "despedir": "despedir", "deciradios": "despedir",
+    "recibir": "recibir", "darbienvenida": "recibir",
 }
 
 def _social_interval(name: str, default: float, minimum: float, maximum: float) -> float:
@@ -3468,15 +3493,17 @@ class StellaBot:
             message,
         )
     async def _interaction_help(self, room_id, uid, name, args, message):
+        prefix = getattr(self.settings, "command_prefix", "!") or "!"
         await self._reply(
             room_id,
-            "INTERACCIONES SOCIALES\n"
-            "Afecto: !abrazo, !beso, !acariciar, !mimar\n"
-            "Físicas: !patada, !golpe, !cachetada, !morder, !empujar\n"
-            "Apoyo: !consolar, !felicitar, !saludar, !proteger, !ayudar, !apoyar\n"
-            "Sociales: !bailar, !cosquillas, !chocar, !acompañar\n"
-            "Otras: !asustar, !curar, !cargar, !regañar, !admirar, !dormir, !ignorar, !mirar, !invitar, !regalar\n"
-            "Uso: !abrazo @usuario",
+            "✦ INTERACCIONES SOCIALES ✦\\n"
+            "Afecto: abrazo, beso, acariciar, mimar, acurrucar, tomar mano, arropar, masajear.\\n"
+            "Apoyo: consolar, escuchar, animar, apoyar, ayudar, proteger, rescatar, curar.\\n"
+            "Juego: patada, golpe, cachetada, morder, empujar, despeinar, cosquillas, asustar, bromear.\\n"
+            "Sociales: saludar, recibir, despedir, pasear, bailar, chocar, invitar, compartir, regalar.\\n"
+            "Creativas: cantar, cocinar, dedicar, sorprender, brindar, aplaudir, sonreír, guiñar, peinar.\\n"
+            "Gestos: agradecer, disculparse, felicitar, admirar, regañar, mirar, ignorar, dormir, cargar.\\n"
+            f"Uso: {prefix}abrazo @usuario. También puedes responder al mensaje de alguien sin escribir su nombre.",
             message,
         )
 
@@ -3639,6 +3666,131 @@ class StellaBot:
                 "🎟️ {name} invita a {target} a pasar un buen rato.",
                 "🥳 {name} propone a {target} hacer algo en compañía.",
                 "🌟 {name} se acerca a {target} con una invitación especial.",
+            ),
+            "regalar": (
+                "🎁 {name} prepara un detalle para {target}.",
+                "💝 {name} sorprende a {target} con un obsequio.",
+                "🌷 {name} entrega a {target} un regalo elegido con cariño.",
+            ),
+            "tomarmano": (
+                "🤝 {name} extiende la mano y toma suavemente la de {target}.",
+                "🫶 {name} entrelaza sus dedos con los de {target}.",
+                "✨ {name} ofrece su mano a {target} para acompañarle.",
+            ),
+            "pasear": (
+                "🌿 {name} invita a {target} a dar un paseo tranquilo.",
+                "🚶 {name} comienza a caminar junto a {target}, sin prisa.",
+                "🌤️ {name} propone a {target} salir a despejarse un rato.",
+            ),
+            "escuchar": (
+                "🎧 {name} presta toda su atención a {target} y le escucha.",
+                "🤍 {name} deja lo que está haciendo para escuchar a {target}.",
+                "🫂 {name} le da espacio a {target} para hablar sin interrupciones.",
+            ),
+            "animar": (
+                "🌟 {name} anima a {target} a no rendirse.",
+                "💪 {name} recuerda a {target} todo lo que ya ha superado.",
+                "✨ {name} le dedica unas palabras de ánimo a {target}.",
+            ),
+            "agradecer": (
+                "💐 {name} le da las gracias a {target} por el gesto.",
+                "🤍 {name} expresa a {target} lo mucho que aprecia su ayuda.",
+                "✨ {name} mira a {target} con gratitud y le dedica una sonrisa.",
+            ),
+            "disculparse": (
+                "🕊️ {name} se acerca a {target} y le ofrece una disculpa sincera.",
+                "🤍 {name} reconoce su error y le pide disculpas a {target}.",
+                "🌿 {name} intenta arreglar las cosas y se disculpa con {target}.",
+            ),
+            "aplaudir": (
+                "👏 {name} aplaude con entusiasmo a {target}.",
+                "🏅 {name} reconoce el esfuerzo de {target} con un aplauso.",
+                "✨ {name} dedica una ronda de aplausos a {target}.",
+            ),
+            "sonreir": (
+                "😊 {name} le dedica una sonrisa cálida a {target}.",
+                "🌸 {name} sonríe al encontrarse con {target}.",
+                "✨ {name} esboza una sonrisa cómplice para {target}.",
+            ),
+            "guinar": (
+                "😉 {name} le guiña un ojo a {target}.",
+                "😼 {name} acompaña su saludo con un guiño dirigido a {target}.",
+                "✨ {name} mira a {target} y le dedica un guiño amistoso.",
+            ),
+            "cantar": (
+                "🎶 {name} canta una pequeña melodía para {target}.",
+                "🎤 {name} improvisa una canción y se la dedica a {target}.",
+                "🌙 {name} entona una melodía suave para {target}.",
+            ),
+            "cocinar": (
+                "🍲 {name} prepara algo rico para compartir con {target}.",
+                "🥣 {name} se pone a cocinar y reserva una porción para {target}.",
+                "👩‍🍳 {name} prepara con cuidado un plato para {target}.",
+            ),
+            "compartir": (
+                "🍰 {name} comparte un pequeño detalle con {target}.",
+                "🤝 {name} ofrece a {target} compartir lo que tiene.",
+                "✨ {name} acerca algo para disfrutarlo en compañía de {target}.",
+            ),
+            "arropar": (
+                "🧣 {name} coloca una manta sobre los hombros de {target}.",
+                "🌙 {name} arropa a {target} para que esté más cómodo.",
+                "🧸 {name} acomoda la manta y procura que {target} no pase frío.",
+            ),
+            "peinar": (
+                "💇 {name} acomoda con cuidado el cabello de {target}.",
+                "🌷 {name} peina suavemente a {target}.",
+                "✨ {name} arregla un mechón rebelde del cabello de {target}.",
+            ),
+            "sorprender": (
+                "🎉 {name} prepara una sorpresa para {target}.",
+                "🎁 {name} aparece con un detalle inesperado para {target}.",
+                "✨ {name} organiza algo especial para tomar desprevenido a {target}.",
+            ),
+            "brindar": (
+                "🥂 {name} levanta su copa y brinda junto a {target}.",
+                "🍹 {name} propone a {target} un brindis por el momento.",
+                "✨ {name} celebra el momento con un brindis compartido con {target}.",
+            ),
+            "dedicar": (
+                "💌 {name} dedica unas palabras especiales a {target}.",
+                "🎵 {name} le dedica a {target} algo que le recuerda a esa persona.",
+                "🌹 {name} reserva un pequeño gesto especial para {target}.",
+            ),
+            "rescatar": (
+                "🛟 {name} acude rápidamente para ayudar a {target}.",
+                "⚔️ {name} llega justo a tiempo para sacar a {target} del apuro.",
+                "🤝 {name} ayuda a {target} a ponerse a salvo.",
+            ),
+            "bromear": (
+                "😄 {name} intenta sacarle una risa a {target} con una broma.",
+                "🤭 {name} le juega una pequeña broma a {target}.",
+                "😼 {name} suelta un comentario juguetón para hacer reír a {target}.",
+            ),
+            "masajear": (
+                "💆 {name} ofrece a {target} un masaje relajante en los hombros.",
+                "🌿 {name} masajea suavemente los hombros de {target}.",
+                "🫶 {name} intenta aliviar la tensión de {target} con un masaje.",
+            ),
+            "acurrucar": (
+                "🧸 {name} se acurruca junto a {target} para compartir calor.",
+                "🤍 {name} invita a {target} a acomodarse a su lado.",
+                "🌙 {name} se acomoda junto a {target} en un abrazo acogedor.",
+            ),
+            "despeinar": (
+                "😼 {name} despeina juguetonamente a {target}.",
+                "🌪️ {name} revuelve con cuidado el cabello de {target}.",
+                "😂 {name} le deja a {target} el cabello hecho un pequeño desastre.",
+            ),
+            "despedir": (
+                "👋 {name} se despide de {target} con una sonrisa.",
+                "🌙 {name} desea a {target} un buen camino y le dice hasta pronto.",
+                "🤍 {name} le dedica una despedida afectuosa a {target}.",
+            ),
+            "recibir": (
+                "🌟 {name} recibe a {target} con una cálida bienvenida.",
+                "👋 {name} se acerca para darle la bienvenida a {target}.",
+                "🎉 {name} celebra la llegada de {target}.",
             ),
         }
         variants = responses.get(
