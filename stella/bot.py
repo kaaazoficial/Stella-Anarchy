@@ -2121,6 +2121,7 @@ class StellaBot:
             "encuesta": self._poll, "poll": self._poll,
             "evento": self._event, "eventos": self._event, "event": self._event,
             "actividad": self._activity,
+            "notificaciones": self._notifications, "avisos": self._notifications,
             "respuesta": self._auto_reply, "respuestas": self._auto_reply,
             "traducir": self._translate, "translate": self._translate,
             "ia": self._ai, "asistente": self._ai, "memoria": self._vector_memory_command,
@@ -2480,7 +2481,7 @@ class StellaBot:
                 return
             lines = [f"🎶 PLAYLIST · {rest}"]
             lines.extend(f"{i}. {t['title']} — {t['creator']} · {t['license']}" for i, t in enumerate(tracks, 1))
-            await self._reply(room_id, "\n".join(lines), message)
+            await self._reply(room_id, chr(10).join(lines), message)
             return
         if action in {"borrar", "eliminar", "delete"}:
             ok = self.store.delete_playlist(room_id, uid, rest)
@@ -3347,6 +3348,13 @@ class StellaBot:
         if result == "ok":
             balance = await asyncio.to_thread(self.store.points_balance, uid)
             response = labels["ok"] + f"\nTu saldo disponible: {balance} puntos."
+            notify = getattr(self.store, "create_notification", None)
+            if callable(notify):
+                notify(
+                    room_id, target[0], "payment", "Recibiste una transferencia",
+                    f"{name[:80]} te transfirió {amount} puntos.",
+                    dedupe_key=f"payment:{operation_id or time.time_ns()}",
+                )
         else:
             response = labels.get(result, "No pude completar la transferencia. No se descontaron puntos.")
         await self._reply(room_id, response, message)
@@ -4248,6 +4256,43 @@ class StellaBot:
             await self._reply(room_id, labels.get(result, "No pude cerrar el evento."), message)
         else:
             await self._reply(room_id, f"Uso: {self.settings.command_prefix}evento crear|lista|apuntarse|cerrar ...", message)
+
+    async def _notifications(self, room_id, uid, name, args, message):
+        """Personal inbox scoped to the current room; no private platform delivery."""
+        parts = str(args or "").strip().split(maxsplit=1)
+        action = parts[0].casefold() if parts else "lista"
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if action in {"leer", "lista", "listar", "list", "nuevas", "no_leidas", "no-leidas", "todas", "todo"}:
+            unread = action not in {"todas", "todo"}
+            rows = self.store.list_notifications(room_id, uid, unread_only=unread, limit=10)
+            if not rows:
+                await self._reply(room_id, "No tienes avisos pendientes en esta sala.", message)
+                return
+            lines = ["✦ TU BANDEJA DE NOTIFICACIONES ✦"]
+            for item in rows:
+                stamp = datetime.fromtimestamp(float(item["created_at"]), timezone.utc).astimezone().strftime("%d-%m %H:%M")
+                lines.append(f"#{item['id']} · {item['title']}\n{item['body']} · {stamp}")
+            lines.append(f"Marca los avisos como leídos con {self.settings.command_prefix}notificaciones marcar.")
+            await self._reply(room_id, "\\n".join(lines), message)
+        elif action in {"marcar", "leidas", "leídos", "leidos", "read"}:
+            ids = None
+            if rest:
+                try:
+                    ids = [int(value) for value in rest.replace(",", " ").split()[:20]]
+                except ValueError:
+                    await self._reply(room_id, "Indica IDs numéricos o usa !notificaciones marcar para marcar todos.", message)
+                    return
+            count = self.store.mark_notifications_read(room_id, uid, ids)
+            await self._reply(room_id, f"Marqué {count} aviso(s) como leído(s).", message)
+        elif action in {"borrar", "limpiar", "vaciar", "clear"}:
+            count = self.store.clear_notifications(room_id, uid)
+            await self._reply(room_id, f"Eliminé {count} aviso(s) de tu bandeja en esta sala.", message)
+        else:
+            await self._reply(
+                room_id,
+                f"Uso: {self.settings.command_prefix}notificaciones [lista|marcar [IDs]|borrar].",
+                message,
+            )
 
     async def _activity(self, room_id, uid, name, args, message):
         period = args.casefold().strip()

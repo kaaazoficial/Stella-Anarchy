@@ -16,6 +16,7 @@ Stella is an independent Python bot for Anarchy Apps. It has its own codebase, c
 - Polls with voting, vote changes, results and closure: `!encuesta crear|votar|resultados|cerrar|lista`.
 - Community events with date/time, location, RSVPs and closure: `!evento crear|lista|apuntarse|cerrar`.
 - Aggregate activity reports for administrators: `!actividad`.
+- Personal notification inbox, isolated by room and UID: `!notificaciones lista|todas|marcar [IDs]|borrar`. It records incoming point transfers and new event RSVPs for event creators; it does not send private messages or rely on undocumented Anarchy notification APIs. Inbox entries expire after 30 days.
 - Exact-match automatic replies, configured by administrators: `!respuesta añadir|quitar|lista`.
 - Preliminary link inspection: `!analizar`, with domain, redirect-format, suspicious-TLD and adult-content signals. It is heuristic, not an antivirus verdict.
 - Multimedia search: `!multimedia imagen|video|audio`, `!imagen`, `!video`, and `!audio` using Wikimedia Commons and Internet Archive. Image results include license attribution where available.
@@ -48,6 +49,7 @@ SQLite stores only data required by existing community features:
 - Daily reward/work cooldowns and personal music playlists: removed when the associated account reaches the 90-day inactivity limit.
 - Moderation warnings: 90 days.
 - Aggregate daily activity counts: 7 days.
+- Personal inbox notifications: 30 days.
 - Polls and voter identifiers: 30 days after poll creation.
 - Events and attendee identifiers: 30 days after the event date.
 - Room settings and automatic-reply rules: retained as community configuration until deleted or the database is removed.

@@ -23,6 +23,7 @@ def _sections(p: str):
         ("2. SOCIAL Y PERFILES", [
             f"▸ {p}perfil [@usuario] · {p}bio <texto|-> · {p}miestado <texto|->.",
             f"▸ {p}actividad [hoy|semana] · {p}afinidad|amistad @usuario · {p}interaccion @usuario.",
+            f"▸ {p}notificaciones [lista|todas|marcar [IDs]|borrar] — Bandeja personal de avisos de esta sala.",
             f"▸ Afecto: {p}abrazo|abrazar · {p}beso|besar · {p}acariciar · {p}mimar · {p}consolar · {p}felicitar · {p}saludar.",
             f"▸ Físicas: {p}patada|patear · {p}golpe|golpear · {p}cachetada|abofetear · {p}morder · {p}empujar · {p}cargar.",
             f"▸ Sociales: {p}proteger · {p}bailar · {p}cosquillas · {p}chocar · {p}ayudar · {p}apoyar · {p}acompañar.",
