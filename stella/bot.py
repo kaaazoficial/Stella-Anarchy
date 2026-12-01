@@ -37,7 +37,7 @@ from stella.help import (
 )
 from stella.identity import extract_stella_call, detect_affectionate_expression
 from stella.nexus import interpret_natural_request
-from stella.matching import suggest_command
+from stella.matching import normalize_command_name, suggest_command
 from stella.spelling import detect_spanish_spelling_issues
 from stella.anarchy_events import update_voice_room_event, clear_voice_room, format_voice_state
 from stella.text import format_stella_text
@@ -1790,13 +1790,33 @@ class StellaBot:
                 vector_memory.index_message(room_id, uid, name, content), label="vector-index"
             )
 
+        if prefix:
+            command_handled = await self._command(
+                room_id, uid, name, request_text[len(prefix):].strip(), message
+            )
+            # Only a registered command or a high-confidence typo consumes
+            # the prefixed message. Emotes such as "-darle papitas-" and
+            # "/tomar su taza..." stay ordinary chat, not command errors.
+            if command_handled is not False:
+                return
+            prefix = None
+            explicitly_addressed = bool(
+                direct_call is not None or mentioned or replied
+                or prefixed_named_call is not None or owner_control_request
+            )
+            if not explicitly_addressed:
+                return
+            request_text = (
+                direct_call if direct_call is not None
+                else prefixed_named_call.group(1).strip()
+                if prefixed_named_call else command_content
+            )
+            addressed = True
+
         if not addressed:
             # Stella never initiates or joins ordinary room conversations.
             return
 
-        if prefix:
-            await self._command(room_id, uid, name, request_text[len(prefix):].strip(), message)
-            return
         if self._is_silence_request(request_text):
             if self._is_owner(uid):
                 await self._silence_chat(room_id, uid, name, "", message)
@@ -2152,11 +2172,14 @@ class StellaBot:
 
     async def _command(
         self, room_id: str, uid: str, name: str, raw: str, message: dict[str, Any]
-    ) -> None:
+    ) -> bool:
         if not raw:
             return
         parts = raw.split(maxsplit=1)
-        command = parts[0].casefold().translate(str.maketrans("áéíóúüñ", "aeiouun"))
+        # Normalize the command token independently from its arguments. This
+        # accepts harmless trailing punctuation such as /pasear. without
+        # interpreting punctuation elsewhere in the message as a command.
+        command = normalize_command_name(parts[0])
         args = parts[1].strip() if len(parts) > 1 else ""
         # Accept the spaced spelling users naturally type as well.
         if command == "regalar" and args.casefold().startswith("puntos"):
@@ -2169,7 +2192,7 @@ class StellaBot:
         # This runs before reply-target resolution or any balance/store operation.
         if economy_command_blocked(room_id, command):
             await self._reply(room_id, "La economía está desactivada en esta sala.", message)
-            return
+            return True
 
         routes = {
             "ayuda": self._help_command, "help": self._help_command, "comandos": self._help_command, "menu": self._help_command,
@@ -2313,7 +2336,7 @@ class StellaBot:
         if command in social_actions:
             message["_stella_social_action"] = SOCIAL_ACTION_COMMANDS.get(command, command)
             await self._social_action(room_id, uid, name, args, message)
-            return
+            return True
         handler = routes.get(command)
         if command in _PRIVATE_ADMIN_COMMANDS:
             authorized = self._is_admin(uid)
@@ -2328,11 +2351,14 @@ class StellaBot:
             if suggestion:
                 prefix = self.settings.command_prefix
                 await self._reply(room_id, f"No reconozco {prefix}{command}. ¿Quisiste decir {prefix}{suggestion[0]}? No ejecutaré la sugerencia automáticamente.", message)
-            else:
-                await self._reply(room_id, f"No reconozco ese comando. Usa {self.settings.command_prefix}ayuda.", message)
-            return
+                return True
+            # A leading !, - or / is not enough to turn roleplay or ordinary
+            # text into a command. Unknown, low-confidence tokens are ignored.
+            # Only an explicit, high-confidence typo gets a suggestion.
+            return False
         message["_stella_command"] = command
         await handler(room_id, uid, name, args, message)
+        return True
 
     async def _calculate(self, room_id, uid, name, args, message):
         try:

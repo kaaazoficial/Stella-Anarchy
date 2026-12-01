@@ -371,7 +371,9 @@ def test_send_message_stops_remaining_chunks_after_non_rate_limit_failure(monkey
     asyncio.run(scenario())
 
 def test_error_metadata_extracts_safe_code_fields_and_request_id():
-    metadata = AnarchyClient._extract_error_metadata(
+    from stella.platform import _extract_error_metadata
+
+    metadata = _extract_error_metadata(
         {
             "error": {
                 "code": "invalid_payload",
@@ -434,3 +436,47 @@ def test_send_message_logs_api_diagnostics_without_chat_content(monkeypatch, cap
     assert "buttons" in caplog.text
     assert "req-400-abc" in caplog.text
     assert "CHAT-CONTENT-MUST-NOT-ENTER-LOGS" not in caplog.text
+
+def test_send_message_drops_non_numeric_reply_id_without_rejecting_message(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": True, "status": 200, "data": {"message": {"messageId": "out-1"}}},
+        ])
+
+        result = await client.send_message("room", "Respuesta válida", reply_id="opaque-id")
+
+        assert result is True
+        assert calls[0][2] == {"content": "Respuesta válida"}
+
+    asyncio.run(scenario())
+
+
+def test_send_message_keeps_numeric_reply_id(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": True, "status": 200, "data": {}},
+        ])
+
+        result = await client.send_message("room", "Respuesta", reply_id=90210)
+
+        assert result is True
+        assert calls[0][2] == {"content": "Respuesta", "replyMessageId": "90210"}
+
+    asyncio.run(scenario())
+
+
+def test_send_message_refuses_empty_content_without_calling_anarchy():
+    async def scenario():
+        client, calls = _client_with_responses([])
+        assert await client.send_message("room", "   ") is False
+        assert calls == []
+
+    asyncio.run(scenario())

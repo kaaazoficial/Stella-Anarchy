@@ -21,7 +21,7 @@ log = logging.getLogger("stella.platform")
 MAX_MESSAGE_CHARS = 1900
 
 _SAFE_API_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-_SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\\[\\]-]{1,80}$")
+_SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,80}$")
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
 
 
@@ -338,8 +338,11 @@ class AnarchyClient:
         return_message_id: bool = False,
     ) -> bool | str:
         """Send one message or split long text into ordered, rate-limited blocks."""
-        room_id = str(thread_id)
+        room_id = str(thread_id or "").strip()
         chunks = split_message_content(content)
+        if not room_id or not chunks or any(not chunk.strip() for chunk in chunks):
+            log.warning("Refusing an empty Anarchy message or room identifier.")
+            return False
         if buttons is not None:
             if len(buttons) > 5 or any(
                 not isinstance(button, dict)
@@ -359,8 +362,17 @@ class AnarchyClient:
         async def send_chunk(index: int, chunk: str) -> tuple[bool, str | None]:
             chunk_reply_id = reply_id if index == 0 else None
             body: dict[str, Any] = {"content": chunk}
-            if chunk_reply_id:
-                body["replyMessageId"] = chunk_reply_id
+            if chunk_reply_id is not None:
+                normalized_reply_id = str(chunk_reply_id).strip()
+                # The message-read route only accepts numeric Anarchy message
+                # IDs. Never let an opaque/malformed webhook value invalidate
+                # an otherwise valid send; simply post it without a reply link.
+                if normalized_reply_id.isdigit():
+                    chunk_reply_id = normalized_reply_id
+                    body["replyMessageId"] = normalized_reply_id
+                else:
+                    log.warning("Skipping invalid Anarchy reply reference (non-numeric message ID).")
+                    chunk_reply_id = None
             # Buttons belong to the final block so their message ID points to
             # the completed response, not to an intermediate fragment.
             if normalized_buttons is not None and index == len(chunks) - 1:
@@ -434,6 +446,7 @@ class AnarchyClient:
                     log.error(
                         "Anarchy rejected message block %s/%s (HTTP %s); "
                         "api_code=%s api_fields=%s request_id=%s. "
+                        "reply_ref=%s buttons=%s content_chars=%s. "
                         "Remaining blocks were not sent; non-429 POSTs are not "
                         "retried because the API does not expose an idempotency "
                         "contract and a retry could duplicate a delivered message.",
@@ -443,6 +456,9 @@ class AnarchyClient:
                         result.get("error_code", "-"),
                         ",".join(result.get("error_fields") or []) or "-",
                         result.get("request_id", "-"),
+                        bool(body.get("replyMessageId")),
+                        len(body.get("buttons") or []),
+                        len(chunk),
                     )
                     return False, None
 
