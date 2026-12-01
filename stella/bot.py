@@ -116,10 +116,8 @@ SOCIAL_ACTION_COMMANDS = {
 
 # Only intimate or notably close-contact interactions ask for explicit consent.
 # Friendly gestures, greetings, jokes and ordinary social actions execute normally.
-CONSENT_REQUIRED_SOCIAL_ACTIONS = frozenset({
-    "beso", "morder", "acariciar", "mimar", "tomarmano",
-    "masajear", "acurrucar",
-})
+CONSENT_REQUIRED_SOCIAL_ACTIONS = frozenset({"beso", "abrazo"})
+SOCIAL_COUNTER_ACTIONS = frozenset({"golpe", "patada", "cachetada"})
 SOCIAL_INTERACTION_TTL_SECONDS = 300
 MAX_PENDING_SOCIAL_INTERACTIONS = 1000
 
@@ -1444,6 +1442,38 @@ class StellaBot:
         await self._reply(room_id, content, message)
 
     async def handle_event(self, event: dict[str, Any]) -> None:
+        # Current bot API delivers button presses as component_click with the
+        # message/user/component fields nested under data. Keep legacy event
+        # compatibility for existing message and voice integrations.
+        payload = event.get("data") if isinstance(event.get("data"), dict) else {}
+        raw_type = str(event.get("type") or "").strip().casefold()
+        if raw_type == "component_click":
+            event = {
+                **event,
+                "type": "interaction",
+                "thread_id": payload.get("thread_id") or payload.get("threadId"),
+                "message_id": payload.get("message_id") or payload.get("messageId"),
+                "button_id": payload.get("component_id") or payload.get("componentId"),
+                "user": payload.get("user") or {},
+                "event_id": event.get("id"),
+            }
+        elif raw_type == "command":
+            # Commands use the same event pipeline as legacy message events.
+            author = payload.get("author") or {}
+            event = {
+                **event,
+                "type": "message",
+                "thread_id": payload.get("thread_id") or payload.get("threadId"),
+                "message": {
+                    **payload,
+                    "messageId": payload.get("message_id") or payload.get("messageId"),
+                    "author": {
+                        **author,
+                        "uid": author.get("id") or author.get("uid"),
+                        "nickname": author.get("nickname") or author.get("display_name"),
+                    },
+                },
+            }
         event_type = str(event.get("type") or "").strip().casefold()
         room_id = str(event.get("threadId") or event.get("thread_id") or "").strip()
         if not room_id:
@@ -3873,9 +3903,9 @@ class StellaBot:
             target_label = "@" + target_name
             rendered = selected.format(name=name, target=target_label)
             reply_id = message.get("messageId") or message.get("id")
-            buttons = [
-                {"id": "social_accept", "label": "ACEPTAR"},
-                {"id": "social_reject", "label": "RECHAZAR"},
+            components = [
+                {"type": "button", "id": "social_accept", "label": "ACEPTAR", "style": "primary"},
+                {"type": "button", "id": "social_reject", "label": "RECHAZAR", "style": "danger"},
             ]
             sent_id = await self.platform.send_message(
                 str(room_id),
@@ -3884,7 +3914,7 @@ class StellaBot:
                     "¿Aceptas?"
                 ),
                 reply_id=str(reply_id) if reply_id else None,
-                buttons=buttons,
+                components=components,
                 return_message_id=True,
             )
             if not sent_id:
@@ -3920,6 +3950,46 @@ class StellaBot:
             }
             return
 
+        if action in SOCIAL_COUNTER_ACTIONS:
+            if not mentioned or mentioned[0] == uid:
+                await self._reply(
+                    room_id,
+                    "Para esta interacción necesito una mención real de Anarchy "
+                    "o una respuesta al mensaje de la persona destinataria.",
+                    message,
+                )
+                return
+            target_uid, target_name = mentioned
+            source_id = message.get("messageId") or message.get("id")
+            components = [
+                {"type": "button", "id": "social_counter", "label": "DEVOLVER GOLPE", "style": "secondary"}
+            ]
+            sent_id = await self.platform.send_message(
+                str(room_id),
+                rendered,
+                reply_id=str(source_id) if source_id else None,
+                components=components,
+                return_message_id=True,
+            )
+            if not sent_id:
+                await self._reply(room_id, rendered, message)
+                return
+            now = time.monotonic()
+            sessions = getattr(self, "_social_counter_interactions", None)
+            if not isinstance(sessions, dict):
+                sessions = {}
+                self._social_counter_interactions = sessions
+            sessions[(str(room_id), str(sent_id))] = {
+                "target_uid": str(target_uid),
+                "target_name": str(target_name),
+                "sender_uid": str(uid),
+                "sender_name": str(name),
+                "action": action,
+                "created_at": now,
+                "expires_at": now + SOCIAL_INTERACTION_TTL_SECONDS,
+            }
+            return
+
         if mentioned and mentioned[0] != uid:
             self.store.add_affinity(uid, mentioned[0], 1)
         await self._reply(room_id, rendered, message)
@@ -3927,12 +3997,38 @@ class StellaBot:
     async def _handle_social_interaction(self, room_id: str, event: dict[str, Any]) -> bool:
         """Handle consent buttons; only the addressed member may decide."""
         message_id = str(event.get("messageId") or event.get("message_id") or "").strip()
-        button_id = str(event.get("buttonId") or event.get("button_id") or "").strip()
-        if button_id not in {"social_accept", "social_reject"} or not message_id:
+        button_id = str(event.get("buttonId") or event.get("button_id") or event.get("component_id") or "").strip()
+        if not message_id:
+            return False
+
+        key = (str(room_id), message_id)
+        if button_id == "social_counter":
+            counter_sessions = getattr(self, "_social_counter_interactions", None)
+            counter = counter_sessions.get(key) if isinstance(counter_sessions, dict) else None
+            if not isinstance(counter, dict):
+                return False
+            user = event.get("user") or event.get("author") or {}
+            if not isinstance(user, dict):
+                user = {}
+            actor_uid = str(user.get("uid") or user.get("userId") or user.get("user_id") or user.get("id") or "").strip()
+            if actor_uid != str(counter.get("target_uid") or ""):
+                audit_event("chat.social_counter.unauthorized", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid or None)
+                return True
+            counter_sessions.pop(key, None)
+            editor = getattr(self.platform, "edit_message", None)
+            if callable(editor):
+                await editor(str(room_id), message_id, remove_buttons=True)
+            counter_text = (
+                f"🥊 @{counter.get('target_name') or 'La persona destinataria'} "
+                f"devuelve el golpe a @{counter.get('sender_name') or 'quien inició la interacción'}."
+            )
+            await self.platform.send_message(str(room_id), format_stella_text(counter_text), reply_id=message_id)
+            audit_event("chat.social_counter.used", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid)
+            return True
+        if button_id not in {"social_accept", "social_reject"}:
             return False
 
         sessions = getattr(self, "_social_interactions", None)
-        key = (str(room_id), message_id)
         session = sessions.get(key) if isinstance(sessions, dict) else None
         if not isinstance(session, dict):
             return False
