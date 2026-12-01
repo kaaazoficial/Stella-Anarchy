@@ -3494,18 +3494,17 @@ class StellaBot:
         )
     async def _interaction_help(self, room_id, uid, name, args, message):
         prefix = getattr(self.settings, "command_prefix", "!") or "!"
-        await self._reply(
-            room_id,
-            "✦ INTERACCIONES SOCIALES ✦\\n"
-            "Afecto: abrazo, beso, acariciar, mimar, acurrucar, tomar mano, arropar, masajear.\\n"
-            "Apoyo: consolar, escuchar, animar, apoyar, ayudar, proteger, rescatar, curar.\\n"
-            "Juego: patada, golpe, cachetada, morder, empujar, despeinar, cosquillas, asustar, bromear.\\n"
-            "Sociales: saludar, recibir, despedir, pasear, bailar, chocar, invitar, compartir, regalar.\\n"
-            "Creativas: cantar, cocinar, dedicar, sorprender, brindar, aplaudir, sonreír, guiñar, peinar.\\n"
-            "Gestos: agradecer, disculparse, felicitar, admirar, regañar, mirar, ignorar, dormir, cargar.\\n"
+        lines = [
+            "✦ INTERACCIONES SOCIALES ✦",
+            f"Afecto: {prefix}abrazo, {prefix}beso, {prefix}acariciar, {prefix}mimar, {prefix}acurrucar, {prefix}tomarmano, {prefix}arropar, {prefix}masajear.",
+            f"Apoyo: {prefix}consolar, {prefix}escuchar, {prefix}animar, {prefix}apoyar, {prefix}ayudar, {prefix}proteger, {prefix}rescatar, {prefix}curar.",
+            f"Juego: {prefix}patada, {prefix}golpe, {prefix}cachetada, {prefix}morder, {prefix}empujar, {prefix}despeinar, {prefix}cosquillas, {prefix}asustar, {prefix}bromear.",
+            f"Sociales: {prefix}saludar, {prefix}recibir, {prefix}despedir, {prefix}pasear, {prefix}bailar, {prefix}chocar, {prefix}invitar, {prefix}compartir, {prefix}regalar.",
+            f"Creativas: {prefix}cantar, {prefix}cocinar, {prefix}dedicar, {prefix}sorprender, {prefix}brindar, {prefix}aplaudir, {prefix}sonreir, {prefix}guinar, {prefix}peinar.",
+            f"Gestos: {prefix}agradecer, {prefix}disculparse, {prefix}felicitar, {prefix}admirar, {prefix}reganar, {prefix}mirar, {prefix}ignorar, {prefix}dormir, {prefix}cargar.",
             f"Uso: {prefix}abrazo @usuario. También puedes responder al mensaje de alguien sin escribir su nombre.",
-            message,
-        )
+        ]
+        await self._reply(room_id, chr(10).join(lines), message)
 
     async def _social_action(self, room_id, uid, name, args, message):
         target = args.strip()
