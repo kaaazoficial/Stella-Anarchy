@@ -270,7 +270,7 @@ def test_successful_outgoing_message_is_archived_with_reply_and_author(monkeypat
 
         client.room_archive = Archive()
 
-        sent = await client.send_message("room-191", "Respuesta de Stella", reply_id="in-122")
+        sent = await client.send_message("room-191", "Respuesta de Stella", reply_id="122")
 
         assert sent is True
         assert len(recorded) == 1
@@ -280,7 +280,7 @@ def test_successful_outgoing_message_is_archived_with_reply_and_author(monkeypat
         assert fields["actor_uid"] == "stella-uid"
         assert fields["actor_name"] == "Stella"
         assert fields["message_id"] == "out-123"
-        assert fields["reply_to_message_id"] == "in-122"
+        assert fields["reply_to_message_id"] == "122"
         assert fields["content"] == "Respuesta de Stella"
 
     asyncio.run(scenario())
@@ -313,12 +313,12 @@ def test_send_message_splits_long_text_in_order_and_replies_only_on_first_chunk(
         ]
         client, calls = _client_with_responses(responses)
 
-        result = await client.send_message("room", content, reply_id="incoming-1")
+        result = await client.send_message("room", content, reply_id="1")
 
         assert result is True
         assert [call[2]["content"] for call in calls] == expected
         assert all(len(call[2]["content"]) <= 2000 for call in calls)
-        assert calls[0][2]["replyMessageId"] == "incoming-1"
+        assert calls[0][2]["replyMessageId"] == "1"
         assert all("replyMessageId" not in call[2] for call in calls[1:])
 
     asyncio.run(scenario())
@@ -393,7 +393,9 @@ def test_error_metadata_extracts_safe_code_fields_and_request_id():
 
 
 def test_error_metadata_ignores_untrusted_values_and_unsafe_headers():
-    metadata = AnarchyClient._extract_error_metadata(
+    from stella.platform import _extract_error_metadata
+
+    metadata = _extract_error_metadata(
         {
             "error": {
                 "code": "invalid payload with spaces",
