@@ -369,3 +369,68 @@ def test_send_message_stops_remaining_chunks_after_non_rate_limit_failure(monkey
         assert len(calls) == 2
 
     asyncio.run(scenario())
+
+def test_error_metadata_extracts_safe_code_fields_and_request_id():
+    metadata = AnarchyClient._extract_error_metadata(
+        {
+            "error": {
+                "code": "invalid_payload",
+                "field": "buttons",
+                "message": "Rejected private message text",
+            }
+        },
+        {"x-request-id": "req-abc123"},
+    )
+
+    assert metadata == {
+        "error_code": "invalid_payload",
+        "error_fields": ["buttons"],
+        "request_id": "req-abc123",
+    }
+    assert "message" not in metadata
+
+
+def test_error_metadata_ignores_untrusted_values_and_unsafe_headers():
+    metadata = AnarchyClient._extract_error_metadata(
+        {
+            "error": {
+                "code": "invalid payload with spaces",
+                "field": "Authorization: Bearer secret",
+            }
+        },
+        {"x-request-id": "req id with spaces"},
+    )
+
+    assert metadata == {}
+
+
+def test_send_message_logs_api_diagnostics_without_chat_content(monkeypatch, caplog):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {
+                "ok": False,
+                "status": 400,
+                "data": {"error": {"code": "invalid_payload", "field": "buttons"}},
+                "error_code": "invalid_payload",
+                "error_fields": ["buttons"],
+                "request_id": "req-400-abc",
+            },
+        ])
+        private_content = "CHAT-CONTENT-MUST-NOT-ENTER-LOGS"
+        result = await client.send_message("room", private_content)
+
+        assert result is False
+        assert len(calls) == 1
+
+    import logging
+    with caplog.at_level(logging.ERROR, logger="stella.platform"):
+        asyncio.run(scenario())
+
+    assert "invalid_payload" in caplog.text
+    assert "buttons" in caplog.text
+    assert "req-400-abc" in caplog.text
+    assert "CHAT-CONTENT-MUST-NOT-ENTER-LOGS" not in caplog.text
