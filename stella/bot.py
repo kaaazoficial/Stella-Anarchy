@@ -1309,9 +1309,8 @@ class StellaBot:
     @staticmethod
     def _mention_target_from_object(value: Any) -> dict[str, str] | None:
         """Convert an Anarchy structured mention into its account UID and display label."""
-        if isinstance(value, str):
-            candidate = value.strip()
-            return {"uid": candidate, "name": "usuario"} if candidate and len(candidate) <= 160 else None
+        # Bare strings are labels or ambiguous scalar values, not proof of an
+        # Anarchy account identity. Only structured objects may establish a UID.
         if not isinstance(value, dict):
             return None
 
@@ -1371,12 +1370,9 @@ class StellaBot:
                 return
             if isinstance(value, (list, tuple, set)):
                 for entry in value:
-                    if isinstance(entry, str) and entry.strip():
-                        # Anarchy can encode mention IDs as a string array
-                        # (for example mentions.users: ["uid"]). The array is
-                        # structured mention metadata, unlike visible message text.
-                        items.append({"uid": entry.strip()[:160]})
-                    else:
+                    # A string array may contain display labels; never promote
+                    # arbitrary text into a verified account UID.
+                    if not isinstance(entry, str):
                         visit(entry, depth + 1)
                 return
             if isinstance(value, str):
@@ -3568,7 +3564,13 @@ class StellaBot:
                 )
                 return
         else:
-            target = self._mentioned_user(message)
+            # Grants are privileged and must target an Anarchy-verified UID,
+            # never a local nickname match from visible message text.
+            structured_targets = self._structured_mention_targets(message, uid)
+            target = (
+                (structured_targets[0]["uid"], structured_targets[0]["name"])
+                if len(structured_targets) == 1 else None
+            )
         # Accept plain integers and Spanish-style thousands separators
         # (10.000 / 10,000 / 10 000) without interpreting decimals.
         clean_args = "".join(
@@ -4222,23 +4224,17 @@ class StellaBot:
         if len(recent) > 500:
             recent.pop(next(iter(recent)))
 
+        # Social interactions require identity supplied by Anarchy metadata
+        # or a resolved reply. A visible nickname is never sufficient.
         mentioned = self._mentioned_user(message)
-        if not mentioned and target.startswith("@"):
-            visible_targets = self._resolve_visible_mentions_in_text(target, uid)
-            if len(visible_targets) == 1:
-                mentioned = (visible_targets[0]["uid"], visible_targets[0]["name"])
         rendered = selected.format(name=name, target=target)
 
         if action in CONSENT_REQUIRED_SOCIAL_ACTIONS:
             # A visible @label is not an identity. Only a verified Anarchy
             # mention or reply author can receive and authorize this action.
             if not mentioned or mentioned[0] == uid:
-                await self._reply(
-                    room_id,
-                    "Para esta interacción necesito una mención real de Anarchy "
-                    "o una respuesta al mensaje de la persona destinataria.",
-                    message,
-                )
+                # Do not create a consent request or a public response for a
+                # target whose account identity was not verified.
                 return
             target_uid, target_name = mentioned
             target_label = "@" + target_name
@@ -4301,12 +4297,8 @@ class StellaBot:
 
         if action in SOCIAL_COUNTER_ACTIONS:
             if not mentioned or mentioned[0] == uid:
-                await self._reply(
-                    room_id,
-                    "Para esta interacción necesito una mención real de Anarchy "
-                    "o una respuesta al mensaje de la persona destinataria.",
-                    message,
-                )
+                # Do not create a consent request or a public response for a
+                # target whose account identity was not verified.
                 return
             target_uid, target_name = mentioned
             source_id = message.get("messageId") or message.get("id")
