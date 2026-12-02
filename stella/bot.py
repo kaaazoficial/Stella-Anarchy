@@ -1888,27 +1888,50 @@ class StellaBot:
         mention_shapes: list[str] = []
         for source_index, source in enumerate((message, *event_containers)):
             for field in mention_field_names:
-                if field in source:
-                    value = source[field]
-                    if isinstance(value, dict):
-                        shape = "object:" + ",".join(sorted(str(key) for key in value.keys())[:12])
-                    elif isinstance(value, (list, tuple, set)):
-                        shape = f"array:{len(value)}"
-                    elif value is None:
-                        shape = "null"
-                    else:
-                        shape = type(value).__name__
-                    mention_shapes.append(f"{source_index}.{field}={shape}")
-        if mention_shapes or "@" in content:
+                if field not in source:
+                    continue
+                value = source[field]
+                # Empty containers are common in Anarchy payloads and do not
+                # represent a mention. Ignore them instead of creating a
+                # chat.mention.received audit event for every ordinary message.
+                if not self._mention_payload_items(value):
+                    continue
+                if isinstance(value, dict):
+                    shape = "object:" + ",".join(sorted(str(key) for key in value.keys())[:12])
+                elif isinstance(value, (list, tuple, set)):
+                    shape = f"array:{len(value)}"
+                elif value is None:
+                    shape = "null"
+                else:
+                    shape = type(value).__name__
+                mention_shapes.append(f"{source_index}.{field}={shape}")
+
+        structured_targets = (
+            self._structured_mention_targets(message, uid) if mention_shapes else []
+        )
+        visible_targets = (
+            self._resolve_visible_mentions_in_text(content, uid) if "@" in content else []
+        )
+        if mentioned or structured_targets or visible_targets:
             audit_event(
                 "chat.mention.received",
                 room_id=room_id,
                 event_type=event_type,
                 mention_shapes=";".join(mention_shapes[:24]),
                 visible_at_count=content.count("@"),
-                structured_target_count=len(self._structured_mention_targets(message, uid)),
+                visible_target_count=len(visible_targets),
+                structured_target_count=len(structured_targets),
                 stella_uid_match=mentioned,
                 stella_text_call=direct_call is not None,
+            )
+        elif direct_call is not None:
+            # A name-based call is a valid activation, but it is not an
+            # Anarchy account mention and should not be mislabeled as one.
+            audit_event(
+                "chat.name_call.received",
+                room_id=room_id,
+                event_type=event_type,
+                stella_text_call=True,
             )
 
         self._observe_consciousness(
