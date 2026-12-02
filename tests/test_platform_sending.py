@@ -234,6 +234,59 @@ def test_get_message_uses_documented_anarchy_read_route(monkeypatch):
     asyncio.run(scenario())
 
 
+
+
+def test_get_message_accepts_sender_user_and_member_author_envelopes():
+    async def scenario():
+        for field in ("sender", "user", "member"):
+            client = AnarchyClient("https://api.anarchyapps.org/bot-api/v1", "test-token")
+
+            async def fake_request(method, path, *, json_body=None):
+                return {
+                    "ok": True,
+                    "status": 200,
+                    "data": {
+                        "messageId": "90210",
+                        "type": "sticker",
+                        field: {"userId": "target-uid", "nickname": "Persona X"},
+                    },
+                }
+
+            client.request = fake_request
+            message = await client.get_message("48213", "90210")
+            assert message is not None
+            assert message[field]["userId"] == "target-uid"
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_get_message_unwraps_data_envelope_with_sender_metadata():
+    async def scenario():
+        client = AnarchyClient("https://api.anarchyapps.org/bot-api/v1", "test-token")
+
+        async def fake_request(method, path, *, json_body=None):
+            return {
+                "ok": True,
+                "status": 200,
+                "data": {
+                    "data": {
+                        "messageId": "90210",
+                        "text": "",
+                        "sender": {"uid": "target-uid", "nickname": "Persona X"},
+                    }
+                },
+            }
+
+        client.request = fake_request
+        message = await client.get_message("48213", "90210")
+        assert message is not None
+        assert message["sender"]["uid"] == "target-uid"
+        await client.close()
+
+    asyncio.run(scenario())
+
+
 def test_get_message_rejects_non_numeric_message_ids_without_api_call():
     async def scenario():
         client = AnarchyClient("https://api.anarchyapps.org/bot-api/v1", "test-token")
