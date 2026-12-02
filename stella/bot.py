@@ -1127,9 +1127,23 @@ class StellaBot:
 
     @staticmethod
     def _author(message: dict[str, Any]) -> tuple[str, str]:
-        author = message.get("author") or {}
-        uid = str(author.get("uid") or "").strip()
-        name = str(author.get("nickname") or author.get("displayName") or "Usuario")[:80]
+        author = next(
+            (
+                message.get(key) for key in ("author", "sender", "user", "member")
+                if isinstance(message.get(key), dict)
+            ),
+            {},
+        )
+        uid = str(
+            author.get("uid") or author.get("userId") or author.get("user_id")
+            or author.get("userID") or author.get("id")
+            or message.get("uid") or message.get("userId") or message.get("user_id") or ""
+        ).strip()
+        name = str(
+            author.get("nickname") or author.get("displayName")
+            or author.get("display_name") or author.get("username")
+            or author.get("name") or message.get("nickname") or "Usuario"
+        )[:80]
         return uid, name
 
     def _is_admin(self, uid: str) -> bool:
@@ -1339,12 +1353,14 @@ class StellaBot:
         """Flatten common Anarchy mention containers without treating message text as identity."""
         items: list[Any] = []
         identity_keys = {
-            "uid", "userId", "user_id", "userID", "mentionedUserId",
-            "mentioned_user_id", "memberId", "member_id", "memberUid",
-            "member_uid", "id",
+            "uid", "userId", "user_id", "userID", "userUid", "user_uid",
+            "authorId", "author_id", "senderId", "sender_id",
+            "mentionedUserId", "mentioned_user_id", "memberId", "member_id",
+            "memberUid", "member_uid", "accountId", "account_id", "id",
         }
         container_keys = (
-            "users", "items", "data", "mentions", "targets",
+            "users", "userIds", "user_ids", "ids", "items", "data",
+            "mentions", "mentionIds", "mention_ids", "targets",
             "members", "participants",
         )
 
@@ -1353,11 +1369,17 @@ class StellaBot:
                 return
             if isinstance(value, (list, tuple, set)):
                 for entry in value:
-                    visit(entry, depth + 1)
+                    if isinstance(entry, str) and entry.strip():
+                        # Anarchy can encode mention IDs as a string array
+                        # (for example mentions.users: ["uid"]). The array is
+                        # structured mention metadata, unlike visible message text.
+                        items.append({"uid": entry.strip()[:160]})
+                    else:
+                        visit(entry, depth + 1)
                 return
             if isinstance(value, str):
-                # A bare string may be a display label rather than a UID.
-                # Only accept strings when their UID is supplied as a map key.
+                # A standalone label is not identity metadata. String IDs are
+                # accepted only when they are members of a structured array.
                 return
             if not isinstance(value, dict):
                 return
@@ -1399,7 +1421,10 @@ class StellaBot:
         targets: list[dict[str, str]] = []
         seen: set[str] = set()
 
-        for field in ("mentions", "mentionedUsers", "mentioned_users", "mention"):
+        for field in (
+            "mentions", "mentionedUsers", "mentioned_users", "mention",
+            "userMentions", "user_mentions", "mentionIds", "mention_ids",
+        ):
             for item in self._mention_payload_items(message.get(field)):
                 target = self._mention_target_from_object(item)
                 if not target:
@@ -1407,6 +1432,18 @@ class StellaBot:
                 target_uid = target["uid"]
                 if target_uid in excluded or target_uid in seen:
                     continue
+                if target["name"] == "usuario":
+                    getter = getattr(getattr(self, "store", None), "get_profile", None)
+                    if callable(getter):
+                        try:
+                            profile = getter(target_uid)
+                        except Exception:
+                            profile = None
+                        if isinstance(profile, dict):
+                            target["name"] = str(
+                                profile.get("nickname") or profile.get("displayName")
+                                or profile.get("name") or target["name"]
+                            ).strip()[:80] or "usuario"
                 seen.add(target_uid)
                 targets.append(target)
         return targets[:20]
@@ -1437,6 +1474,10 @@ class StellaBot:
     ) -> None:
         targets = self._mention_targets(message, uid)
         if not targets:
+            visible_target = self._resolve_visible_mention(args.strip(), uid)
+            if visible_target:
+                targets = [visible_target]
+        if not targets:
             await self._reply(
                 room_id,
                 "Para mencionar a alguien, responde a su mensaje con !mencionar "
@@ -1451,28 +1492,45 @@ class StellaBot:
         await self._reply(room_id, content, message)
 
     async def handle_event(self, event: dict[str, Any]) -> None:
-        event_type = str(event.get("type") or "").strip().casefold()
-        room_id = str(event.get("threadId") or event.get("thread_id") or "").strip()
+        event_payload = event.get("data")
+        if not isinstance(event_payload, dict):
+            event_payload = event.get("payload")
+        if not isinstance(event_payload, dict):
+            event_payload = {}
+        event_type = str(event.get("type") or event_payload.get("type") or "").strip().casefold()
+        message_source = event.get("message")
+        if not isinstance(message_source, dict):
+            message_source = event_payload.get("message")
+        if not isinstance(message_source, dict):
+            message_keys = {"content", "text", "body", "author", "sender", "user", "member", "mentions"}
+            message_source = (
+                event_payload if message_keys.intersection(event_payload)
+                else event if message_keys.intersection(event)
+                else {}
+            )
+        message_data = dict(message_source) if isinstance(message_source, dict) else {}
+        room_id = str(
+            event.get("threadId") or event.get("thread_id")
+            or event_payload.get("threadId") or event_payload.get("thread_id")
+            or message_data.get("threadId") or message_data.get("thread_id") or ""
+        ).strip()
         if not room_id:
             return
 
         # Archive every authenticated Anarchy event before any early return,
         # command routing, anti-spam decision, or global-silence check.
-        message_data = event.get("message") or {}
-        if not isinstance(message_data, dict):
-            message_data = {}
         message_data["_stella_event_id"] = str(
             event.get("eventId") or event.get("id")
             or message_data.get("messageId") or message_data.get("message_id")
             or message_data.get("id") or ""
         ).strip()
         archive_author = (
-            message_data.get("author")
-            or message_data.get("sender")
-            or event.get("user")
-            or event.get("member")
-            or event.get("author")
-            or {}
+            message_data.get("author") or message_data.get("sender")
+            or message_data.get("user") or message_data.get("member")
+            or event_payload.get("author") or event_payload.get("sender")
+            or event_payload.get("user") or event_payload.get("member")
+            or event.get("author") or event.get("sender")
+            or event.get("user") or event.get("member") or {}
         )
         if not isinstance(archive_author, dict):
             archive_author = {}
@@ -1482,6 +1540,8 @@ class StellaBot:
         archive_room_name = (
             event.get("threadName") or event.get("thread_name")
             or event.get("roomName") or event.get("room_name")
+            or event_payload.get("threadName") or event_payload.get("thread_name")
+            or event_payload.get("roomName") or event_payload.get("room_name")
             or archive_thread.get("name") or archive_thread.get("title")
         )
         archive_uid = (
@@ -1500,12 +1560,13 @@ class StellaBot:
             message_data.get("content")
             or message_data.get("text")
             or message_data.get("body")
-            or event.get("content")
-            or event.get("text")
+            or event_payload.get("content") or event_payload.get("text") or event_payload.get("body")
+            or event.get("content") or event.get("text") or event.get("body")
         )
         archive_message_id = (
             event.get("messageId")
             or event.get("message_id")
+            or event_payload.get("messageId") or event_payload.get("message_id")
             or message_data.get("messageId")
             or message_data.get("message_id")
             or message_data.get("id")
@@ -1515,8 +1576,11 @@ class StellaBot:
             or message_data.get("reply_message_id")
             or message_data.get("replyToMessageId")
             or message_data.get("reply_to_message_id")
+            or event_payload.get("replyMessageId") or event_payload.get("reply_message_id")
+            or event_payload.get("replyToMessageId") or event_payload.get("reply_to_message_id")
             or event.get("replyMessageId")
             or event.get("reply_message_id")
+            or event.get("replyToMessageId") or event.get("reply_to_message_id")
         )
         if not archive_reply_id:
             for reference in self._reply_reference_objects(message_data, event):
@@ -1529,6 +1593,7 @@ class StellaBot:
         archive_event_time = (
             event.get("eventTime")
             or event.get("timestamp")
+            or event_payload.get("eventTime") or event_payload.get("timestamp")
             or message_data.get("createdAt")
             or message_data.get("created_at")
             or message_data.get("editedTime")
@@ -1630,10 +1695,7 @@ class StellaBot:
 
         if event_type not in {"message", "message.created", "message_create", "message.edited"}:
             return
-        message = event.get("message") or {}
-        if not isinstance(message, dict):
-            return
-        message = dict(message)
+        message = dict(message_data)
         reply_metadata_keys = (
             "replyMessage", "reply_message", "replyTo", "reply_to",
             "replyToMessage", "reply_to_message", "replyMessageId",
@@ -1652,16 +1714,29 @@ class StellaBot:
             "quote", "quoted", "replyInfo", "reply_info", "reply",
             "mentions", "mentionedUsers", "mentioned_users", "mention",
         )
-        mention_fields = {"mentions", "mentionedUsers", "mentioned_users", "mention"}
-        for key in reply_metadata_keys:
-            if key in event and (key not in message or (key in mention_fields and not message.get(key))):
-                message[key] = event[key]
+        mention_fields = {
+            "mentions", "mentionedUsers", "mentioned_users", "mention",
+            "userMentions", "user_mentions", "mentionIds", "mention_ids",
+        }
+        for source in (event_payload, event):
+            for key in reply_metadata_keys:
+                if key in source and (
+                    key not in message or (key in mention_fields and not message.get(key))
+                ):
+                    message[key] = source[key]
+            for key in ("author", "sender", "user", "member"):
+                if key not in message and isinstance(source.get(key), dict):
+                    message[key] = source[key]
         uid, name = self._author(message)
         content = str(message.get("content") or message.get("text") or message.get("body") or "")
 
-        author = message.get("author") or message.get("sender") or {}
-        if not isinstance(author, dict):
-            author = {}
+        author = next(
+            (
+                message.get(key) for key in ("author", "sender", "user", "member")
+                if isinstance(message.get(key), dict)
+            ),
+            {},
+        )
         audit_event(
             "chat.message.edited" if event_type == "message.edited" else "chat.message.in",
             room_id=room_id,
@@ -1910,7 +1985,10 @@ class StellaBot:
         identity_ids = self._stella_identity_ids()
         if not identity_ids:
             return False
-        for field in ("mentions", "mentionedUsers", "mentioned_users", "mention"):
+        for field in (
+            "mentions", "mentionedUsers", "mentioned_users", "mention",
+            "userMentions", "user_mentions", "mentionIds", "mention_ids",
+        ):
             for item in self._mention_payload_items(message.get(field)):
                 target = self._mention_target_from_object(item)
                 if target and target["uid"] in identity_ids:
@@ -2080,8 +2158,14 @@ class StellaBot:
 
     @staticmethod
     def _is_bot_message(message: dict[str, Any]) -> bool:
-        author = message.get("author") or {}
-        return bool(author.get("isBot") or author.get("bot"))
+        author = next(
+            (
+                message.get(key) for key in ("author", "sender", "user", "member")
+                if isinstance(message.get(key), dict)
+            ),
+            {},
+        )
+        return bool(author.get("isBot") or author.get("is_bot") or author.get("bot"))
 
     def _forget_room(self, room_id: str) -> None:
         for session_key in list(self.ai._memory):
@@ -2526,26 +2610,110 @@ class StellaBot:
         author = quoted.get("author") or quoted.get("sender") or quoted.get("user")
         return normalize_author(author or quoted)
 
-    def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
-        """Resolve only a structured Anarchy mention or a verified reply author.
+    def _resolve_visible_mention(
+        self, value: Any, sender_uid: str = "", *, allow_sender: bool = False
+    ) -> dict[str, str] | None:
+        """Resolve an explicit @label only when it maps to one exact room account.
 
-        Plain text, visible @labels, and nickname similarity are never converted
-        into account identities. A missing Anarchy UID means there is no target.
+        This is a compatibility fallback for clients that render @mentions in
+        message text but omit the structured mentions array. It never performs
+        substring, fuzzy, or display-name similarity matching.
         """
-        author = message.get("author") or message.get("sender") or {}
-        sender_uid = ""
-        if isinstance(author, dict):
-            sender_uid = str(
-                author.get("uid") or author.get("userId")
-                or author.get("user_id") or author.get("id") or ""
-            ).strip()
+        raw = "".join(
+            char for char in str(value or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
+        id_match = re.fullmatch(r"<@!?([A-Za-z0-9_.:-]{1,160})>", raw)
+        if id_match:
+            target_uid = id_match.group(1)
+            if target_uid in self._stella_identity_ids():
+                return None
+            if not allow_sender and target_uid == str(sender_uid or "").strip():
+                return None
+            getter = getattr(getattr(self, "store", None), "get_profile", None)
+            profile = None
+            if callable(getter):
+                try:
+                    profile = getter(target_uid)
+                except Exception:
+                    profile = None
+            target_name = (
+                profile.get("nickname") or profile.get("displayName") or profile.get("name")
+                if isinstance(profile, dict) else ""
+            )
+            return {"uid": target_uid, "name": str(target_name or target_uid)[:80]}
+
+        if not raw.startswith("@"):
+            return None
+        visible = raw[1:].strip().strip(".,;:!?¡¿()[]{}")
+        if not visible:
+            return None
+        finder = getattr(getattr(self, "store", None), "find_user_by_normalized_nickname", None)
+        if not callable(finder):
+            return None
+        try:
+            matches = finder(visible)
+        except Exception as exc:
+            log.debug("Exact @mention lookup failed (%s).", type(exc).__name__)
+            return None
+        unique: dict[str, dict[str, str]] = {}
+        for candidate in matches or []:
+            if not isinstance(candidate, dict):
+                continue
+            target_uid = str(candidate.get("uid") or "").strip()
+            if (
+                not target_uid
+                or target_uid in self._stella_identity_ids()
+                or (not allow_sender and target_uid == str(sender_uid or "").strip())
+            ):
+                continue
+            target_name = str(
+                candidate.get("nickname") or candidate.get("displayName")
+                or candidate.get("name") or visible
+            ).strip()[:80]
+            unique[target_uid] = {"uid": target_uid, "name": target_name or visible[:80]}
+        return next(iter(unique.values())) if len(unique) == 1 else None
+
+    def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
+        """Resolve a structured mention, an exact visible @label, or a verified reply."""
+        author = next(
+            (
+                message.get(key) for key in ("author", "sender", "user", "member")
+                if isinstance(message.get(key), dict)
+            ),
+            {},
+        )
+        sender_uid = str(
+            author.get("uid") or author.get("userId") or author.get("user_id")
+            or author.get("userID") or author.get("id") or ""
+        ).strip()
+
+        reply_target = message.get("_stella_reply_target")
+        if message.get("_stella_reply_only_target") and isinstance(reply_target, dict):
+            target_uid = str(reply_target.get("uid") or "").strip()
+            target_name = str(reply_target.get("name") or target_uid).strip()
+            if target_uid and target_uid not in self._stella_identity_ids():
+                return target_uid, target_name[:80]
+
         targets = self._structured_mention_targets(message, sender_uid)
         if len(targets) == 1:
             return targets[0]["uid"], targets[0]["name"][:80]
         if len(targets) > 1:
             return None
 
-        reply_target = message.get("_stella_reply_target")
+        content = str(message.get("content") or message.get("text") or "")
+        visible_labels = re.findall(r"(?<![\\w@])@([^\\s+|,;<>]+)", content)
+        resolved: dict[str, dict[str, str]] = {}
+        for label in visible_labels:
+            target = self._resolve_visible_mention("@" + label, sender_uid)
+            if target:
+                resolved[target["uid"]] = target
+        if len(resolved) == 1:
+            target = next(iter(resolved.values()))
+            return target["uid"], target["name"][:80]
+        if len(resolved) > 1:
+            return None
+
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
             target_name = str(reply_target.get("name") or target_uid).strip()
@@ -2553,11 +2721,11 @@ class StellaBot:
                 return target_uid, target_name[:80]
 
         for reference in self._reply_reference_objects(message):
-            author = (
+            reference_author = (
                 reference.get("author") or reference.get("sender")
                 or reference.get("user") or reference.get("member")
             )
-            target = self._mention_target_from_object(author or reference)
+            target = self._mention_target_from_object(reference_author or reference)
             if target and target["uid"] not in self._stella_identity_ids():
                 return target["uid"], target["name"][:80]
         return None
@@ -3914,6 +4082,10 @@ class StellaBot:
             recent.pop(next(iter(recent)))
 
         mentioned = self._mentioned_user(message)
+        if not mentioned and target.startswith("@"):
+            visible_target = self._resolve_visible_mention(target, uid)
+            if visible_target:
+                mentioned = (visible_target["uid"], visible_target["name"])
         rendered = selected.format(name=name, target=target)
 
         if action in CONSENT_REQUIRED_SOCIAL_ACTIONS:
@@ -4189,9 +4361,12 @@ class StellaBot:
                         self._normalize_member_label(target.get("uid")),
                     }
                 ]
-                if len(matches) != 1:
-                    return None
-                return {"uid": str(matches[0]["uid"]), "name": visible}
+                if len(matches) == 1:
+                    return {"uid": str(matches[0]["uid"]), "name": visible}
+                # Some Anarchy clients send a visible @nickname without the
+                # structured mentions array. Resolve only an exact, unique
+                # nickname stored from an authenticated room message.
+                return self._resolve_visible_mention(raw, uid, allow_sender=True)
 
             # Plain text is a label, not an account mention. It remains literal
             # even when it happens to resemble part of a member's nickname.
