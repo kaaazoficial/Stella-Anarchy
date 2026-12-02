@@ -1890,9 +1890,18 @@ class StellaBot:
             return
         if not uid or not content.strip() or self._is_bot_message(message):
             return
+        trigger = str(event.get("trigger") or "").casefold()
+        command_data = event.get("command")
+        command_data = command_data if isinstance(command_data, dict) else {}
+        official_command = str(command_data.get("name") or "").strip()
+        official_args = command_data.get("args")
+        if isinstance(official_args, list):
+            official_args = " ".join(str(value) for value in official_args)
+        elif not isinstance(official_args, str):
+            official_args = str(command_data.get("text") or "")
         direct_call = extract_stella_call(content)
-        mentioned = self._is_stella_mentioned(message)
-        replied = await self._is_stella_reply_with_lookup(room_id, message, event)
+        mentioned = trigger == "mention" or self._is_stella_mentioned(message)
+        replied = trigger == "reply" or self._is_stella_reply(room_id, message, event)
         prefixes = tuple(dict.fromkeys((
             str(self.settings.command_prefix or "!").strip() or "!",
             "!",
@@ -1922,6 +1931,12 @@ class StellaBot:
             (item for item in prefixes if command_content.startswith(item) and len(command_content) > len(item)),
             None,
         )
+        if trigger == "command" and official_command:
+            command_prefix = str(self.settings.command_prefix or "!").strip() or "!"
+            command_content = f"{command_prefix}{official_command}"
+            if official_args:
+                command_content += f" {official_args}"
+            prefixed_command = command_prefix
         prefixed_named_call = re.search(
             r"(?<!\w)@?(?:stella|stell|stela)(?!\w)\s*([-!/]\s*.+)$",
             content,
@@ -2145,21 +2160,15 @@ class StellaBot:
         return {str(identity.get(k) or "").strip() for k in ("uid", "userId", "id", "botId", "bot_id") if str(identity.get(k) or "").strip()}
 
     def _is_stella_mentioned(self, message: dict[str, Any]) -> bool:
-        """Detect Stella from verified Anarchy metadata or an exact UID mention token."""
+        """Detect Stella only from Anarchy's structured message.mentions entries."""
         identity_ids = self._stella_identity_ids()
-        if not identity_ids:
+        mentions = message.get("mentions")
+        if not identity_ids or not isinstance(mentions, list):
             return False
-        for _field, raw_mentions in _mention_field_entries(message):
-            for item in self._mention_payload_items(raw_mentions):
-                target = self._mention_target_from_object(item)
-                if target and target["uid"] in identity_ids:
-                    return True
-
-        content = str(message.get("content") or message.get("text") or "")
-        # Keep this exact: a plain @name is not an account identity.
         return any(
-            match.group(1) in identity_ids
-            for match in re.finditer(r"<@!?([A-Za-z0-9_.:-]{1,160})>", content)
+            isinstance(item, dict)
+            and str(item.get("uid") or "").strip() in identity_ids
+            for item in mentions
         )
 
     @staticmethod
@@ -2222,30 +2231,13 @@ class StellaBot:
         return result
 
     def _is_stella_reply(self, room_id: str, message: dict[str, Any], event: dict[str, Any] | None = None) -> bool:
-        sources = (message, event or {})
-        ids = set()
-        for source in sources:
-            for key in ("replyMessageId", "reply_message_id", "replyToMessageId", "reply_to_message_id", "referencedMessageId", "referenced_message_id", "quotedMessageId", "quoted_message_id"):
-                value = source.get(key)
-                if isinstance(value, (str, int)) and str(value).strip():
-                    ids.add(str(value).strip())
-        objects = self._reply_reference_objects(*sources)
-        for item in objects:
-            for key in ("messageId", "message_id", "id"):
-                value = item.get(key)
-                if isinstance(value, (str, int)) and str(value).strip():
-                    ids.add(str(value).strip())
-        has_sent = getattr(self.platform, "has_sent_message", None)
-        if callable(has_sent) and any(has_sent(room_id, item_id) for item_id in ids):
-            return True
-        expected = self._stella_identity_ids()
-        for item in objects:
-            author = item.get("author") or item.get("sender") or item.get("user")
-            if isinstance(author, dict):
-                author_ids = {str(author.get(k) or "").strip() for k in ("uid", "userId", "user_id", "userID", "userUid", "authorUid", "authorId", "senderUid", "senderId", "actorUid", "actorId", "id", "botId", "bot_id") if str(author.get(k) or "").strip()}
-                if author_ids & expected:
-                    return True
-        return False
+        """Confirm a reply to Stella using Anarchy's replyMessageId."""
+        reply_id = str(message.get("replyMessageId") or "").strip()
+        if not reply_id and isinstance(event, dict):
+            reply_id = str(event.get("replyMessageId") or "").strip()
+        checker = getattr(self.platform, "has_sent_message", None)
+        return bool(reply_id and callable(checker) and checker(str(room_id), reply_id))
+
     async def _is_stella_reply_with_lookup(
         self, room_id: str, message: dict[str, Any], event: dict[str, Any] | None = None
     ) -> bool:
@@ -2711,11 +2703,8 @@ class StellaBot:
         """Resolve a replied-to author and audit the route without exposing identifiers."""
         excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
         references = self._reply_reference_objects(message)
-        reply_id_keys = {
-            "replymessageid", "replytomessageid", "referencedmessageid",
-            "quotedmessageid", "parentmessageid", "replytoid", "replyid",
-        }
-        message_id_keys = {"messageid", "targetmessageid", "id"}
+        reply_id_keys = {"replymessageid"}
+        message_id_keys = {"messageid"}
 
         def read_scalar_ids(sources: list[dict[str, Any]], keys: set[str]) -> list[str]:
             values: list[str] = []
