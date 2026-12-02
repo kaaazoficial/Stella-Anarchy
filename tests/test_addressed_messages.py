@@ -281,6 +281,132 @@ def test_author_resolution_accepts_sender_user_id_and_flattened_events():
     assert calls[0][1:3] == ("flat-uid", "Plano")
 
 
+
+
+def test_visible_mention_resolves_multiword_nickname_with_format_controls():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "jose-uid", "nickname": "Jose Antonio"}]
+        if value == "Jose Antonio" else []
+    )
+
+    target = b._mentioned_user({
+        "content": "!beso \u200e@Jose Antonio\u200f",
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+    })
+
+    assert target == ("jose-uid", "Jose Antonio")
+
+
+def test_visible_mention_parser_resolves_multiple_multiword_targets():
+    b = bot()
+    records = {
+        "Jose Antonio": [{"uid": "jose-uid", "nickname": "Jose Antonio"}],
+        "Maria Sol": [{"uid": "maria-uid", "nickname": "Maria Sol"}],
+    }
+    b.store.find_user_by_normalized_nickname = lambda value: records.get(value, [])
+
+    targets = b._resolve_visible_mentions_in_text(
+        "!ship @Jose Antonio + @Maria Sol",
+        "sender-uid",
+    )
+
+    assert targets == [
+        {"uid": "jose-uid", "name": "Jose Antonio"},
+        {"uid": "maria-uid", "name": "Maria Sol"},
+    ]
+
+
+def test_visible_mention_parser_does_not_match_email_addresses():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda _value: [
+        {"uid": "target-uid", "nickname": "persona"}
+    ]
+
+    assert b._resolve_visible_mentions_in_text(
+        "contacto persona@example.com",
+        "sender-uid",
+    ) == []
+
+
+def test_mention_users_resolves_visible_multiword_target_without_structured_metadata():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "jose-uid", "nickname": "Jose Antonio"}]
+        if value == "Jose Antonio" else []
+    )
+
+    asyncio.run(b._mention_users(
+        "r",
+        "sender-uid",
+        "SINNER",
+        "@Jose Antonio ven a ver esto",
+        {"content": "!mencionar @Jose Antonio ven a ver esto"},
+    ))
+
+    assert len(b.platform.sent) == 1
+    assert "@Jose Antonio" in b.platform.sent[0][1]
+
+
+def test_event_level_user_mentions_alias_is_forwarded_to_stella_detection(monkeypatch):
+    import stella.bot as bot_module
+
+    b = bot()
+    calls = []
+
+    async def capture_ai(*args):
+        calls.append(args)
+
+    b._ai_assist = capture_ai
+    monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "content": "¿Qué opinas de esto?",
+            "author": {"uid": "sender-uid", "nickname": "Persona"},
+        },
+        "userMentions": [{"uid": "stella-account"}],
+    }))
+
+    assert len(calls) == 1
+    assert calls[0][3] == "¿Qué opinas de esto?"
+
+
+def test_nested_webhook_payload_preserves_stella_mention_metadata(monkeypatch):
+    import stella.bot as bot_module
+
+    b = bot()
+    calls = []
+
+    async def capture_ai(*args):
+        calls.append(args)
+
+    b._ai_assist = capture_ai
+    monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
+
+    asyncio.run(b.handle_event({
+        "type": "webhook",
+        "data": {
+            "event": {
+                "type": "message",
+                "data": {
+                    "threadId": "r",
+                    "message": {
+                        "content": "¿Qué opinas?",
+                        "author": {"uid": "sender-uid", "nickname": "Persona"},
+                    },
+                    "mentions": [{"uid": "stella-account"}],
+                },
+            },
+        },
+    }))
+
+    assert len(calls) == 1
+    assert calls[0][3] == "¿Qué opinas?"
+
+
 def test_common_prefix_commands_work_without_name_or_reply():
     for command in ("!ayuda", "!menu", "!ping", "-ayuda", "-menu", "-ping", "/ayuda", "/menu", "/ping"):
         b=bot()
