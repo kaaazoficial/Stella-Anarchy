@@ -2185,7 +2185,7 @@ class StellaBot:
             "parentUser", "parent_user",
         )
         nested_keys = (
-            "message", "quotedMessage", "quoted_message", "replyMessage",
+            "message", "quoted", "quotedMessage", "quoted_message", "replyMessage",
             "reply_message", "replyToMessage", "reply_to_message",
             "parentMessage", "parent_message", "replyContext", "reply_context",
             "messageReply", "message_reply", "reference", "referencedMessage", "referenced_message",
