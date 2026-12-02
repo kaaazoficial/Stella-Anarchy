@@ -295,8 +295,8 @@ def test_anarchy_mention_parser_uses_structured_uid_not_visible_text():
     message = {
         "content": "!ship PersonOne y PersonTwo",
         "mentions": [
-            {"user": {"uid": "account-1", "nickname": "PersonOne"}},
-            {"member": {"userId": "account-2", "displayName": "PersonTwo"}},
+            {"uid": "account-1", "nickname": "PersonOne"},
+            {"uid": "account-2", "nickname": "PersonTwo"},
         ],
     }
 
@@ -307,15 +307,13 @@ def test_anarchy_mention_parser_uses_structured_uid_not_visible_text():
     assert bot._mentioned_user({"content": "UnknownLabel"}) is None
 
 
-def test_anarchy_mention_parser_handles_uid_indexed_and_nested_payloads():
+def test_anarchy_mention_parser_uses_documented_uid_and_nickname_fields():
     bot = _mention_test_bot()
     message = {
-        "mentions": {
-            "users": {
-                "account-1": {"nickname": "First"},
-                "account-2": {"profile": {"uid": "account-2", "nickname": "Second"}},
-            }
-        }
+        "mentions": [
+            {"uid": "account-1", "nickname": "First"},
+            {"uid": "account-2", "nickname": "Second"},
+        ]
     }
 
     targets = bot._structured_mention_targets(message, "sender")
@@ -405,7 +403,7 @@ async def test_ship_resolves_explicit_anarchy_mention_by_uid_metadata_only():
 
     await bot._ship(
         "room", "sender", "Sender", "@TargetLabel",
-        {"mentions": [{"user": {"uid": "actual-account-uid", "nickname": "TargetLabel"}}]},
+        {"mentions": [{"uid": "actual-account-uid", "nickname": "TargetLabel"}]},
     )
 
     assert "Sender + TargetLabel" in sent[0]
@@ -424,10 +422,10 @@ def test_single_recipient_resolution_excludes_message_author_from_mentions():
     assert bot._mentioned_user(message) == ("account-2", "Target")
 
 
-def test_stella_mention_detection_supports_uid_indexed_anarchy_payload():
+def test_stella_mention_detection_uses_documented_mention_objects():
     bot = _mention_test_bot()
     assert bot._is_stella_mentioned({
-        "mentions": {"users": {"stella-uid": {"nickname": "Bot account"}}}
+        "mentions": [{"uid": "stella-uid", "nickname": "Stella"}]
     })
 
 
@@ -461,4 +459,7 @@ def test_bare_mention_strings_are_not_assumed_to_be_account_uids():
     assert bot._structured_mention_targets({"mentions": ["display-label"]}, "sender") == []
     assert bot._structured_mention_targets(
         {"mentions": {"users": {"actual-uid": "Display label"}}}, "sender"
+    ) == []
+    assert bot._structured_mention_targets(
+        {"mentions": [{"uid": "actual-uid", "nickname": "Display label"}]}, "sender"
     ) == [{"uid": "actual-uid", "name": "Display label"}]
