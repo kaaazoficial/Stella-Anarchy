@@ -1501,3 +1501,85 @@ def test_valid_command_name_with_trailing_punctuation_is_normalized():
     assert len(b.platform.sent) == 1
     assert "Uso: !pasear @usuario" in b.platform.sent[0][1]
     assert "No reconozco" not in b.platform.sent[0][1]
+
+
+
+def test_stella_account_mention_supports_exact_anarchy_uid_markup():
+    b = bot()
+    assert b._is_stella_mentioned({"content": "Hola <@stella-account>"})
+    assert b._is_stella_mentioned({"content": "Hola <@!stella-bot>"})
+    assert not b._is_stella_mentioned({"content": "Hola <@some-other-account>"})
+    assert not b._is_stella_mentioned({"content": "Hola @stella-account"})
+
+
+def test_event_level_mention_uid_alias_is_not_lost_when_message_array_is_empty(monkeypatch):
+    import stella.bot as bot_module
+
+    calls = []
+    monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
+    b = bot()
+    async def capture_ai(*args):
+        calls.append(args)
+    b._ai_assist = capture_ai
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "content": "¿Qué opinas?",
+            "mentions": [],
+            "author": {"uid": "sender-uid", "nickname": "Persona"},
+        },
+        "mentionedUserIds": ["stella-account"],
+    }))
+
+    assert len(calls) == 1
+    assert calls[0][3] == "¿Qué opinas?"
+
+
+def test_structured_mention_parser_accepts_target_and_recipient_uid_aliases():
+    b = bot()
+    message = {
+        "Mentions": [
+            {"targetUid": "target-one", "displayName": "Uno"},
+            {"recipientId": "target-two", "nickname": "Dos"},
+            {"actorUid": "target-three", "name": "Tres"},
+            {"authorId": "target-four", "name": "Cuatro"},
+        ]
+    }
+    targets = b._structured_mention_targets(message, "sender-uid")
+    assert targets == [
+        {"uid": "target-one", "name": "Uno"},
+        {"uid": "target-two", "name": "Dos"},
+        {"uid": "target-three", "name": "Tres"},
+        {"uid": "target-four", "name": "Cuatro"},
+    ]
+
+
+def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():
+    b = bot()
+    assert b._structured_mention_targets(
+        {"mentions": ["Stella", "Nombre visible"], "nickname": "No es UID"},
+        "sender-uid",
+    ) == []
+
+
+def test_mention_command_does_not_duplicate_an_already_visible_target():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Jose Antonio"}]
+        if value == "Jose Antonio" else []
+    )
+
+    asyncio.run(b._mention_users(
+        "r",
+        "sender-uid",
+        "SINNER",
+        "@Jose Antonio ven a ver esto",
+        {"content": "!mencionar @Jose Antonio"},
+    ))
+
+    assert len(b.platform.sent) == 1
+    text = b.platform.sent[0][1]
+    assert text.count("@Jose Antonio") == 1
+    assert text.endswith("@Jose Antonio ven a ver esto")

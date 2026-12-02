@@ -47,6 +47,73 @@ from stella.link_analysis import extract_message_urls, inspect_link_signals, for
 
 log = logging.getLogger("stella.bot")
 
+def _normalized_payload_key(value: Any) -> str:
+    """Normalize JSON field names so camelCase, snake_case and case variants agree."""
+    return "".join(character for character in str(value or "").casefold() if character.isalnum())
+
+
+_MENTION_FIELD_KEYS = frozenset({
+    "mention", "mentions", "mentionedusers", "mentioneduserids",
+    "usermentions", "useruids", "mentionids", "mentionlist",
+    "usersmentioned", "targetusers", "targetids",
+    "recipientusers", "recipientids", "accountids",
+})
+_MENTION_UID_KEYS = (
+    "uid", "userid", "useruid", "authoruid", "authorid",
+    "senderuid", "senderid", "actoruid", "actorid",
+    "mentioneduserid", "mentioneduid", "mentionuid",
+    "memberid", "memberuid", "accountid", "accountuid",
+    "targetuid", "targetid", "recipientuid", "recipientid", "id",
+)
+_MENTION_NAME_KEYS = (
+    "nickname", "displayname", "username", "name", "label",
+    "authorname", "sendername", "targetname", "recipientname", "mentionname",
+)
+_MENTION_NESTED_KEYS = (
+    "user", "author", "sender", "member", "mention", "target",
+    "profile", "recipient", "account", "participant", "mentioneduser",
+    "entity", "data", "attributes",
+)
+_MENTION_CONTAINER_KEYS = frozenset({
+    "users", "userids", "ids", "items", "data", "mentions",
+    "mentionids", "targets", "members", "participants",
+    "mentionedusers", "mentioneduserids", "usermentions",
+    "mentionlist", "usersmentioned", "targetusers", "targetids",
+    "recipientusers", "recipientids", "useruids", "accountids",
+})
+_MENTION_UID_COLLECTION_KEYS = frozenset({
+    "users", "userids", "ids", "mentionids", "mentioneduserids",
+    "targetids", "recipientids", "useruids", "accountids",
+})
+_MENTION_RESERVED_MAP_KEYS = (
+    _MENTION_FIELD_KEYS | frozenset(_MENTION_UID_KEYS)
+    | frozenset(_MENTION_NAME_KEYS) | frozenset(_MENTION_NESTED_KEYS)
+    | frozenset({"type", "kind", "count", "total", "status", "value", "label"})
+)
+_REPLY_METADATA_KEYS = frozenset({
+    "replymessage", "replyto", "replytomessage", "replymessageid",
+    "replytomessageid", "referencedmessageid", "referencedmessage",
+    "quotedmessageid", "quotedmessage", "parentmessageid",
+    "replytoid", "replyid", "replyauthor", "replyuser", "replysender",
+    "replytouser", "replytoauthor", "quotedauthor", "quoteduser",
+    "parentauthor", "parentuser", "reference", "messagereference",
+    "quote", "quoted", "replyinfo",
+})
+
+
+def _is_mention_field(value: Any) -> bool:
+    return _normalized_payload_key(value) in _MENTION_FIELD_KEYS
+
+
+def _mention_field_entries(source: Any):
+    if not isinstance(source, dict):
+        return
+    for key, value in source.items():
+        if _is_mention_field(key):
+            yield str(key), value
+
+
+
 MAX_TRACKED_USERS = 5000
 ANTISPAM_WINDOW_SECONDS = 8
 ANTISPAM_WARNING_COOLDOWN = 60
@@ -1308,110 +1375,124 @@ class StellaBot:
 
     @staticmethod
     def _mention_target_from_object(value: Any) -> dict[str, str] | None:
-        """Convert an Anarchy structured mention into its account UID and display label."""
-        # Bare strings are labels or ambiguous scalar values, not proof of an
-        # Anarchy account identity. Only structured objects may establish a UID.
+        """Convert structured Anarchy mention metadata into one verified account UID."""
+        # Display labels and arbitrary strings are never treated as account identity.
         if not isinstance(value, dict):
             return None
 
-        nested = (
-            value.get("user") or value.get("author") or value.get("member")
-            or value.get("mention") or value.get("target") or value.get("profile")
-        )
-        if isinstance(nested, dict):
-            value = {**value, **nested}
+        queue: list[tuple[dict[str, Any], int, str]] = [(value, 0, "")]
+        seen: set[int] = set()
+        while queue:
+            current, depth, inherited_name = queue.pop(0)
+            marker = id(current)
+            if marker in seen or depth > 6:
+                continue
+            seen.add(marker)
+            normalized = {
+                _normalized_payload_key(key): item
+                for key, item in current.items()
+            }
 
-        uid = str(
-            value.get("uid") or value.get("userId") or value.get("user_id")
-            or value.get("userID") or value.get("userUid") or value.get("user_uid")
-            or value.get("authorUid") or value.get("author_uid")
-            or value.get("senderUid") or value.get("sender_uid")
-            or value.get("actorUid") or value.get("actor_uid")
-            or value.get("mentionedUserId") or value.get("mentioned_user_id")
-            or value.get("memberId") or value.get("member_id")
-            or value.get("memberUid") or value.get("member_uid")
-            or value.get("accountId") or value.get("account_id")
-            or value.get("id") or ""
-        ).strip()
-        if not uid or len(uid) > 160:
-            return None
+            display_name = next(
+                (
+                    str(normalized[key]).strip()
+                    for key in _MENTION_NAME_KEYS
+                    if normalized.get(key) not in (None, "")
+                    and isinstance(normalized.get(key), (str, int))
+                ),
+                inherited_name,
+            )
+            raw_uid = next(
+                (
+                    normalized[key]
+                    for key in _MENTION_UID_KEYS
+                    if normalized.get(key) not in (None, "")
+                ),
+                None,
+            )
+            if isinstance(raw_uid, (str, int)) and not isinstance(raw_uid, bool):
+                target_uid = str(raw_uid).strip()
+                if target_uid and len(target_uid) <= 160:
+                    name = re.sub(
+                        r"[\\x00-\\x1f\\x7f@<>]",
+                        "",
+                        " ".join(str(display_name or "usuario").split()),
+                    )[:80]
+                    return {"uid": target_uid, "name": name or "usuario"}
 
-        raw_name = (
-            value.get("nickname") or value.get("displayName")
-            or value.get("display_name") or value.get("username")
-            or value.get("name") or value.get("label")
-            or value.get("authorName") or value.get("author_name")
-            or value.get("senderName") or value.get("sender_name")
-            or "usuario"
-        )
-        name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(str(raw_name).split()))[:80]
-        return {"uid": uid, "name": name or "usuario"}
+            if depth >= 6:
+                continue
+            for key in _MENTION_NESTED_KEYS:
+                nested = normalized.get(key)
+                if isinstance(nested, dict):
+                    queue.append((nested, depth + 1, display_name))
+                elif isinstance(nested, (list, tuple)):
+                    queue.extend(
+                        (item, depth + 1, display_name)
+                        for item in nested if isinstance(item, dict)
+                    )
+        return None
 
     @staticmethod
     def _mention_payload_items(raw: Any) -> list[Any]:
-        """Flatten supported Anarchy mention containers without trusting labels as UIDs."""
+        """Flatten mention payloads without promoting ordinary display text to a UID."""
         items: list[Any] = []
-        identity_keys = {
-            "uid", "userId", "user_id", "userID", "userUid", "user_uid",
-            "authorId", "author_id", "senderId", "sender_id",
-            "mentionedUserId", "mentioned_user_id", "memberId", "member_id",
-            "memberUid", "member_uid", "accountId", "account_id", "id",
-        }
-        container_keys = (
-            "users", "userIds", "user_ids", "ids", "items", "data",
-            "mentions", "mentionIds", "mention_ids", "targets",
-            "members", "participants", "mentionedUsers", "mentioned_users",
-            "userMentions", "user_mentions", "mentionList", "mention_list",
-            "usersMentioned", "users_mentioned",
-        )
-        # These containers are specifically UID collections in Anarchy's
-        # mention metadata. A top-level ["Display name"] is not identity.
-        uid_collection_keys = {
-            "users", "userIds", "user_ids", "ids", "mentionIds", "mention_ids",
-        }
+        visited: set[int] = set()
 
         def visit(value: Any, depth: int = 0, *, allow_string_uid: bool = False) -> None:
-            if depth > 5 or value is None:
+            if depth > 6 or value is None:
                 return
             if isinstance(value, (list, tuple, set)):
                 for entry in value:
                     if isinstance(entry, str):
-                        if allow_string_uid and entry.strip():
-                            items.append({"uid": entry.strip()[:160]})
-                    else:
+                        if allow_string_uid and entry.strip() and len(entry.strip()) <= 160:
+                            items.append({"uid": entry.strip()})
+                    elif isinstance(entry, dict):
                         visit(entry, depth + 1, allow_string_uid=allow_string_uid)
                 return
-            if isinstance(value, str):
-                return
-            if not isinstance(value, dict):
+            if isinstance(value, str) or not isinstance(value, dict):
                 return
 
-            if identity_keys.intersection(value) or any(
-                isinstance(value.get(key), dict)
-                and identity_keys.intersection(value[key])
-                for key in ("user", "author", "member", "mention", "target", "profile")
-            ):
+            marker = id(value)
+            if marker in visited:
+                return
+            visited.add(marker)
+
+            if StellaBot._mention_target_from_object(value):
                 items.append(value)
                 return
 
+            normalized = {
+                _normalized_payload_key(key): item
+                for key, item in value.items()
+            }
             found_container = False
-            for key in container_keys:
-                if key in value:
-                    found_container = True
-                    visit(
-                        value[key],
-                        depth + 1,
-                        allow_string_uid=key in uid_collection_keys,
-                    )
+            for key in _MENTION_CONTAINER_KEYS:
+                if key not in normalized:
+                    continue
+                found_container = True
+                visit(
+                    normalized[key],
+                    depth + 1,
+                    allow_string_uid=key in _MENTION_UID_COLLECTION_KEYS,
+                )
             if found_container:
                 return
 
-            # Some Anarchy payloads index mention objects by account UID.
+            # Some Anarchy variants index mention objects by account UID.
+            # Exclude schema/property names so they cannot become fake UIDs.
             for key, entry in value.items():
+                normalized_key = _normalized_payload_key(key)
+                if (
+                    normalized_key in _MENTION_RESERVED_MAP_KEYS
+                    or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", str(key))
+                ):
+                    continue
                 if isinstance(entry, dict):
                     items.append({"uid": str(key), **entry})
                 elif isinstance(entry, str) and entry.strip():
                     items.append({"uid": str(key), "nickname": entry})
+
         visit(raw)
         return items
 
@@ -1423,12 +1504,8 @@ class StellaBot:
         targets: list[dict[str, str]] = []
         seen: set[str] = set()
 
-        for field in (
-            "mentions", "mentionedUsers", "mentioned_users", "mention",
-            "userMentions", "user_mentions", "mentionIds", "mention_ids",
-            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
-        ):
-            for item in self._mention_payload_items(message.get(field)):
+        for _field, raw_mentions in _mention_field_entries(message):
+            for item in self._mention_payload_items(raw_mentions):
                 target = self._mention_target_from_object(item)
                 if not target:
                     continue
@@ -1494,7 +1571,12 @@ class StellaBot:
                 message,
             )
             return
-        labels = " ".join(f"@{target['name']}" for target in targets)
+        visible_arg_targets = self._resolve_visible_mentions_in_text(args, uid)
+        visible_arg_uids = {target["uid"] for target in visible_arg_targets}
+        missing_labels = [
+            target for target in targets if target["uid"] not in visible_arg_uids
+        ]
+        labels = " ".join(f"@{target['name']}" for target in missing_labels)
         content = f"{labels} {args.strip()}".strip()
         # Anarchy's documented bot-send API has no outbound mentions field.
         # Keep the visible @name text, but do not send an undocumented payload.
@@ -1542,8 +1624,6 @@ class StellaBot:
         )
         message_keys = {
             "content", "text", "body", "author", "sender", "user", "member",
-            "mentions", "mentionedUsers", "mentioned_users", "userMentions",
-            "user_mentions", "mentionIds", "mention_ids",
         }
         message_source = next(
             (
@@ -1554,7 +1634,11 @@ class StellaBot:
         )
         if not isinstance(message_source, dict):
             message_source = next(
-                (container for container in event_containers if message_keys.intersection(container)),
+                (
+                    container for container in event_containers
+                    if message_keys.intersection(container)
+                    or any(True for _ in _mention_field_entries(container))
+                ),
                 {},
             )
         message_data = dict(message_source) if isinstance(message_source, dict) else {}
@@ -1749,37 +1833,19 @@ class StellaBot:
         if event_type not in {"message", "message.created", "message_create", "message.edited"}:
             return
         message = dict(message_data)
-        reply_metadata_keys = (
-            "replyMessage", "reply_message", "replyTo", "reply_to",
-            "replyToMessage", "reply_to_message", "replyMessageId",
-            "reply_message_id", "replyToMessageId", "reply_to_message_id",
-            "referencedMessageId", "referenced_message_id",
-            "referencedMessage", "referenced_message",
-            "quotedMessageId", "quoted_message_id", "quotedMessage",
-            "quoted_message", "parentMessageId", "parent_message_id",
-            "replyToId", "reply_to_id", "replyId", "reply_id",
-            "replyAuthor", "reply_author", "replyUser", "reply_user",
-            "replySender", "reply_sender", "replyToUser", "reply_to_user",
-            "replyToAuthor", "reply_to_author", "quotedAuthor", "quoted_author",
-            "quotedUser", "quoted_user", "parentAuthor", "parent_author",
-            "parentUser", "parent_user",
-            "reference", "messageReference", "message_reference",
-            "quote", "quoted", "replyInfo", "reply_info", "reply",
-            "mentions", "mentionedUsers", "mentioned_users", "mention",
-            "userMentions", "user_mentions", "mentionIds", "mention_ids",
-            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
-        )
-        mention_fields = {
-            "mentions", "mentionedUsers", "mentioned_users", "mention",
-            "userMentions", "user_mentions", "mentionIds", "mention_ids",
-            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
-        }
         for source in event_containers:
-            for key in reply_metadata_keys:
-                if key in source and (
-                    key not in message or (key in mention_fields and not message.get(key))
-                ):
-                    message[key] = source[key]
+            existing_metadata_keys = {
+                _normalized_payload_key(key) for key in message
+            }
+            for key, value in source.items():
+                normalized_key = _normalized_payload_key(key)
+                is_mention_metadata = normalized_key in _MENTION_FIELD_KEYS
+                if normalized_key not in _REPLY_METADATA_KEYS and not is_mention_metadata:
+                    continue
+                already_present = normalized_key in existing_metadata_keys
+                if not already_present or (is_mention_metadata and not message.get(key)):
+                    message[key] = value
+                    existing_metadata_keys.add(normalized_key)
             for key in ("author", "sender", "user", "member"):
                 if key not in message and isinstance(source.get(key), dict):
                     message[key] = source[key]
@@ -1880,28 +1946,17 @@ class StellaBot:
             or prefixed_named_call is not None
             or owner_control_request
         )
-        mention_field_names = (
-            "mentions", "mentionedUsers", "mentioned_users", "mention",
-            "userMentions", "user_mentions", "mentionIds", "mention_ids",
-            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
-        )
         mention_shapes: list[str] = []
         for source_index, source in enumerate((message, *event_containers)):
-            for field in mention_field_names:
-                if field not in source:
-                    continue
-                value = source[field]
+            for field, value in _mention_field_entries(source):
                 # Empty containers are common in Anarchy payloads and do not
-                # represent a mention. Ignore them instead of creating a
-                # chat.mention.received audit event for every ordinary message.
+                # represent a mention or an activation attempt.
                 if not self._mention_payload_items(value):
                     continue
                 if isinstance(value, dict):
                     shape = "object:" + ",".join(sorted(str(key) for key in value.keys())[:12])
                 elif isinstance(value, (list, tuple, set)):
                     shape = f"array:{len(value)}"
-                elif value is None:
-                    shape = "null"
                 else:
                     shape = type(value).__name__
                 mention_shapes.append(f"{source_index}.{field}={shape}")
@@ -2090,20 +2145,22 @@ class StellaBot:
         return {str(identity.get(k) or "").strip() for k in ("uid", "userId", "id", "botId", "bot_id") if str(identity.get(k) or "").strip()}
 
     def _is_stella_mentioned(self, message: dict[str, Any]) -> bool:
-        """Detect Stella only from a structured Anarchy account UID."""
+        """Detect Stella from verified Anarchy metadata or an exact UID mention token."""
         identity_ids = self._stella_identity_ids()
         if not identity_ids:
             return False
-        for field in (
-            "mentions", "mentionedUsers", "mentioned_users", "mention",
-            "userMentions", "user_mentions", "mentionIds", "mention_ids",
-            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
-        ):
-            for item in self._mention_payload_items(message.get(field)):
+        for _field, raw_mentions in _mention_field_entries(message):
+            for item in self._mention_payload_items(raw_mentions):
                 target = self._mention_target_from_object(item)
                 if target and target["uid"] in identity_ids:
                     return True
-        return False
+
+        content = str(message.get("content") or message.get("text") or "")
+        # Keep this exact: a plain @name is not an account identity.
+        return any(
+            match.group(1) in identity_ids
+            for match in re.finditer(r"<@!?([A-Za-z0-9_.:-]{1,160})>", content)
+        )
 
     @staticmethod
     def _reply_reference_objects(*sources: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2115,7 +2172,8 @@ class StellaBot:
         """
         reference_keys = (
             "replyMessage", "reply_message", "replyTo", "reply_to",
-            "replyToMessage", "reply_to_message", "reference",
+            "replyToMessage", "reply_to_message", "parentMessage", "parent_message",
+            "replyContext", "reply_context", "messageReply", "message_reply", "reference",
             "messageReference", "message_reference", "referenceMessage",
             "reference_message", "referencedMessage", "referenced_message",
             "quotedMessage", "quoted_message", "quoted", "quote",
@@ -2127,9 +2185,10 @@ class StellaBot:
             "parentUser", "parent_user",
         )
         nested_keys = (
-            "message", "quotedMessage", "quoted_message", "replyMessage",
+            "message", "quoted", "quotedMessage", "quoted_message", "replyMessage",
             "reply_message", "replyToMessage", "reply_to_message",
-            "reference", "referencedMessage", "referenced_message",
+            "parentMessage", "parent_message", "replyContext", "reply_context",
+            "messageReply", "message_reply", "reference", "referencedMessage", "referenced_message",
             "replyAuthor", "reply_author", "replyUser", "reply_user",
             "replySender", "reply_sender", "replyToUser", "reply_to_user",
             "replyToAuthor", "reply_to_author", "quotedAuthor", "quoted_author",
@@ -2183,7 +2242,7 @@ class StellaBot:
         for item in objects:
             author = item.get("author") or item.get("sender") or item.get("user")
             if isinstance(author, dict):
-                author_ids = {str(author.get(k) or "").strip() for k in ("uid", "userId", "user_id", "id", "botId", "bot_id") if str(author.get(k) or "").strip()}
+                author_ids = {str(author.get(k) or "").strip() for k in ("uid", "userId", "user_id", "userID", "userUid", "authorUid", "authorId", "senderUid", "senderId", "actorUid", "actorId", "id", "botId", "bot_id") if str(author.get(k) or "").strip()}
                 if author_ids & expected:
                     return True
         return False
@@ -2215,7 +2274,7 @@ class StellaBot:
                 continue
             author_ids = {
                 str(author.get(key) or "").strip()
-                for key in ("uid", "userId", "user_id", "id", "botId", "bot_id")
+                for key in ("uid", "userId", "user_id", "userID", "userUid", "authorUid", "authorId", "senderUid", "senderId", "actorUid", "actorId", "id", "botId", "bot_id")
                 if str(author.get(key) or "").strip()
             }
             if author_ids & expected:
@@ -2259,7 +2318,7 @@ class StellaBot:
                 continue
             author_ids = {
                 str(author.get(key) or "").strip()
-                for key in ("uid", "userId", "user_id", "id", "botId", "bot_id")
+                for key in ("uid", "userId", "user_id", "userID", "userUid", "authorUid", "authorId", "senderUid", "senderId", "actorUid", "actorId", "id", "botId", "bot_id")
                 if str(author.get(key) or "").strip()
             }
             if author_ids & expected:
@@ -2519,7 +2578,11 @@ class StellaBot:
         if amount_only_grant and has_reply_reference:
             # A verified reply author outranks incidental mention metadata.
             message["_stella_reply_only_target"] = True
-            reply_target = await self._resolve_reply_target(room_id, message, uid)
+            message["_stella_resolving_command"] = command
+            try:
+                reply_target = await self._resolve_reply_target(room_id, message, uid)
+            finally:
+                message.pop("_stella_resolving_command", None)
             if reply_target:
                 message["_stella_reply_target"] = reply_target
             else:
@@ -2542,7 +2605,11 @@ class StellaBot:
             )
         )
         if command in target_commands and needs_reply_target and not amount_only_grant:
-            reply_target = await self._resolve_reply_target(room_id, message, uid)
+            message["_stella_resolving_command"] = command
+            try:
+                reply_target = await self._resolve_reply_target(room_id, message, uid)
+            finally:
+                message.pop("_stella_resolving_command", None)
             if reply_target:
                 message["_stella_reply_target"] = reply_target
                 implicit_target = "@" + reply_target["name"]
@@ -2641,8 +2708,72 @@ class StellaBot:
     async def _resolve_reply_target(
         self, room_id: str, message: dict[str, Any], sender_uid: str
     ) -> dict[str, str] | None:
-        """Resolve the author of the message being replied to, using Anarchy's read endpoint if needed."""
+        """Resolve a replied-to author and audit the route without exposing identifiers."""
         excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
+        references = self._reply_reference_objects(message)
+        reply_id_keys = {
+            "replymessageid", "replytomessageid", "referencedmessageid",
+            "quotedmessageid", "parentmessageid", "replytoid", "replyid",
+        }
+        message_id_keys = {"messageid", "targetmessageid", "id"}
+
+        def read_scalar_ids(sources: list[dict[str, Any]], keys: set[str]) -> list[str]:
+            values: list[str] = []
+            for source in sources:
+                for key, value in source.items():
+                    if _normalized_payload_key(key) not in keys:
+                        continue
+                    if isinstance(value, (str, int)) and not isinstance(value, bool):
+                        candidate = str(value).strip()
+                        if candidate and candidate not in values:
+                            values.append(candidate)
+            return values
+
+        direct_ids = read_scalar_ids([message], reply_id_keys)
+        reference_ids = read_scalar_ids(references, message_id_keys)
+        all_ids = direct_ids + [value for value in reference_ids if value not in direct_ids]
+        numeric_ids = [value for value in all_ids if value.isdigit()]
+        reply_id_kind = (
+            "numeric" if numeric_ids
+            else "opaque" if all_ids
+            else "missing"
+        )
+        has_reply_reference = bool(
+            references
+            or all_ids
+            or any(_normalized_payload_key(key) in _REPLY_METADATA_KEYS for key in message)
+        )
+        embedded_author_present = any(
+            isinstance(value, dict)
+            and _normalized_payload_key(key) in {
+                "author", "sender", "user", "member", "profile", "from",
+                "participant", "account", "replyauthor", "replyuser",
+                "replysender", "replytouser", "replytoauthor", "quotedauthor",
+                "quoteduser", "parentauthor", "parentuser",
+            }
+            for quoted in references for key, value in quoted.items()
+        )
+        command = str(
+            message.get("_stella_resolving_command")
+            or message.get("_stella_command")
+            or "comando_social"
+        )[:48]
+
+        def audit_resolution(
+            outcome: str, source: str, *, lookup_attempted: bool = False
+        ) -> None:
+            if not has_reply_reference:
+                return
+            audit_event(
+                "chat.reply_target.resolution",
+                room_id=str(room_id),
+                command=command,
+                outcome=outcome,
+                source=source,
+                reply_id_kind=reply_id_kind,
+                lookup_attempted=lookup_attempted,
+                embedded_author_present=embedded_author_present,
+            )
 
         def normalize_author(value: Any) -> dict[str, str] | None:
             target = self._mention_target_from_object(value)
@@ -2650,75 +2781,68 @@ class StellaBot:
                 return None
             return target
 
-        # Resolve every available quoted object, including outer wrappers:
-        # some payloads place author/sender beside (not inside) reply.message.
-        for quoted in self._reply_reference_objects(message):
-            for author_key in (
-                "author", "sender", "user", "member", "profile",
-                "replyAuthor", "reply_author", "replyUser", "reply_user",
-                "replySender", "reply_sender", "replyToUser", "reply_to_user",
-                "replyToAuthor", "reply_to_author", "quotedAuthor", "quoted_author",
-                "quotedUser", "quoted_user", "parentAuthor", "parent_author",
-                "parentUser", "parent_user",
-            ):
-                author = quoted.get(author_key)
+        author_keys = (
+            "author", "sender", "user", "member", "profile", "from",
+            "participant", "account", "replyAuthor", "reply_author",
+            "replyUser", "reply_user", "replySender", "reply_sender",
+            "replyToUser", "reply_to_user", "replyToAuthor", "reply_to_author",
+            "quotedAuthor", "quoted_author", "quotedUser", "quoted_user",
+            "parentAuthor", "parent_author", "parentUser", "parent_user",
+        )
+        for quoted in references:
+            for author_key in author_keys:
+                author = next(
+                    (
+                        value for key, value in quoted.items()
+                        if _normalized_payload_key(key) == _normalized_payload_key(author_key)
+                        and isinstance(value, dict)
+                    ),
+                    None,
+                )
                 target = normalize_author(author)
                 if target:
+                    audit_resolution("resolved", "embedded_author")
                     return target
-            # Some APIs put uid/userId and nickname directly on the reply wrapper.
             target = normalize_author(quoted)
             if target:
+                audit_resolution("resolved", "reply_wrapper")
                 return target
 
-        reply_id = ""
-        reply_id_keys = (
-            "replyMessageId", "reply_message_id", "replyToMessageId",
-            "reply_to_message_id", "referencedMessageId", "referenced_message_id",
-            "quotedMessageId", "quoted_message_id", "parentMessageId",
-            "parent_message_id", "replyToId", "reply_to_id", "replyId",
-            "reply_id",
-        )
-        for key in reply_id_keys:
-            value = message.get(key)
-            if isinstance(value, (str, int)) and str(value).strip():
-                reply_id = str(value).strip()
-                break
-        # A few webhook variants place the target ID in replyTo/reply/references
-        # as a scalar instead of an object.
-        if not reply_id:
-            for key in (
-                "replyTo", "reply_to", "reply", "reference",
-                "referencedMessage", "referenced_message", "quotedMessage",
-                "quoted_message",
-            ):
-                value = message.get(key)
-                if isinstance(value, (str, int)) and str(value).strip():
-                    reply_id = str(value).strip()
-                    break
-        if not reply_id:
-            for reference in self._reply_reference_objects(message):
-                for key in ("messageId", "message_id", "targetMessageId", "target_message_id", "id"):
-                    value = reference.get(key)
-                    if isinstance(value, (str, int)) and str(value).strip():
-                        reply_id = str(value).strip()
-                        break
-                if reply_id:
-                    break
-        if not reply_id:
+        if not has_reply_reference:
+            return None
+        if not numeric_ids:
+            audit_resolution(
+                "unresolved",
+                "opaque_reply_id" if all_ids else "missing_reply_id",
+            )
             return None
 
         reader = getattr(self.platform, "get_message", None)
         if not callable(reader):
+            audit_resolution("unresolved", "read_endpoint_unavailable")
             return None
-        try:
-            quoted = await reader(room_id, reply_id)
-        except Exception as exc:
-            log.warning("Could not resolve replied-to command target (%s).", type(exc).__name__)
-            return None
-        if not isinstance(quoted, dict):
-            return None
-        author = quoted.get("author") or quoted.get("sender") or quoted.get("user")
-        return normalize_author(author or quoted)
+
+        for reply_id in numeric_ids:
+            try:
+                quoted = await reader(room_id, reply_id)
+            except Exception as exc:
+                log.debug("Could not resolve replied-to author (%s).", type(exc).__name__)
+                continue
+            if not isinstance(quoted, dict):
+                continue
+            candidates = [quoted]
+            nested_message = quoted.get("message")
+            if isinstance(nested_message, dict):
+                candidates.insert(0, nested_message)
+            for candidate in candidates:
+                for author_key in ("author", "sender", "user", "member", "from", "participant"):
+                    target = normalize_author(candidate.get(author_key))
+                    if target:
+                        audit_resolution("resolved", "message_read_api", lookup_attempted=True)
+                        return target
+
+        audit_resolution("unresolved", "message_read_api", lookup_attempted=True)
+        return None
 
     def _resolve_visible_mention(
         self, value: Any, sender_uid: str = "", *, allow_sender: bool = False
