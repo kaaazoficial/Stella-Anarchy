@@ -1361,7 +1361,9 @@ class StellaBot:
         container_keys = (
             "users", "userIds", "user_ids", "ids", "items", "data",
             "mentions", "mentionIds", "mention_ids", "targets",
-            "members", "participants",
+            "members", "participants", "mentionedUsers", "mentioned_users",
+            "userMentions", "user_mentions", "mentionList", "mention_list",
+            "usersMentioned", "users_mentioned",
         )
 
         def visit(value: Any, depth: int = 0) -> None:
@@ -1424,6 +1426,7 @@ class StellaBot:
         for field in (
             "mentions", "mentionedUsers", "mentioned_users", "mention",
             "userMentions", "user_mentions", "mentionIds", "mention_ids",
+            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
         ):
             for item in self._mention_payload_items(message.get(field)):
                 target = self._mention_target_from_object(item)
@@ -1449,9 +1452,16 @@ class StellaBot:
         return targets[:20]
 
     def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
-        """Return explicit Anarchy mentions plus a separately verified reply author."""
+        """Resolve structured mentions, exact visible @labels, and a verified reply author."""
         targets = self._structured_mention_targets(message, sender_uid)
         seen = {target["uid"] for target in targets}
+        for target in self._resolve_visible_mentions_in_text(
+            str(message.get("content") or message.get("text") or ""),
+            sender_uid,
+        ):
+            if target["uid"] not in seen:
+                seen.add(target["uid"])
+                targets.append(target)
         for reference in self._reply_reference_objects(message):
             author = (
                 reference.get("author") or reference.get("sender")
@@ -1472,11 +1482,10 @@ class StellaBot:
     async def _mention_users(
         self, room_id: str, uid: str, name: str, args: str, message: dict[str, Any]
     ) -> None:
-        targets = self._mention_targets(message, uid)
-        if not targets:
-            visible_target = self._resolve_visible_mention(args.strip(), uid)
-            if visible_target:
-                targets = [visible_target]
+        targets = self._mention_targets(
+            {**message, "content": str(args or message.get("content") or "")},
+            uid,
+        )
         if not targets:
             await self._reply(
                 room_id,
@@ -1491,29 +1500,72 @@ class StellaBot:
         # Keep the visible @name text, but do not send an undocumented payload.
         await self._reply(room_id, content, message)
 
+    @staticmethod
+    def _event_payload_containers(event: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return bounded nested webhook envelopes without mutating the signed payload."""
+        queue: list[dict[str, Any]] = [event] if isinstance(event, dict) else []
+        result: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        while queue and len(result) < 16:
+            current = queue.pop(0)
+            marker = id(current)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            result.append(current)
+            for key in ("data", "payload", "event", "result", "item"):
+                child = current.get(key)
+                if isinstance(child, dict):
+                    queue.append(child)
+        return result
+
     async def handle_event(self, event: dict[str, Any]) -> None:
-        event_payload = event.get("data")
-        if not isinstance(event_payload, dict):
-            event_payload = event.get("payload")
-        if not isinstance(event_payload, dict):
-            event_payload = {}
-        event_type = str(event.get("type") or event_payload.get("type") or "").strip().casefold()
-        message_source = event.get("message")
+        event_containers = self._event_payload_containers(event)
+        event_payload = next(
+            (container for container in event_containers[1:] if container is not event),
+            {},
+        )
+        known_event_types = {
+            "message", "message.created", "message_create", "message.edited",
+            "message.deleted", "message_delete", "interaction", "room.ready",
+            "room.join", "room.leave", "room.speaker", "room.end", "room.kicked",
+            "thread.removed",
+        }
+        event_types = [
+            str(container.get("type") or "").strip().casefold()
+            for container in event_containers
+            if container.get("type")
+        ]
+        event_type = next(
+            (value for value in event_types if value in known_event_types),
+            event_types[0] if event_types else "",
+        )
+        message_keys = {
+            "content", "text", "body", "author", "sender", "user", "member",
+            "mentions", "mentionedUsers", "mentioned_users", "userMentions",
+            "user_mentions", "mentionIds", "mention_ids",
+        }
+        message_source = next(
+            (
+                container.get("message") for container in event_containers
+                if isinstance(container.get("message"), dict)
+            ),
+            None,
+        )
         if not isinstance(message_source, dict):
-            message_source = event_payload.get("message")
-        if not isinstance(message_source, dict):
-            message_keys = {"content", "text", "body", "author", "sender", "user", "member", "mentions"}
-            message_source = (
-                event_payload if message_keys.intersection(event_payload)
-                else event if message_keys.intersection(event)
-                else {}
+            message_source = next(
+                (container for container in event_containers if message_keys.intersection(container)),
+                {},
             )
         message_data = dict(message_source) if isinstance(message_source, dict) else {}
-        room_id = str(
-            event.get("threadId") or event.get("thread_id")
-            or event_payload.get("threadId") or event_payload.get("thread_id")
-            or message_data.get("threadId") or message_data.get("thread_id") or ""
-        ).strip()
+        room_id = str(next(
+            (
+                container.get("threadId") or container.get("thread_id")
+                for container in event_containers
+                if container.get("threadId") or container.get("thread_id")
+            ),
+            message_data.get("threadId") or message_data.get("thread_id") or "",
+        )).strip()
         if not room_id:
             return
 
@@ -1524,13 +1576,14 @@ class StellaBot:
             or message_data.get("messageId") or message_data.get("message_id")
             or message_data.get("id") or ""
         ).strip()
-        archive_author = (
-            message_data.get("author") or message_data.get("sender")
-            or message_data.get("user") or message_data.get("member")
-            or event_payload.get("author") or event_payload.get("sender")
-            or event_payload.get("user") or event_payload.get("member")
-            or event.get("author") or event.get("sender")
-            or event.get("user") or event.get("member") or {}
+        archive_author = next(
+            (
+                container.get(key)
+                for container in (message_data, *event_containers)
+                for key in ("author", "sender", "user", "member")
+                if isinstance(container.get(key), dict)
+            ),
+            {},
         )
         if not isinstance(archive_author, dict):
             archive_author = {}
@@ -1713,12 +1766,15 @@ class StellaBot:
             "reference", "messageReference", "message_reference",
             "quote", "quoted", "replyInfo", "reply_info", "reply",
             "mentions", "mentionedUsers", "mentioned_users", "mention",
+            "userMentions", "user_mentions", "mentionIds", "mention_ids",
+            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
         )
         mention_fields = {
             "mentions", "mentionedUsers", "mentioned_users", "mention",
             "userMentions", "user_mentions", "mentionIds", "mention_ids",
+            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
         }
-        for source in (event_payload, event):
+        for source in event_containers:
             for key in reply_metadata_keys:
                 if key in source and (
                     key not in message or (key in mention_fields and not message.get(key))
@@ -1824,6 +1880,36 @@ class StellaBot:
             or prefixed_named_call is not None
             or owner_control_request
         )
+        mention_field_names = (
+            "mentions", "mentionedUsers", "mentioned_users", "mention",
+            "userMentions", "user_mentions", "mentionIds", "mention_ids",
+            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
+        )
+        mention_shapes: list[str] = []
+        for source_index, source in enumerate((message, *event_containers)):
+            for field in mention_field_names:
+                if field in source:
+                    value = source[field]
+                    if isinstance(value, dict):
+                        shape = "object:" + ",".join(sorted(str(key) for key in value.keys())[:12])
+                    elif isinstance(value, (list, tuple, set)):
+                        shape = f"array:{len(value)}"
+                    elif value is None:
+                        shape = "null"
+                    else:
+                        shape = type(value).__name__
+                    mention_shapes.append(f"{source_index}.{field}={shape}")
+        if mention_shapes or "@" in content:
+            audit_event(
+                "chat.mention.received",
+                room_id=room_id,
+                event_type=event_type,
+                mention_shapes=";".join(mention_shapes[:24]),
+                visible_at_count=content.count("@"),
+                structured_target_count=len(self._structured_mention_targets(message, uid)),
+                stella_uid_match=mentioned,
+                stella_text_call=direct_call is not None,
+            )
 
         self._observe_consciousness(
             room_id, event_type="message", uid=uid, content=content,
@@ -1988,6 +2074,7 @@ class StellaBot:
         for field in (
             "mentions", "mentionedUsers", "mentioned_users", "mention",
             "userMentions", "user_mentions", "mentionIds", "mention_ids",
+            "mentionList", "mention_list", "usersMentioned", "users_mentioned",
         ):
             for item in self._mention_payload_items(message.get(field)):
                 target = self._mention_target_from_object(item)
@@ -2674,6 +2761,65 @@ class StellaBot:
             unique[target_uid] = {"uid": target_uid, "name": target_name or visible[:80]}
         return next(iter(unique.values())) if len(unique) == 1 else None
 
+    def _resolve_visible_mentions_in_text(
+        self, content: Any, sender_uid: str = "", *, allow_sender: bool = False
+    ) -> list[dict[str, str]]:
+        """Resolve visible @labels against exact unique member nicknames.
+
+        Nicknames may contain spaces, decorative Unicode and zero-width formatting
+        characters. For each @label, try the longest candidate first and shorten
+        only when trailing command text follows the actual nickname. No fuzzy or
+        substring matching is performed.
+        """
+        text = "".join(
+            char for char in str(content or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"} or char.isspace()
+        )
+        starts: list[int] = []
+        for index, char in enumerate(text):
+            if char != "@":
+                continue
+            if index and (text[index - 1].isalnum() or text[index - 1] in {"_", "@"}):
+                continue
+            starts.append(index)
+
+        resolved: dict[str, dict[str, str]] = {}
+        finder = getattr(getattr(self, "store", None), "find_user_by_normalized_nickname", None)
+        for position, start in enumerate(starts):
+            end = starts[position + 1] if position + 1 < len(starts) else len(text)
+            segment = text[start + 1:end]
+            for delimiter in ("+", "|", ",", ";", "\n", "<", ">"):
+                if delimiter in segment:
+                    segment = segment.split(delimiter, 1)[0]
+            words = segment.split()
+            if not words:
+                continue
+
+            for count in range(len(words), 0, -1):
+                label = " ".join(words[:count]).strip(" \t.,;:!?¡¿()[]{}")
+                if not label:
+                    continue
+                target = self._resolve_visible_mention(
+                    "@" + label,
+                    sender_uid,
+                    allow_sender=allow_sender,
+                )
+                if target:
+                    resolved[target["uid"]] = target
+                    break
+
+                # Ambiguous exact nicknames must not fall back to another
+                # member whose shorter nickname is only a prefix.
+                if callable(finder):
+                    try:
+                        matches = finder(label)
+                    except Exception:
+                        matches = []
+                    if len(matches or []) > 1:
+                        break
+
+        return list(resolved.values())[:20]
+
     def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
         """Resolve a structured mention, an exact visible @label, or a verified reply."""
         author = next(
@@ -2702,16 +2848,11 @@ class StellaBot:
             return None
 
         content = str(message.get("content") or message.get("text") or "")
-        visible_labels = re.findall(r"(?<![\\w@])@([^\\s+|,;<>]+)", content)
-        resolved: dict[str, dict[str, str]] = {}
-        for label in visible_labels:
-            target = self._resolve_visible_mention("@" + label, sender_uid)
-            if target:
-                resolved[target["uid"]] = target
-        if len(resolved) == 1:
-            target = next(iter(resolved.values()))
+        visible_targets = self._resolve_visible_mentions_in_text(content, sender_uid)
+        if len(visible_targets) == 1:
+            target = visible_targets[0]
             return target["uid"], target["name"][:80]
-        if len(resolved) > 1:
+        if len(visible_targets) > 1:
             return None
 
         if isinstance(reply_target, dict):
@@ -4083,9 +4224,9 @@ class StellaBot:
 
         mentioned = self._mentioned_user(message)
         if not mentioned and target.startswith("@"):
-            visible_target = self._resolve_visible_mention(target, uid)
-            if visible_target:
-                mentioned = (visible_target["uid"], visible_target["name"])
+            visible_targets = self._resolve_visible_mentions_in_text(target, uid)
+            if len(visible_targets) == 1:
+                mentioned = (visible_targets[0]["uid"], visible_targets[0]["name"])
         rendered = selected.format(name=name, target=target)
 
         if action in CONSENT_REQUIRED_SOCIAL_ACTIONS:
