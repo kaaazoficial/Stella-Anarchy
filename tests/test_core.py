@@ -179,7 +179,46 @@ def test_webhook_background_dispatch_failure_is_logged_and_not_replayed(monkeypa
             "type": "future.event",
         }).encode()
         stamp = str(int(time.time()))
-    def test_webhook_duplicate_delivery_is_processed_once_after_acknowledgement(monkeypatch):
+        digest = hmac.new(
+            b"test-secret", stamp.encode("ascii") + b"." + raw, hashlib.sha256
+        ).hexdigest()
+
+        class Request:
+            headers = {
+                "X-Anarchy-Bot-Timestamp": stamp,
+                "X-Anarchy-Bot-Signature": f"v1={digest}",
+            }
+
+            async def stream(self):
+                yield raw
+
+        monkeypatch.setattr(main.settings, "webhook_secret", "test-secret", raising=False)
+        calls = 0
+
+        async def fail(event):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("expected background failure")
+
+        monkeypatch.setattr(main.bot, "handle_event", fail)
+        key = main._event_key(json.loads(raw), raw)
+        main.seen_events.pop(key, None)
+        before = main.METRICS["webhook_dispatch_failures"]
+
+        assert await main.receive_webhook(Request()) == {"ok": True}
+        await asyncio.gather(*list(main._active_event_tasks))
+        assert calls == 1
+        assert key in main.seen_events
+        assert main.METRICS["webhook_dispatch_failures"] == before + 1
+        assert await main.receive_webhook(Request()) == {"ok": True, "duplicate": True}
+        assert calls == 1
+
+    with caplog.at_level(logging.ERROR, logger="stella"):
+        asyncio.run(scenario())
+    assert "Background event processing failed" in caplog.text
+
+
+def test_webhook_duplicate_delivery_is_processed_once_after_acknowledgement(monkeypatch):
     import asyncio
     import main
 
@@ -189,23 +228,26 @@ def test_webhook_background_dispatch_failure_is_logged_and_not_replayed(monkeypa
             "type": "future.event",
         }).encode()
         stamp = str(int(time.time()))
-        signature = hmac.new(
+        digest = hmac.new(
             b"test-secret", stamp.encode("ascii") + b"." + raw, hashlib.sha256
         ).hexdigest()
 
         class Request:
             headers = {
                 "X-Anarchy-Bot-Timestamp": stamp,
-                "X-Anarchy-Bot-Signature": f"v1={signature}",
+                "X-Anarchy-Bot-Signature": f"v1={digest}",
             }
+
             async def stream(self):
                 yield raw
 
         monkeypatch.setattr(main.settings, "webhook_secret", "test-secret", raising=False)
         calls = 0
+
         async def handle(event):
             nonlocal calls
             calls += 1
+
         monkeypatch.setattr(main.bot, "handle_event", handle)
         key = main._event_key(json.loads(raw), raw)
         main.seen_events.pop(key, None)
