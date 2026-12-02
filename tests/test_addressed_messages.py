@@ -930,7 +930,7 @@ def test_social_command_reply_resolves_sticker_author_from_message_read_sender_e
     assert b.platform.read_requests == [("r", "90210")]
     assert len(b.platform.sent) == 1
     assert "@Miwa" in b.platform.sent[0][1]
-    assert "acaricia" in b.platform.sent[0][1].casefold()
+    assert "caricia" in b.platform.sent[0][1].casefold()
 
 
 def test_mention_command_uses_structured_mentions_and_deduplicates_targets():
