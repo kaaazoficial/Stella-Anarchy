@@ -152,6 +152,135 @@ def test_structured_stella_mention_is_recognized():
 
 
 
+def test_anarchy_string_uid_mention_arrays_are_resolved_and_named_from_store():
+    b = bot()
+    b.store.get_profile = lambda uid: {"uid": uid, "nickname": "Destino"}
+    message = {"mentions": {"users": ["target-uid"]}}
+
+    assert b._structured_mention_targets(message, "sender-uid") == [
+        {"uid": "target-uid", "name": "Destino"}
+    ]
+    assert b._is_stella_mentioned({"mentions": {"users": ["stella-account"]}})
+
+
+def test_visible_at_mention_resolves_only_one_exact_registered_nickname():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+    message = {
+        "content": "!besar @Destino",
+        "author": {"uid": "sender-uid", "nickname": "Emisor"},
+    }
+
+    assert b._mentioned_user(message) == ("target-uid", "Destino")
+
+
+def test_visible_at_mention_rejects_ambiguous_registered_nicknames():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda _value: [
+        {"uid": "target-1", "nickname": "Destino"},
+        {"uid": "target-2", "nickname": "Destino"},
+    ]
+
+    assert b._mentioned_user({
+        "content": "!besar @Destino",
+        "author": {"uid": "sender-uid", "nickname": "Emisor"},
+    }) is None
+
+
+def test_social_interaction_with_exact_visible_mention_keeps_consent_prompt():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+    message = {
+        "content": "!besar @Destino",
+        "messageId": "source-message",
+        "author": {"uid": "sender-uid", "nickname": "Emisor"},
+        "_stella_social_action": "beso",
+    }
+
+    asyncio.run(b._social_action("r", "sender-uid", "Emisor", "@Destino", message))
+
+    assert len(b.platform.sent) == 1
+    assert "quiere realizar la interacción" in b.platform.sent[0][1]
+    session = b._social_interactions[("r", "sent-1")]
+    assert session["target_uid"] == "target-uid"
+    assert session["target_name"] == "Destino"
+
+
+def test_sinner_can_use_exact_visible_mention_without_consent_prompt():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+    message = {
+        "content": "!besar @Destino",
+        "messageId": "source-message",
+        "author": {"uid": "owner", "nickname": "SINNER"},
+        "_stella_social_action": "beso",
+    }
+
+    asyncio.run(b._social_action("r", "owner", "SINNER", "@Destino", message))
+
+    assert len(b.platform.sent) == 1
+    assert "quiere realizar la interacción" not in b.platform.sent[0][1]
+    assert b.platform.sent_options[0]["buttons"] is None
+
+
+def test_ship_resolves_exact_visible_at_mentions_from_room_accounts():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+
+    asyncio.run(b._ship(
+        "r", "sender-uid", "Emisor", "Yo + @Destino",
+        {"content": "!ship Yo + @Destino"},
+    ))
+
+    assert len(b.platform.sent) == 1
+    assert "Emisor" in b.platform.sent[0][1]
+    assert "Destino" in b.platform.sent[0][1]
+
+
+def test_author_resolution_accepts_sender_user_id_and_flattened_events():
+    b = bot()
+    calls = []
+
+    async def capture(*args):
+        calls.append(args)
+
+    b._command = capture
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "content": "!ping",
+            "sender": {"userId": "sender-uid", "nickname": "Remitente"},
+        },
+    }))
+
+    assert len(calls) == 1
+    assert calls[0][1:3] == ("sender-uid", "Remitente")
+    calls.clear()
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "content": "!ping",
+        "user": {"user_id": "flat-uid", "displayName": "Plano"},
+    }))
+
+    assert len(calls) == 1
+    assert calls[0][1:3] == ("flat-uid", "Plano")
+
+
 def test_common_prefix_commands_work_without_name_or_reply():
     for command in ("!ayuda", "!menu", "!ping", "-ayuda", "-menu", "-ping", "/ayuda", "/menu", "/ping"):
         b=bot()
