@@ -219,8 +219,9 @@ def verify_signature(raw: bytes, timestamp: str, signature: str, secret: str) ->
     if abs(time.time() - stamp) > SIGNATURE_TOLERANCE_SECONDS:
         return False
     supplied = signature.strip()
-    if supplied.startswith("v1="):
-        supplied = supplied[3:]
+    if not supplied.startswith("v1="):
+        return False
+    supplied = supplied[3:]
     if not re.fullmatch(r"[0-9a-fA-F]{64}", supplied):
         return False
     expected = hmac.new(
