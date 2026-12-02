@@ -27,7 +27,7 @@ def test_chat_log_includes_message_and_display_name_without_private_ids(caplog):
         )
 
     record = _last_record(caplog)
-    assert record.startswith("[CHAT] ")
+    assert record.startswith("[CHAT IN] ")
     assert "Sala" not in record
     assert "General (room-1)" in record
     assert "Nombre visible ↪: Hola Stella, ¿cómo estás?" in record
@@ -36,6 +36,21 @@ def test_chat_log_includes_message_and_display_name_without_private_ids(caplog):
     assert "message-1" not in record
     assert "parent-message" not in record
     assert "[contenido omitido]" not in record
+
+
+def test_outgoing_and_edited_chat_messages_have_distinct_prefixes(caplog):
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        audit_event("chat.message.out", room_id="191", content="Respuesta de Stella")
+        audit_event(
+            "chat.message.edited",
+            room_id="191",
+            actor_name="Persona",
+            content="Mensaje corregido",
+        )
+
+    records = [record.message for record in caplog.records if record.name == "stella.audit"]
+    assert records[0].startswith("[CHAT OUT] | Sala 191 | Stella: Respuesta de Stella")
+    assert records[1].startswith("[CHAT EDIT] | Sala 191 | Persona: Mensaje corregido")
 
 
 def test_chat_content_is_logged_even_when_legacy_flag_is_false(caplog, monkeypatch):
