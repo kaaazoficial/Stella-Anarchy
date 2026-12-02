@@ -274,10 +274,38 @@ class AnarchyClient:
         data = result.get("data")
         if not isinstance(data, dict):
             return None
-        message = data.get("message")
-        if isinstance(message, dict):
-            return message
-        return data if isinstance(data.get("author"), dict) else None
+
+        # The read endpoint has returned message records with different author
+        # envelopes over time. Do not silently reject valid records just because
+        # they expose the sender as "sender", "user", or "member" instead of
+        # the single "author" key.
+        queue: list[dict[str, Any]] = [data]
+        seen: set[int] = set()
+        while queue:
+            candidate = queue.pop(0)
+            marker = id(candidate)
+            if marker in seen:
+                continue
+            seen.add(marker)
+
+            if any(
+                isinstance(candidate.get(key), dict)
+                for key in ("author", "sender", "user", "member", "from", "participant")
+            ):
+                return candidate
+
+            # Some API responses add an envelope around the message record.
+            # Prefer the concrete message object before generic data wrappers.
+            for key in ("message", "item", "result", "data", "payload"):
+                nested = candidate.get(key)
+                if isinstance(nested, dict):
+                    queue.append(nested)
+
+        log.debug(
+            "Anarchy message lookup returned no recognized author envelope; top-level keys=%s",
+            sorted(str(key) for key in data.keys())[:24],
+        )
+        return None
 
     async def get_bot_identity(self) -> dict[str, Any] | None:
         """Return the authenticated bot identity from Anarchy GET /me."""
