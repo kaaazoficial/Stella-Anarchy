@@ -2697,6 +2697,12 @@ class StellaBot:
             nested_message = quoted.get("message")
             if isinstance(nested_message, dict):
                 candidates.insert(0, nested_message)
+            data_payload = quoted.get("data")
+            if isinstance(data_payload, dict):
+                candidates.insert(0, data_payload)
+                data_message = data_payload.get("message")
+                if isinstance(data_message, dict):
+                    candidates.insert(0, data_message)
             for candidate in candidates:
                 for author_key in ("author", "sender", "user", "member", "from", "participant"):
                     target = normalize_author(candidate.get(author_key))
