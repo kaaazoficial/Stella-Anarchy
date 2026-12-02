@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from typing import Any
@@ -24,10 +26,34 @@ from stella.economy_memory import QdrantEconomyMemory
 from stella.metrics import render_prometheus_metrics
 from stella.storage_manager import verify_sqlite_database
 
+class _LocalTimeFormatter(logging.Formatter):
+    """Format Render log timestamps in the configured local timezone."""
+
+    def __init__(self, fmt: str, timezone_name: str) -> None:
+        super().__init__(fmt)
+        try:
+            self._timezone = ZoneInfo(timezone_name)
+        except Exception:
+            self._timezone = timezone.utc
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        timestamp = datetime.fromtimestamp(record.created, self._timezone)
+        rendered = timestamp.strftime(datefmt or "%Y-%m-%d %H:%M:%S")
+        return f"{rendered},{int(record.msecs):03d} {timestamp.strftime('%z')}"
+
+
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    format=_LOG_FORMAT,
 )
+_log_timezone = os.getenv(
+    "STELLA_LOG_TIMEZONE",
+    os.getenv("STELLA_AUDIT_TIMEZONE", "America/Santiago"),
+).strip() or "UTC"
+_log_formatter = _LocalTimeFormatter(_LOG_FORMAT, _log_timezone)
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(_log_formatter)
 for noisy_http_logger in ("httpx", "httpcore", "uvicorn.access"):
     logging.getLogger(noisy_http_logger).setLevel(logging.WARNING)
 
