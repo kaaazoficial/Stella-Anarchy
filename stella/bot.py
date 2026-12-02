@@ -1310,10 +1310,15 @@ class StellaBot:
 
         uid = str(
             value.get("uid") or value.get("userId") or value.get("user_id")
-            or value.get("userID") or value.get("mentionedUserId")
-            or value.get("mentioned_user_id") or value.get("memberId")
-            or value.get("member_id") or value.get("memberUid")
-            or value.get("member_uid") or value.get("id") or ""
+            or value.get("userID") or value.get("userUid") or value.get("user_uid")
+            or value.get("authorUid") or value.get("author_uid")
+            or value.get("senderUid") or value.get("sender_uid")
+            or value.get("actorUid") or value.get("actor_uid")
+            or value.get("mentionedUserId") or value.get("mentioned_user_id")
+            or value.get("memberId") or value.get("member_id")
+            or value.get("memberUid") or value.get("member_uid")
+            or value.get("accountId") or value.get("account_id")
+            or value.get("id") or ""
         ).strip()
         if not uid or len(uid) > 160:
             return None
@@ -1321,7 +1326,10 @@ class StellaBot:
         raw_name = (
             value.get("nickname") or value.get("displayName")
             or value.get("display_name") or value.get("username")
-            or value.get("name") or value.get("label") or "usuario"
+            or value.get("name") or value.get("label")
+            or value.get("authorName") or value.get("author_name")
+            or value.get("senderName") or value.get("sender_name")
+            or "usuario"
         )
         name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(str(raw_name).split()))[:80]
         return {"uid": uid, "name": name or "usuario"}
@@ -1635,6 +1643,11 @@ class StellaBot:
             "quotedMessageId", "quoted_message_id", "quotedMessage",
             "quoted_message", "parentMessageId", "parent_message_id",
             "replyToId", "reply_to_id", "replyId", "reply_id",
+            "replyAuthor", "reply_author", "replyUser", "reply_user",
+            "replySender", "reply_sender", "replyToUser", "reply_to_user",
+            "replyToAuthor", "reply_to_author", "quotedAuthor", "quoted_author",
+            "quotedUser", "quoted_user", "parentAuthor", "parent_author",
+            "parentUser", "parent_user",
             "reference", "messageReference", "message_reference",
             "quote", "quoted", "replyInfo", "reply_info", "reply",
             "mentions", "mentionedUsers", "mentioned_users", "mention",
@@ -1919,12 +1932,21 @@ class StellaBot:
             "reference_message", "referencedMessage", "referenced_message",
             "quotedMessage", "quoted_message", "quoted", "quote",
             "replyInfo", "reply_info", "reply",
+            "replyAuthor", "reply_author", "replyUser", "reply_user",
+            "replySender", "reply_sender", "replyToUser", "reply_to_user",
+            "replyToAuthor", "reply_to_author", "quotedAuthor", "quoted_author",
+            "quotedUser", "quoted_user", "parentAuthor", "parent_author",
+            "parentUser", "parent_user",
         )
         nested_keys = (
             "message", "quotedMessage", "quoted_message", "replyMessage",
             "reply_message", "replyToMessage", "reply_to_message",
             "reference", "referencedMessage", "referenced_message",
-            "data", "result", "item",
+            "replyAuthor", "reply_author", "replyUser", "reply_user",
+            "replySender", "reply_sender", "replyToUser", "reply_to_user",
+            "replyToAuthor", "reply_to_author", "quotedAuthor", "quoted_author",
+            "quotedUser", "quoted_user", "parentAuthor", "parent_author",
+            "parentUser", "parent_user", "data", "result", "item",
         )
         queue: list[dict[str, Any]] = []
         for source in sources:
@@ -2437,7 +2459,14 @@ class StellaBot:
         # Resolve every available quoted object, including outer wrappers:
         # some payloads place author/sender beside (not inside) reply.message.
         for quoted in self._reply_reference_objects(message):
-            for author_key in ("author", "sender", "user", "member", "profile"):
+            for author_key in (
+                "author", "sender", "user", "member", "profile",
+                "replyAuthor", "reply_author", "replyUser", "reply_user",
+                "replySender", "reply_sender", "replyToUser", "reply_to_user",
+                "replyToAuthor", "reply_to_author", "quotedAuthor", "quoted_author",
+                "quotedUser", "quoted_user", "parentAuthor", "parent_author",
+                "parentUser", "parent_user",
+            ):
                 author = quoted.get(author_key)
                 target = normalize_author(author)
                 if target:
