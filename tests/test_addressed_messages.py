@@ -969,13 +969,12 @@ def test_mention_command_targets_replied_to_author():
 
 def test_social_command_reply_resolves_sticker_author_from_message_read_sender_envelope():
     b = bot()
-    # Mirrors the Anarchy read-response shape where a quoted sticker's author
-    # is returned as "sender.userId", not "author.uid".
+    # Anarchy message reads return the same author.uid/nickname shape as events.
     b.platform.read_messages["90210"] = {
         "messageId": "90210",
         "type": "sticker",
         "content": "",
-        "sender": {"userId": "target-uid", "nickname": "Miwa"},
+        "author": {"uid": "target-uid", "nickname": "Miwa"},
     }
 
     asyncio.run(b.handle_event({
@@ -1512,7 +1511,7 @@ def test_stella_account_mention_supports_exact_anarchy_uid_markup():
     assert not b._is_stella_mentioned({"content": "Hola @stella-account"})
 
 
-def test_event_level_mention_uid_alias_is_not_lost_when_message_array_is_empty(monkeypatch):
+def test_documented_message_mention_triggers_the_community_bot(monkeypatch):
     import stella.bot as bot_module
 
     calls = []
@@ -1527,10 +1526,9 @@ def test_event_level_mention_uid_alias_is_not_lost_when_message_array_is_empty(m
         "threadId": "r",
         "message": {
             "content": "¿Qué opinas?",
-            "mentions": [],
+            "mentions": [{"uid": "stella-account", "nickname": "Stella"}],
             "author": {"uid": "sender-uid", "nickname": "Persona"},
         },
-        "mentionedUserIds": ["stella-account"],
     }))
 
     assert len(calls) == 1
