@@ -1371,26 +1371,26 @@ class StellaBot:
         seen: set[str] = set()
 
         for item in self._mention_payload_items(message.get("mentions")):
-                target = self._mention_target_from_object(item)
-                if not target:
-                    continue
-                target_uid = target["uid"]
-                if target_uid in excluded or target_uid in seen:
-                    continue
-                if target["name"] == "usuario":
-                    getter = getattr(getattr(self, "store", None), "get_profile", None)
-                    if callable(getter):
-                        try:
-                            profile = getter(target_uid)
-                        except Exception:
-                            profile = None
-                        if isinstance(profile, dict):
-                            target["name"] = str(
-                                profile.get("nickname") or profile.get("displayName")
-                                or profile.get("name") or target["name"]
-                            ).strip()[:80] or "usuario"
-                seen.add(target_uid)
-                targets.append(target)
+            target = self._mention_target_from_object(item)
+            if not target:
+                continue
+            target_uid = target["uid"]
+            if target_uid in excluded or target_uid in seen:
+                continue
+            if target["name"] == "usuario":
+                getter = getattr(getattr(self, "store", None), "get_profile", None)
+                if callable(getter):
+                    try:
+                        profile = getter(target_uid)
+                    except Exception:
+                        profile = None
+                    if isinstance(profile, dict):
+                        target["name"] = str(
+                            profile.get("nickname") or profile.get("displayName")
+                            or profile.get("name") or target["name"]
+                        ).strip()[:80] or "usuario"
+            seen.add(target_uid)
+            targets.append(target)
         return targets[:20]
 
     def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
