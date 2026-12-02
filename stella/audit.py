@@ -99,19 +99,8 @@ def _one_line(value: Any, *, limit: int) -> str:
     return text[:limit]
 
 
-def _log_chat_message(
-    event: str, fields: dict[str, Any], *, fallback_time: str
-) -> None:
-    """Render chat activity as a readable transcript instead of a metadata-heavy JSON blob."""
-    source_time = (
-        fields.get("event_time")
-        or fields.get("occurred_at")
-        or fields.get("sent_at")
-        or fallback_time
-    )
-    local_time, _ = _local_event_time(source_time)
-    timestamp = local_time.replace("T", " ")[:19] if local_time else "hora desconocida"
-
+def _log_chat_message(event: str, fields: dict[str, Any]) -> None:
+    """Render chat activity as a concise, searchable one-line transcript."""
     room_name = _one_line(fields.get("room_name") or "", limit=80)
     room_id = _one_line(fields.get("room_id") or "", limit=80)
     if room_name:
@@ -138,13 +127,17 @@ def _log_chat_message(
         content += " … [recortado]"
 
     if any(fields.get(key) for key in (
-        "reply_message_id", "reply_to_message_id", "reply_to_message_id",
+        "reply_message_id", "reply_to_message_id",
         "reply_id", "replymessageid", "replytomessageid",
     )):
         author += " ↪"
 
-    prefix = "[CHAT EDITADO]" if event == "chat.message.edited" else "[CHAT]"
-    log.info("%s %s | %s | %s: %s", prefix, timestamp, room, author, content)
+    prefix = {
+        "chat.message.in": "[CHAT IN]",
+        "chat.message.out": "[CHAT OUT]",
+        "chat.message.edited": "[CHAT EDIT]",
+    }.get(event, "[CHAT]")
+    log.info("%s | %s | %s: %s", prefix, room, author, content)
 
 def audit_event(event: str, **fields: Any) -> None:
     """Log chat transcripts and structured operational events with secrets redacted."""
@@ -163,7 +156,7 @@ def audit_event(event: str, **fields: Any) -> None:
         "token", "secret", "password",
     }
     if str(event) in {"chat.message.in", "chat.message.out", "chat.message.edited"}:
-        _log_chat_message(str(event), fields, fallback_time=payload["timestamp"])
+        _log_chat_message(str(event), fields)
         return
     for key, value in fields.items():
         if value is None:
