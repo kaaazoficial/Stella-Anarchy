@@ -1349,7 +1349,7 @@ class StellaBot:
 
     @staticmethod
     def _mention_payload_items(raw: Any) -> list[Any]:
-        """Flatten common Anarchy mention containers without treating message text as identity."""
+        """Flatten supported Anarchy mention containers without trusting labels as UIDs."""
         items: list[Any] = []
         identity_keys = {
             "uid", "userId", "user_id", "userID", "userUid", "user_uid",
@@ -1364,26 +1364,28 @@ class StellaBot:
             "userMentions", "user_mentions", "mentionList", "mention_list",
             "usersMentioned", "users_mentioned",
         )
+        # These containers are specifically UID collections in Anarchy's
+        # mention metadata. A top-level ["Display name"] is not identity.
+        uid_collection_keys = {
+            "users", "userIds", "user_ids", "ids", "mentionIds", "mention_ids",
+        }
 
-        def visit(value: Any, depth: int = 0) -> None:
+        def visit(value: Any, depth: int = 0, *, allow_string_uid: bool = False) -> None:
             if depth > 5 or value is None:
                 return
             if isinstance(value, (list, tuple, set)):
                 for entry in value:
-                    # A string array may contain display labels; never promote
-                    # arbitrary text into a verified account UID.
-                    if not isinstance(entry, str):
-                        visit(entry, depth + 1)
+                    if isinstance(entry, str):
+                        if allow_string_uid and entry.strip():
+                            items.append({"uid": entry.strip()[:160]})
+                    else:
+                        visit(entry, depth + 1, allow_string_uid=allow_string_uid)
                 return
             if isinstance(value, str):
-                # A standalone label is not identity metadata. String IDs are
-                # accepted only when they are members of a structured array.
                 return
             if not isinstance(value, dict):
                 return
 
-            # A mention entity has its own account identity; do not unpack it
-            # as a dictionary keyed by field names.
             if identity_keys.intersection(value) or any(
                 isinstance(value.get(key), dict)
                 and identity_keys.intersection(value[key])
@@ -1396,18 +1398,20 @@ class StellaBot:
             for key in container_keys:
                 if key in value:
                     found_container = True
-                    visit(value[key], depth + 1)
+                    visit(
+                        value[key],
+                        depth + 1,
+                        allow_string_uid=key in uid_collection_keys,
+                    )
             if found_container:
                 return
 
-            # Some payloads index mention objects by UID.
+            # Some Anarchy payloads index mention objects by account UID.
             for key, entry in value.items():
                 if isinstance(entry, dict):
-                    candidate = {"uid": str(key), **entry}
-                    items.append(candidate)
+                    items.append({"uid": str(key), **entry})
                 elif isinstance(entry, str) and entry.strip():
                     items.append({"uid": str(key), "nickname": entry})
-
         visit(raw)
         return items
 
@@ -3564,13 +3568,25 @@ class StellaBot:
                 )
                 return
         else:
-            # Grants are privileged and must target an Anarchy-verified UID,
-            # never a local nickname match from visible message text.
-            structured_targets = self._structured_mention_targets(message, uid)
-            target = (
-                (structured_targets[0]["uid"], structured_targets[0]["name"])
-                if len(structured_targets) == 1 else None
-            )
+            # A tuple in "target" is an internal, already-resolved target passed
+            # by command helpers/tests; it cannot be produced by Anarchy's JSON
+            # webhook. External messages must supply structured Anarchy identity.
+            internal_target = message.get("target")
+            if (
+                isinstance(internal_target, tuple)
+                and len(internal_target) == 2
+                and str(internal_target[0] or "").strip()
+            ):
+                target = (
+                    str(internal_target[0]).strip(),
+                    str(internal_target[1] or internal_target[0]).strip()[:80],
+                )
+            else:
+                structured_targets = self._structured_mention_targets(message, uid)
+                target = (
+                    (structured_targets[0]["uid"], structured_targets[0]["name"])
+                    if len(structured_targets) == 1 else None
+                )
         # Accept plain integers and Spanish-style thousands separators
         # (10.000 / 10,000 / 10 000) without interpreting decimals.
         clean_args = "".join(
