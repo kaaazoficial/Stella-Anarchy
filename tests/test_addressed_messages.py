@@ -780,6 +780,33 @@ def test_mention_command_targets_replied_to_author():
     assert sent[1].endswith("@OtraPersona ven a ver esto")
 
 
+def test_social_command_reply_resolves_sticker_author_from_message_read_sender_envelope():
+    b = bot()
+    # Mirrors the Anarchy read-response shape where a quoted sticker's author
+    # is returned as "sender.userId", not "author.uid".
+    b.platform.read_messages["90210"] = {
+        "messageId": "90210",
+        "type": "sticker",
+        "content": "",
+        "sender": {"userId": "target-uid", "nickname": "Miwa"},
+    }
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "content": "/acariciar",
+            "replyMessageId": "90210",
+            "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        },
+    }))
+
+    assert b.platform.read_requests == [("r", "90210")]
+    assert len(b.platform.sent) == 1
+    assert "@Miwa" in b.platform.sent[0][1]
+    assert "acaricia" in b.platform.sent[0][1].casefold()
+
+
 def test_mention_command_uses_structured_mentions_and_deduplicates_targets():
     b = bot()
     asyncio.run(b.handle_event({
