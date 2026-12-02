@@ -83,7 +83,8 @@ def test_owner_command_accepts_arbitrarily_large_decimal_amount(tmp_path):
     amount = 10**120
     asyncio.run(
         bot._give_points(
-            "room", "owner", "Propietario", f"@Miembro {amount}", {}
+            "room", "owner", "Propietario", f"@Miembro {amount}",
+            {"target": ("member", "Miembro")},
         )
     )
 
