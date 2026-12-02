@@ -48,48 +48,11 @@ from stella.link_analysis import extract_message_urls, inspect_link_signals, for
 log = logging.getLogger("stella.bot")
 
 def _normalized_payload_key(value: Any) -> str:
-    """Normalize JSON field names so camelCase, snake_case and case variants agree."""
+    """Normalize a JSON property name without interpreting its value."""
     return "".join(character for character in str(value or "").casefold() if character.isalnum())
 
 
-_MENTION_FIELD_KEYS = frozenset({
-    "mention", "mentions", "mentionedusers", "mentioneduserids",
-    "usermentions", "useruids", "mentionids", "mentionlist",
-    "usersmentioned", "targetusers", "targetids",
-    "recipientusers", "recipientids", "accountids",
-})
-_MENTION_UID_KEYS = (
-    "uid", "userid", "useruid", "authoruid", "authorid",
-    "senderuid", "senderid", "actoruid", "actorid",
-    "mentioneduserid", "mentioneduid", "mentionuid",
-    "memberid", "memberuid", "accountid", "accountuid",
-    "targetuid", "targetid", "recipientuid", "recipientid", "id",
-)
-_MENTION_NAME_KEYS = (
-    "nickname", "displayname", "username", "name", "label",
-    "authorname", "sendername", "targetname", "recipientname", "mentionname",
-)
-_MENTION_NESTED_KEYS = (
-    "user", "author", "sender", "member", "mention", "target",
-    "profile", "recipient", "account", "participant", "mentioneduser",
-    "entity", "data", "attributes",
-)
-_MENTION_CONTAINER_KEYS = frozenset({
-    "users", "userids", "ids", "items", "data", "mentions",
-    "mentionids", "targets", "members", "participants",
-    "mentionedusers", "mentioneduserids", "usermentions",
-    "mentionlist", "usersmentioned", "targetusers", "targetids",
-    "recipientusers", "recipientids", "useruids", "accountids",
-})
-_MENTION_UID_COLLECTION_KEYS = frozenset({
-    "users", "userids", "ids", "mentionids", "mentioneduserids",
-    "targetids", "recipientids", "useruids", "accountids",
-})
-_MENTION_RESERVED_MAP_KEYS = (
-    _MENTION_FIELD_KEYS | frozenset(_MENTION_UID_KEYS)
-    | frozenset(_MENTION_NAME_KEYS) | frozenset(_MENTION_NESTED_KEYS)
-    | frozenset({"type", "kind", "count", "total", "status", "value", "label"})
-)
+_MENTION_FIELD_KEYS = frozenset({"mentions"})
 _REPLY_METADATA_KEYS = frozenset({
     "replymessage", "replyto", "replytomessage", "replymessageid",
     "replytomessageid", "referencedmessageid", "referencedmessage",
@@ -101,17 +64,10 @@ _REPLY_METADATA_KEYS = frozenset({
 })
 
 
-def _is_mention_field(value: Any) -> bool:
-    return _normalized_payload_key(value) in _MENTION_FIELD_KEYS
-
-
 def _mention_field_entries(source: Any):
-    if not isinstance(source, dict):
-        return
-    for key, value in source.items():
-        if _is_mention_field(key):
-            yield str(key), value
-
+    """Expose only the documented Anarchy message.mentions field."""
+    if isinstance(source, dict) and "mentions" in source:
+        yield "mentions", source["mentions"]
 
 
 MAX_TRACKED_USERS = 5000
@@ -211,6 +167,7 @@ _ARCHIVE_EVENT_TYPES = {
     "room.ready": "chat.room.ready",
     "room.end": "chat.room.ended",
     "room.kicked": "chat.room.kicked",
+    "thread.added": "chat.room.added",
     "thread.removed": "chat.room.removed",
     "room.join": "chat.room.join",
     "room.leave": "chat.room.leave",
@@ -1356,9 +1313,16 @@ class StellaBot:
         reply_id = message.get("messageId") or message.get("id")
         # Keep chat replies link-free; source names and attribution remain in the text.
         safe_text = re.sub(r"(?:https?://|www\.)[^\s<>]+", "[enlace omitido]", str(text), flags=re.IGNORECASE)
+        send_kwargs: dict[str, Any] = {
+            "reply_id": str(reply_id) if reply_id else None,
+        }
+        event_id = str(message.get("_stella_event_id") or "").strip()
+        if event_id and isinstance(self.platform, AnarchyClient):
+            send_kwargs["idempotency_key"] = hashlib.sha256(
+                f"{event_id}|{room_id}|{safe_text}".encode("utf-8", "replace")
+            ).hexdigest()[:48]
         await self.platform.send_message(
-            str(room_id), format_stella_text(safe_text),
-            reply_id=str(reply_id) if reply_id else None,
+            str(room_id), format_stella_text(safe_text), **send_kwargs
         )
         consciousness = getattr(self, "consciousness", None)
         if consciousness is not None:
@@ -1375,126 +1339,28 @@ class StellaBot:
 
     @staticmethod
     def _mention_target_from_object(value: Any) -> dict[str, str] | None:
-        """Convert structured Anarchy mention metadata into one verified account UID."""
-        # Display labels and arbitrary strings are never treated as account identity.
+        """Read the documented Anarchy mention identity: uid and nickname."""
         if not isinstance(value, dict):
             return None
-
-        queue: list[tuple[dict[str, Any], int, str]] = [(value, 0, "")]
-        seen: set[int] = set()
-        while queue:
-            current, depth, inherited_name = queue.pop(0)
-            marker = id(current)
-            if marker in seen or depth > 6:
-                continue
-            seen.add(marker)
-            normalized = {
-                _normalized_payload_key(key): item
-                for key, item in current.items()
-            }
-
-            display_name = next(
-                (
-                    str(normalized[key]).strip()
-                    for key in _MENTION_NAME_KEYS
-                    if normalized.get(key) not in (None, "")
-                    and isinstance(normalized.get(key), (str, int))
-                ),
-                inherited_name,
-            )
-            raw_uid = next(
-                (
-                    normalized[key]
-                    for key in _MENTION_UID_KEYS
-                    if normalized.get(key) not in (None, "")
-                ),
-                None,
-            )
-            if isinstance(raw_uid, (str, int)) and not isinstance(raw_uid, bool):
-                target_uid = str(raw_uid).strip()
-                if target_uid and len(target_uid) <= 160:
-                    name = re.sub(
-                        r"[\\x00-\\x1f\\x7f@<>]",
-                        "",
-                        " ".join(str(display_name or "usuario").split()),
-                    )[:80]
-                    return {"uid": target_uid, "name": name or "usuario"}
-
-            if depth >= 6:
-                continue
-            for key in _MENTION_NESTED_KEYS:
-                nested = normalized.get(key)
-                if isinstance(nested, dict):
-                    queue.append((nested, depth + 1, display_name))
-                elif isinstance(nested, (list, tuple)):
-                    queue.extend(
-                        (item, depth + 1, display_name)
-                        for item in nested if isinstance(item, dict)
-                    )
-        return None
+        raw_uid = value.get("uid")
+        if not isinstance(raw_uid, str) or not raw_uid.strip() or len(raw_uid.strip()) > 160:
+            return None
+        raw_name = value.get("nickname")
+        name = re.sub(
+            r"[\x00-\x1f\x7f@<>]",
+            "",
+            " ".join(str(raw_name or "usuario").split()),
+        )[:80]
+        return {"uid": raw_uid.strip(), "name": name or "usuario"}
 
     @staticmethod
-    def _mention_payload_items(raw: Any) -> list[Any]:
-        """Flatten mention payloads without promoting ordinary display text to a UID."""
-        items: list[Any] = []
-        visited: set[int] = set()
-
-        def visit(value: Any, depth: int = 0, *, allow_string_uid: bool = False) -> None:
-            if depth > 6 or value is None:
-                return
-            if isinstance(value, (list, tuple, set)):
-                for entry in value:
-                    if isinstance(entry, str):
-                        if allow_string_uid and entry.strip() and len(entry.strip()) <= 160:
-                            items.append({"uid": entry.strip()})
-                    elif isinstance(entry, dict):
-                        visit(entry, depth + 1, allow_string_uid=allow_string_uid)
-                return
-            if isinstance(value, str) or not isinstance(value, dict):
-                return
-
-            marker = id(value)
-            if marker in visited:
-                return
-            visited.add(marker)
-
-            if StellaBot._mention_target_from_object(value):
-                items.append(value)
-                return
-
-            normalized = {
-                _normalized_payload_key(key): item
-                for key, item in value.items()
-            }
-            found_container = False
-            for key in _MENTION_CONTAINER_KEYS:
-                if key not in normalized:
-                    continue
-                found_container = True
-                visit(
-                    normalized[key],
-                    depth + 1,
-                    allow_string_uid=key in _MENTION_UID_COLLECTION_KEYS,
-                )
-            if found_container:
-                return
-
-            # Some Anarchy variants index mention objects by account UID.
-            # Exclude schema/property names so they cannot become fake UIDs.
-            for key, entry in value.items():
-                normalized_key = _normalized_payload_key(key)
-                if (
-                    normalized_key in _MENTION_RESERVED_MAP_KEYS
-                    or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", str(key))
-                ):
-                    continue
-                if isinstance(entry, dict):
-                    items.append({"uid": str(key), **entry})
-                elif isinstance(entry, str) and entry.strip():
-                    items.append({"uid": str(key), "nickname": entry})
-
-        visit(raw)
-        return items
+    def _mention_payload_items(raw: Any) -> list[dict[str, Any]]:
+        """Return structured mention objects; free-form labels are not identities."""
+        if isinstance(raw, dict):
+            return [raw] if isinstance(raw.get("uid"), str) else []
+        if isinstance(raw, list):
+            return [item for item in raw if isinstance(item, dict)]
+        return []
 
     def _structured_mention_targets(
         self, message: dict[str, Any], sender_uid: str = ""
@@ -1504,28 +1370,27 @@ class StellaBot:
         targets: list[dict[str, str]] = []
         seen: set[str] = set()
 
-        for _field, raw_mentions in _mention_field_entries(message):
-            for item in self._mention_payload_items(raw_mentions):
-                target = self._mention_target_from_object(item)
-                if not target:
-                    continue
-                target_uid = target["uid"]
-                if target_uid in excluded or target_uid in seen:
-                    continue
-                if target["name"] == "usuario":
-                    getter = getattr(getattr(self, "store", None), "get_profile", None)
-                    if callable(getter):
-                        try:
-                            profile = getter(target_uid)
-                        except Exception:
-                            profile = None
-                        if isinstance(profile, dict):
-                            target["name"] = str(
-                                profile.get("nickname") or profile.get("displayName")
-                                or profile.get("name") or target["name"]
-                            ).strip()[:80] or "usuario"
-                seen.add(target_uid)
-                targets.append(target)
+        for item in self._mention_payload_items(message.get("mentions")):
+            target = self._mention_target_from_object(item)
+            if not target:
+                continue
+            target_uid = target["uid"]
+            if target_uid in excluded or target_uid in seen:
+                continue
+            if target["name"] == "usuario":
+                getter = getattr(getattr(self, "store", None), "get_profile", None)
+                if callable(getter):
+                    try:
+                        profile = getter(target_uid)
+                    except Exception:
+                        profile = None
+                    if isinstance(profile, dict):
+                        target["name"] = str(
+                            profile.get("nickname") or profile.get("displayName")
+                            or profile.get("name") or target["name"]
+                        ).strip()[:80] or "usuario"
+            seen.add(target_uid)
+            targets.append(target)
         return targets[:20]
 
     def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
@@ -1611,7 +1476,7 @@ class StellaBot:
             "message", "message.created", "message_create", "message.edited",
             "message.deleted", "message_delete", "interaction", "room.ready",
             "room.join", "room.leave", "room.speaker", "room.end", "room.kicked",
-            "thread.removed",
+            "thread.added", "thread.removed",
         }
         event_types = [
             str(container.get("type") or "").strip().casefold()
@@ -1758,6 +1623,14 @@ class StellaBot:
             audit_event("chat.room.ready", room_id=room_id)
             self.voice.notify_room_ready(room_id)
             return
+        if event_type == "thread.added":
+            audit_event(
+                "chat.room.added",
+                room_id=room_id,
+                event_id=event.get("eventId"),
+            )
+            update_voice_room_event(event)
+            return
         if event_type == "interaction":
             # Buttons can trigger replies or voice actions too; honor the same
             # shared global mute as ordinary messages.
@@ -1834,23 +1707,32 @@ class StellaBot:
             return
         message = dict(message_data)
         for source in event_containers:
-            existing_metadata_keys = {
-                _normalized_payload_key(key) for key in message
-            }
             for key, value in source.items():
-                normalized_key = _normalized_payload_key(key)
-                is_mention_metadata = normalized_key in _MENTION_FIELD_KEYS
-                if normalized_key not in _REPLY_METADATA_KEYS and not is_mention_metadata:
-                    continue
-                already_present = normalized_key in existing_metadata_keys
-                if not already_present or (is_mention_metadata and not message.get(key)):
+                if _normalized_payload_key(key) in _REPLY_METADATA_KEYS and key not in message:
                     message[key] = value
-                    existing_metadata_keys.add(normalized_key)
             for key in ("author", "sender", "user", "member"):
                 if key not in message and isinstance(source.get(key), dict):
                     message[key] = source[key]
         uid, name = self._author(message)
         content = str(message.get("content") or message.get("text") or message.get("body") or "")
+        if not content.strip():
+            command_payload = next(
+                (
+                    container.get("command") for container in event_containers
+                    if isinstance(container.get("command"), dict)
+                ),
+                {},
+            )
+            command_name = str(command_payload.get("name") or "").strip()
+            command_args = command_payload.get("args")
+            if isinstance(command_args, (list, tuple)):
+                command_args = " ".join(str(part) for part in command_args)
+            elif not isinstance(command_args, str):
+                command_args = ""
+            if command_name:
+                prefix = str(getattr(self.settings, "command_prefix", "!") or "!")
+                content = f"{prefix}{command_name} {command_args}".strip()
+                message["content"] = content
 
         author = next(
             (
@@ -1946,20 +1828,8 @@ class StellaBot:
             or prefixed_named_call is not None
             or owner_control_request
         )
-        mention_shapes: list[str] = []
-        for source_index, source in enumerate((message, *event_containers)):
-            for field, value in _mention_field_entries(source):
-                # Empty containers are common in Anarchy payloads and do not
-                # represent a mention or an activation attempt.
-                if not self._mention_payload_items(value):
-                    continue
-                if isinstance(value, dict):
-                    shape = "object:" + ",".join(sorted(str(key) for key in value.keys())[:12])
-                elif isinstance(value, (list, tuple, set)):
-                    shape = f"array:{len(value)}"
-                else:
-                    shape = type(value).__name__
-                mention_shapes.append(f"{source_index}.{field}={shape}")
+        mention_items = self._mention_payload_items(message.get("mentions"))
+        mention_shapes = [f"message.mentions=array:{len(mention_items)}"] if mention_items else []
 
         structured_targets = (
             self._structured_mention_targets(message, uid) if mention_shapes else []
@@ -2149,18 +2019,11 @@ class StellaBot:
         identity_ids = self._stella_identity_ids()
         if not identity_ids:
             return False
-        for _field, raw_mentions in _mention_field_entries(message):
-            for item in self._mention_payload_items(raw_mentions):
-                target = self._mention_target_from_object(item)
-                if target and target["uid"] in identity_ids:
-                    return True
-
-        content = str(message.get("content") or message.get("text") or "")
-        # Keep this exact: a plain @name is not an account identity.
-        return any(
-            match.group(1) in identity_ids
-            for match in re.finditer(r"<@!?([A-Za-z0-9_.:-]{1,160})>", content)
-        )
+        for item in self._mention_payload_items(message.get("mentions")):
+            target = self._mention_target_from_object(item)
+            if target and target["uid"] in identity_ids:
+                return True
+        return False
 
     @staticmethod
     def _reply_reference_objects(*sources: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2834,6 +2697,12 @@ class StellaBot:
             nested_message = quoted.get("message")
             if isinstance(nested_message, dict):
                 candidates.insert(0, nested_message)
+            data_payload = quoted.get("data")
+            if isinstance(data_payload, dict):
+                candidates.insert(0, data_payload)
+                data_message = data_payload.get("message")
+                if isinstance(data_message, dict):
+                    candidates.insert(0, data_message)
             for candidate in candidates:
                 for author_key in ("author", "sender", "user", "member", "from", "participant"):
                     target = normalize_author(candidate.get(author_key))

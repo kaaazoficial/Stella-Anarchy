@@ -162,7 +162,7 @@ def test_mentioned_user_accepts_anarchy_single_object_and_nested_variants(tmp_pa
         "mentions": {"uid": "target-1", "nickname": "Destino"}
     }) == ("target-1", "Destino")
     assert StellaBot._mentioned_user(bot, {
-        "mentionedUsers": [{"user": {"userId": "target-2", "displayName": "Otro"}}]
+        "mentions": [{"uid": "target-2", "nickname": "Otro"}]
     }) == ("target-2", "Otro")
 
 
@@ -212,7 +212,7 @@ def test_owner_grant_accepts_dot_thousands_separator(tmp_path):
 def test_owner_grant_accepts_spaced_command_and_uid_keyed_anarchy_mention(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0),))
     bot = make_bot(store)
-    message = {"mentions": {"target-uid": {"nickname": "hawks"}}}
+    message = {"mentions": [{"uid": "target-uid", "nickname": "hawks"}]}
     asyncio.run(
         bot._command("room", "owner", "Dueño", "regalar puntos 10.000", message)
     )
@@ -226,7 +226,7 @@ def test_owner_grant_accepts_nested_mention_payload_aliases(tmp_path):
     bot = make_bot(store)
     message = {
         "mentions": [
-            {"mention": {"mentionedUserId": "target-nested", "displayName": "Destino"}}
+            {"uid": "target-nested", "nickname": "Destino"}
         ]
     }
     asyncio.run(
@@ -242,7 +242,7 @@ def test_owner_grant_resolves_formatted_mention_from_message_text(tmp_path):
     bot = make_bot(store)
     message = {
         "content": "!regalarpuntos 1000",
-        "mentions": [{"userId": "member-uid", "nickname": "UsuarioDestino_123"}],
+        "mentions": [{"uid": "member-uid", "nickname": "UsuarioDestino_123"}],
     }
     asyncio.run(bot._give_points("room", "owner", "Dueño", "‎‏@UsuarioDestino_123 ‌‬‭1000", message))
 
@@ -691,9 +691,9 @@ def test_owner_grant_by_nested_reply_wrapper_credits_quoted_author(tmp_path):
     )
     bot = make_bot(store)
     message = {
-        "reply": {
-            "sender": {"userId": "reply-target", "nickname": "Destinatario"},
-            "message": {"id": "quoted-message", "text": "mensaje original"},
+        "replyMessage": {
+            "author": {"uid": "reply-target", "nickname": "Destinatario"},
+            "message": {"messageId": "90214", "content": "mensaje original"},
         },
         "mentions": [{"uid": "user-l", "nickname": "L"}],
     }

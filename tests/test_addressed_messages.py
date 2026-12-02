@@ -216,12 +216,14 @@ def test_structured_stella_mention_is_recognized():
 def test_anarchy_string_uid_mention_arrays_are_resolved_and_named_from_store():
     b = bot()
     b.store.get_profile = lambda uid: {"uid": uid, "nickname": "Destino"}
-    message = {"mentions": {"users": ["target-uid"]}}
+    message = {"mentions": [{"uid": "target-uid", "nickname": "Destino"}]}
 
     assert b._structured_mention_targets(message, "sender-uid") == [
         {"uid": "target-uid", "name": "Destino"}
     ]
-    assert b._is_stella_mentioned({"mentions": {"users": ["stella-account"]}})
+    assert b._is_stella_mentioned({
+        "mentions": [{"uid": "stella-account", "nickname": "Stella"}]
+    })
 
 
 def test_visible_at_mention_resolves_only_one_exact_registered_nickname():
@@ -427,8 +429,8 @@ def test_event_level_user_mentions_alias_is_forwarded_to_stella_detection(monkey
         "message": {
             "content": "¿Qué opinas de esto?",
             "author": {"uid": "sender-uid", "nickname": "Persona"},
+            "mentions": [{"uid": "stella-account", "nickname": "Stella"}],
         },
-        "userMentions": [{"uid": "stella-account"}],
     }))
 
     assert len(calls) == 1
@@ -457,8 +459,8 @@ def test_nested_webhook_payload_preserves_stella_mention_metadata(monkeypatch):
                     "message": {
                         "content": "¿Qué opinas?",
                         "author": {"uid": "sender-uid", "nickname": "Persona"},
+                        "mentions": [{"uid": "stella-account", "nickname": "Stella"}],
                     },
-                    "mentions": [{"uid": "stella-account"}],
                 },
             },
         },
@@ -969,13 +971,12 @@ def test_mention_command_targets_replied_to_author():
 
 def test_social_command_reply_resolves_sticker_author_from_message_read_sender_envelope():
     b = bot()
-    # Mirrors the Anarchy read-response shape where a quoted sticker's author
-    # is returned as "sender.userId", not "author.uid".
+    # Anarchy message reads return the same author.uid/nickname shape as events.
     b.platform.read_messages["90210"] = {
         "messageId": "90210",
         "type": "sticker",
         "content": "",
-        "sender": {"userId": "target-uid", "nickname": "Miwa"},
+        "author": {"uid": "target-uid", "nickname": "Miwa"},
     }
 
     asyncio.run(b.handle_event({
@@ -991,7 +992,7 @@ def test_social_command_reply_resolves_sticker_author_from_message_read_sender_e
     assert b.platform.read_requests == [("r", "90210")]
     assert len(b.platform.sent) == 1
     assert "@Miwa" in b.platform.sent[0][1]
-    assert "caricia" in b.platform.sent[0][1].casefold()
+    assert "pasa una mano" in b.platform.sent[0][1].casefold()
 
 
 def test_mention_command_uses_structured_mentions_and_deduplicates_targets():
@@ -1504,15 +1505,21 @@ def test_valid_command_name_with_trailing_punctuation_is_normalized():
 
 
 
-def test_stella_account_mention_supports_exact_anarchy_uid_markup():
+def test_stella_account_mention_requires_structured_anarchy_identity():
     b = bot()
-    assert b._is_stella_mentioned({"content": "Hola <@stella-account>"})
-    assert b._is_stella_mentioned({"content": "Hola <@!stella-bot>"})
-    assert not b._is_stella_mentioned({"content": "Hola <@some-other-account>"})
+    assert b._is_stella_mentioned({
+        "mentions": [{"uid": "stella-account", "nickname": "Stella"}]
+    })
+    assert b._is_stella_mentioned({
+        "mentions": [{"uid": "stella-bot", "nickname": "Stella"}]
+    })
+    assert not b._is_stella_mentioned({
+        "mentions": [{"uid": "some-other-account", "nickname": "Other"}]
+    })
     assert not b._is_stella_mentioned({"content": "Hola @stella-account"})
 
 
-def test_event_level_mention_uid_alias_is_not_lost_when_message_array_is_empty(monkeypatch):
+def test_documented_message_mention_triggers_the_community_bot(monkeypatch):
     import stella.bot as bot_module
 
     calls = []
@@ -1527,33 +1534,31 @@ def test_event_level_mention_uid_alias_is_not_lost_when_message_array_is_empty(m
         "threadId": "r",
         "message": {
             "content": "¿Qué opinas?",
-            "mentions": [],
+            "mentions": [{"uid": "stella-account", "nickname": "Stella"}],
             "author": {"uid": "sender-uid", "nickname": "Persona"},
         },
-        "mentionedUserIds": ["stella-account"],
     }))
 
     assert len(calls) == 1
     assert calls[0][3] == "¿Qué opinas?"
 
 
-def test_structured_mention_parser_accepts_target_and_recipient_uid_aliases():
+def test_structured_mention_parser_uses_only_documented_uid_and_nickname():
     b = bot()
     message = {
-        "Mentions": [
-            {"targetUid": "target-one", "displayName": "Uno"},
-            {"recipientId": "target-two", "nickname": "Dos"},
-            {"actorUid": "target-three", "name": "Tres"},
-            {"authorId": "target-four", "name": "Cuatro"},
+        "mentions": [
+            {"uid": "target-one", "nickname": "Uno"},
+            {"uid": "target-two", "nickname": "Dos"},
         ]
     }
     targets = b._structured_mention_targets(message, "sender-uid")
     assert targets == [
         {"uid": "target-one", "name": "Uno"},
         {"uid": "target-two", "name": "Dos"},
-        {"uid": "target-three", "name": "Tres"},
-        {"uid": "target-four", "name": "Cuatro"},
     ]
+    assert b._structured_mention_targets({
+        "mentions": [{"targetUid": "target-three", "displayName": "Tres"}]
+    }, "sender-uid") == []
 
 
 def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():

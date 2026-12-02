@@ -14,9 +14,11 @@ def test_reply_target_resolves_author_from_reply_to_user_wrapper():
         target = await bot._resolve_reply_target(
             "room-1",
             {
-                "replyToUser": {
-                    "uid": "member-42",
-                    "displayName": "Canelita",
+                "replyMessage": {
+                    "author": {
+                        "uid": "member-42",
+                        "nickname": "Canelita",
+                    }
                 }
             },
             "sender-7",
@@ -34,11 +36,11 @@ def test_reply_target_resolves_nested_quoted_author_without_api_lookup():
         target = await bot._resolve_reply_target(
             "room-1",
             {
-                "quotedMessage": {
+                "replyMessage": {
                     "message": {
                         "author": {
-                            "user_uid": "member-99",
-                            "sender_name": "Miwako",
+                            "uid": "member-99",
+                            "nickname": "Miwako",
                         }
                     }
                 }
@@ -68,34 +70,7 @@ def test_reply_target_does_not_resolve_the_command_sender_or_stella():
 
 
 
-def test_reply_target_accepts_uid_aliases_consistently():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
-    aliases = (
-        {"authorId": "member-a", "nickname": "Author ID"},
-        {"senderId": "member-b", "nickname": "Sender ID"},
-        {"actorUid": "member-c", "nickname": "Actor UID"},
-        {"targetUid": "member-d", "nickname": "Target UID"},
-        {"recipientId": "member-e", "nickname": "Recipient ID"},
-    )
-
-    async def scenario():
-        for index, payload in enumerate(aliases):
-            target = await bot._resolve_reply_target(
-                "room-1",
-                {"replyMessage": payload},
-                f"requester-{index}",
-            )
-            expected_uid = next(
-                value for key, value in payload.items()
-                if key != "nickname"
-            )
-            assert target == {"uid": expected_uid, "name": payload["nickname"]}
-
-    asyncio.run(scenario())
-
-
-def test_reply_target_accepts_deeply_nested_author_identity():
+def test_reply_target_uses_anarchy_author_uid_and_nickname():
     bot = object.__new__(StellaBot)
     bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
 
@@ -104,21 +79,18 @@ def test_reply_target_accepts_deeply_nested_author_identity():
             "room-1",
             {
                 "replyMessage": {
-                    "quoted": {
-                        "data": {
-                            "author": {
-                                "userID": "member-deep",
-                                "displayName": "Nested Author",
-                            }
-                        }
+                    "author": {
+                        "uid": "member-42",
+                        "nickname": "Canelita",
                     }
                 }
             },
             "sender-7",
         )
-        assert target == {"uid": "member-deep", "name": "Nested Author"}
+        assert target == {"uid": "member-42", "name": "Canelita"}
 
     asyncio.run(scenario())
+
 
 
 def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monkeypatch):
@@ -156,7 +128,7 @@ def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monk
     assert "stella-bot" not in rendered
 
 
-def test_reply_target_reads_numeric_message_id_and_accepts_sender_user_id():
+def test_reply_target_reads_numeric_message_id_and_anarchy_author_shape():
     bot = object.__new__(StellaBot)
     bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
 

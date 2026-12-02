@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -64,11 +65,14 @@ store = Store(settings.database_path)
 platform = AnarchyClient(settings.api_base, settings.bot_token)
 bot = StellaBot(settings, store, platform)
 
-MAX_WEBHOOK_BODY_BYTES = 256 * 1024
+MAX_WEBHOOK_BODY_BYTES = 1024 * 1024
 SIGNATURE_TOLERANCE_SECONDS = 300
 SEEN_EVENTS_LIMIT = 3000
 seen_events: OrderedDict[str, float] = OrderedDict()
-event_locks: dict[str, asyncio.Lock] = {}
+_active_event_tasks: set[asyncio.Task[None]] = set()
+_dispatch_semaphore: asyncio.Semaphore | None = None
+WEBHOOK_DISPATCH_CONCURRENCY = 4
+MAX_PENDING_WEBHOOK_DISPATCHES = 1000
 PROCESS_STARTED_AT = IMPORT_STARTED_AT
 METRICS: dict[str, float] = {
     "webhook_events": 0,
@@ -178,10 +182,14 @@ async def lifespan(_: FastAPI):
     finally:
         maintenance_task.cancel()
         economy_recovery_task.cancel()
+        pending_dispatches = list(_active_event_tasks)
+        for task in pending_dispatches:
+            task.cancel()
         try:
             await asyncio.gather(
                 maintenance_task,
                 economy_recovery_task,
+                *pending_dispatches,
                 return_exceptions=True,
             )
         finally:
@@ -202,26 +210,56 @@ app = FastAPI(
 def verify_signature(raw: bytes, timestamp: str, signature: str, secret: str) -> bool:
     if not raw or not timestamp or not signature or not secret:
         return False
+    if not timestamp.isascii() or not timestamp.isdigit():
+        return False
     try:
         stamp = int(timestamp)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     if abs(time.time() - stamp) > SIGNATURE_TOLERANCE_SECONDS:
         return False
     supplied = signature.strip()
-    if supplied.startswith("v1="):
-        supplied = supplied[3:]
+    if not supplied.startswith("v1="):
+        return False
+    supplied = supplied[3:]
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", supplied):
+        return False
     expected = hmac.new(
         secret.encode("utf-8"),
         timestamp.encode("ascii") + b"." + raw,
         hashlib.sha256,
     ).hexdigest()
-    return hmac.compare_digest(expected, supplied)
+    return hmac.compare_digest(expected, supplied.lower())
 
 
 def _event_key(event: dict[str, Any], raw: bytes) -> str:
     value = event.get("eventId") or event.get("id")
     return str(value).strip() if value else hashlib.sha256(raw).hexdigest()
+
+
+def _prune_seen_events(now: float) -> None:
+    while seen_events and now - next(iter(seen_events.values())) > 900:
+        seen_events.popitem(last=False)
+
+
+async def _dispatch_verified_event(event: dict[str, Any], event_key: str) -> None:
+    """Process an acknowledged webhook outside the HTTP request."""
+    global _dispatch_semaphore
+    if _dispatch_semaphore is None:
+        _dispatch_semaphore = asyncio.Semaphore(WEBHOOK_DISPATCH_CONCURRENCY)
+    try:
+        async with _dispatch_semaphore:
+            await bot.handle_event(event)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        METRICS["webhook_dispatch_failures"] += 1
+        log.exception(
+            "Background event processing failed after webhook acknowledgement; event id=%s",
+            event_key[:80],
+        )
+    else:
+        METRICS["webhook_dispatch_completed"] += 1
 
 
 async def receive_webhook(request: Request) -> dict[str, bool]:
@@ -246,69 +284,52 @@ async def receive_webhook(request: Request) -> dict[str, bool]:
     if not isinstance(event, dict):
         raise HTTPException(status_code=400, detail="Webhook payload must be an object.")
 
-    now = time.monotonic()
-    while seen_events and now - next(iter(seen_events.values())) > 900:
-        expired_key, _ = seen_events.popitem(last=False)
-        expired_lock = event_locks.get(expired_key)
-        if expired_lock is not None and not expired_lock.locked():
-            event_locks.pop(expired_key, None)
-    # Failed deliveries are intentionally absent from seen_events; release their
-    # idle locks on a later request so repeated transient failures cannot grow RAM.
-    for old_key, old_lock in list(event_locks.items()):
-        if old_key not in seen_events and not old_lock.locked():
-            event_locks.pop(old_key, None)
     key = _event_key(event, raw)
+    now = time.monotonic()
+    _prune_seen_events(now)
+    if key in seen_events:
+        return {"ok": True, "duplicate": True}
+    if len(_active_event_tasks) >= MAX_PENDING_WEBHOOK_DISPATCHES:
+        raise HTTPException(status_code=503, detail="Webhook processing queue is full.")
 
-    # Serialize deliveries of the same event. Do not mark it as seen until the
-    # handler has completed: a transient failure must remain retryable by Anarchy.
-    lock = event_locks.setdefault(key, asyncio.Lock())
-    async with lock:
-        now = time.monotonic()
-        if key in seen_events:
-            return {"ok": True, "duplicate": True}
-        while seen_events and now - next(iter(seen_events.values())) > 900:
-            expired_key, _ = seen_events.popitem(last=False)
-            expired_lock = event_locks.get(expired_key)
-            if expired_lock is not None and not expired_lock.locked():
-                event_locks.pop(expired_key, None)
+    METRICS["webhook_events"] += 1
+    event_type = str(event.get("type") or "").casefold()
+    message = event.get("message")
+    message = message if isinstance(message, dict) else {}
+    command = event.get("command")
+    if event_type in {"message", "message.created", "message_create"}:
+        METRICS["text_messages_received"] += 1
+        content = str(message.get("content") or message.get("text") or "")
+        prefixes = tuple(dict.fromkeys((settings.command_prefix, "!", "-", "/")))
+        detected_prefix = next(
+            (prefix for prefix in prefixes if prefix and content.startswith(prefix)),
+            None,
+        )
+        command_name = str(command.get("name") or "").strip().casefold() if isinstance(command, dict) else ""
+        if detected_prefix:
+            METRICS["commands_received"] += 1
+            command_name = content.split(maxsplit=1)[0][len(detected_prefix):].casefold()
+        elif command_name:
+            METRICS["commands_received"] += 1
+        if command_name in {"ia", "asistente"}:
+            METRICS["ai_requests"] += 1
 
-        METRICS["webhook_events"] += 1
-        event_type = str(event.get("type") or "").casefold()
-        message = event.get("message")
-        message = message if isinstance(message, dict) else {}
-        if event_type in {"message", "message.created", "message_create"}:
-            METRICS["text_messages_received"] += 1
-            content = str(message.get("content") or message.get("text") or "")
-            command_prefixes = tuple(dict.fromkeys((settings.command_prefix, "!", "-", "/")))
-            detected_prefix = next(
-                (prefix for prefix in command_prefixes if prefix and content.startswith(prefix)),
-                None,
-            )
-            if detected_prefix:
-                METRICS["commands_received"] += 1
-                command = content.split(maxsplit=1)[0].casefold()
-                if command in {detected_prefix + "ia", detected_prefix + "asistente"}:
-                    METRICS["ai_requests"] += 1
-        try:
-            await bot.handle_event(event)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            METRICS["webhook_dispatch_failures"] += 1
-            log.exception("Event processing failed; event id=%s", key[:80])
-            raise HTTPException(
-                status_code=503,
-                detail="Event processing failed; the delivery may be retried.",
-            ) from exc
-
-        METRICS["webhook_dispatch_completed"] += 1
-        seen_events[key] = time.monotonic()
-        while len(seen_events) > SEEN_EVENTS_LIMIT:
-            expired_key, _ = seen_events.popitem(last=False)
-            expired_lock = event_locks.get(expired_key)
-            if expired_lock is not None and not expired_lock.locked():
-                event_locks.pop(expired_key, None)
-        return {"ok": True}
+    # eventId in the signed request body is the deduplication source.
+    seen_events[key] = now
+    while len(seen_events) > SEEN_EVENTS_LIMIT:
+        seen_events.popitem(last=False)
+    try:
+        task = asyncio.create_task(
+            _dispatch_verified_event(event, key),
+            name=f"anarchy-event-{key[:16]}",
+        )
+    except Exception:
+        seen_events.pop(key, None)
+        raise
+    _active_event_tasks.add(task)
+    task.add_done_callback(_active_event_tasks.discard)
+    # Anarchy requires a 2xx acknowledgement in under five seconds.
+    return {"ok": True}
 
 
 @app.get("/")

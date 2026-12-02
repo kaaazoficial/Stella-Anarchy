@@ -118,94 +118,143 @@ def test_log_bot_identity_warns_when_bot_id_is_missing(caplog):
 
 
 
-def test_webhook_event_key_deduplication_is_committed_only_after_success(monkeypatch):
-    import asyncio
-    import main
-    from fastapi import HTTPException
-
-    class Request:
-        def __init__(self, body):
-            self.body = body
-            self.headers = {
-                "X-Anarchy-Bot-Timestamp": str(int(time.time())),
-                "X-Anarchy-Bot-Signature": "",
-            }
-
-        async def stream(self):
-            yield self.body
-
-    async def scenario():
-        raw = json.dumps({"eventId": "retry-me", "type": "message", "message": "malformed"}).encode()
-        stamp = Request(raw).headers["X-Anarchy-Bot-Timestamp"]
-        request = Request(raw)
-        monkeypatch.setattr(main.settings, "webhook_secret", "test-secret", raising=False)
-        request.headers["X-Anarchy-Bot-Signature"] = hmac.new(
-            b"test-secret", stamp.encode("ascii") + b"." + raw, hashlib.sha256
-        ).hexdigest()
-
-        calls = {"count": 0}
-        async def fail_once(event):
-            calls["count"] += 1
-            if calls["count"] == 1:
-                raise RuntimeError("transient")
-        monkeypatch.setattr(main.bot, "handle_event", fail_once)
-        key = main._event_key(json.loads(raw), raw)
-        main.seen_events.pop(key, None)
-        main.event_locks.pop(key, None)
-        with pytest.raises(HTTPException) as error:
-            await main.receive_webhook(request)
-        assert error.value.status_code == 503
-        assert key not in main.seen_events
-        result = await main.receive_webhook(request)
-        assert result == {"ok": True}
-        assert calls["count"] == 2
-        assert key in main.seen_events
-
-    asyncio.run(scenario())
-
-
-def test_duplicate_continuar_route_does_not_override_ai_continuation():
-    import inspect
-    from stella.bot import StellaBot
-
-    source = inspect.getsource(StellaBot._command)
-    assert '"continuar": self._ai' in source
-    assert '"reanudar": self._voice_command' in source
-    assert '"reanudar": self._voice_command, "continuar": self._voice_command' not in source
-
-
-
-def test_webhook_duplicate_delivery_is_processed_once_after_success(monkeypatch):
+def test_webhook_acknowledges_and_dispatches_verified_event_in_background(monkeypatch):
     import asyncio
     import main
 
     async def scenario():
-        raw = json.dumps({"eventId": "duplicate-after-success", "type": "future.event"}).encode()
+        raw = json.dumps({
+            "eventId": "background-dispatch-test",
+            "type": "message",
+            "threadId": "room-1",
+            "message": {"messageId": "90210", "content": "!ping"},
+        }).encode()
         stamp = str(int(time.time()))
-        signature = hmac.new(
+        digest = hmac.new(
             b"test-secret", stamp.encode("ascii") + b"." + raw, hashlib.sha256
         ).hexdigest()
 
         class Request:
             headers = {
                 "X-Anarchy-Bot-Timestamp": stamp,
-                "X-Anarchy-Bot-Signature": signature,
+                "X-Anarchy-Bot-Signature": f"v1={digest}",
+                "X-Anarchy-Bot-Event-Id": "untrusted-header-id",
+                "X-Anarchy-Bot-Attempt": "1",
             }
             async def stream(self):
                 yield raw
 
         monkeypatch.setattr(main.settings, "webhook_secret", "test-secret", raising=False)
+        calls = []
+        async def handle(event):
+            calls.append(event)
+        monkeypatch.setattr(main.bot, "handle_event", handle)
+
+        key = main._event_key(json.loads(raw), raw)
+        main.seen_events.pop(key, None)
+        result = await main.receive_webhook(Request())
+        assert result == {"ok": True}
+        assert key in main.seen_events
+        assert calls == []
+
+        await asyncio.gather(*list(main._active_event_tasks))
+        assert len(calls) == 1
+        assert calls[0]["eventId"] == "background-dispatch-test"
+
+        duplicate = await main.receive_webhook(Request())
+        assert duplicate == {"ok": True, "duplicate": True}
+        assert len(calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_webhook_background_dispatch_failure_is_logged_and_not_replayed(monkeypatch, caplog):
+    import asyncio
+    import logging
+    import main
+
+    async def scenario():
+        raw = json.dumps({
+            "eventId": "background-dispatch-failure-test",
+            "type": "future.event",
+        }).encode()
+        stamp = str(int(time.time()))
+        digest = hmac.new(
+            b"test-secret", stamp.encode("ascii") + b"." + raw, hashlib.sha256
+        ).hexdigest()
+
+        class Request:
+            headers = {
+                "X-Anarchy-Bot-Timestamp": stamp,
+                "X-Anarchy-Bot-Signature": f"v1={digest}",
+            }
+
+            async def stream(self):
+                yield raw
+
+        monkeypatch.setattr(main.settings, "webhook_secret", "test-secret", raising=False)
         calls = 0
+
+        async def fail(event):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("expected background failure")
+
+        monkeypatch.setattr(main.bot, "handle_event", fail)
+        key = main._event_key(json.loads(raw), raw)
+        main.seen_events.pop(key, None)
+        before = main.METRICS["webhook_dispatch_failures"]
+
+        assert await main.receive_webhook(Request()) == {"ok": True}
+        await asyncio.gather(*list(main._active_event_tasks))
+        assert calls == 1
+        assert key in main.seen_events
+        assert main.METRICS["webhook_dispatch_failures"] == before + 1
+        assert await main.receive_webhook(Request()) == {"ok": True, "duplicate": True}
+        assert calls == 1
+
+    with caplog.at_level(logging.ERROR, logger="stella"):
+        asyncio.run(scenario())
+    assert "Background event processing failed" in caplog.text
+
+
+def test_webhook_duplicate_delivery_is_processed_once_after_acknowledgement(monkeypatch):
+    import asyncio
+    import main
+
+    async def scenario():
+        raw = json.dumps({
+            "eventId": "duplicate-after-ack",
+            "type": "future.event",
+        }).encode()
+        stamp = str(int(time.time()))
+        digest = hmac.new(
+            b"test-secret", stamp.encode("ascii") + b"." + raw, hashlib.sha256
+        ).hexdigest()
+
+        class Request:
+            headers = {
+                "X-Anarchy-Bot-Timestamp": stamp,
+                "X-Anarchy-Bot-Signature": f"v1={digest}",
+            }
+
+            async def stream(self):
+                yield raw
+
+        monkeypatch.setattr(main.settings, "webhook_secret", "test-secret", raising=False)
+        calls = 0
+
         async def handle(event):
             nonlocal calls
             calls += 1
+
         monkeypatch.setattr(main.bot, "handle_event", handle)
         key = main._event_key(json.loads(raw), raw)
         main.seen_events.pop(key, None)
-        main.event_locks.pop(key, None)
 
         assert await main.receive_webhook(Request()) == {"ok": True}
         assert await main.receive_webhook(Request()) == {"ok": True, "duplicate": True}
+        await asyncio.gather(*list(main._active_event_tasks))
         assert calls == 1
 
     asyncio.run(scenario())

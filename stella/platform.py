@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from email.utils import parsedate_to_datetime
 import re
@@ -26,28 +27,35 @@ _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
 
 
 def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
-    """Extract safe machine-readable details without logging chat content.
-
-    API error messages can echo user-supplied text, so only codes, field names
-    and request identifiers are returned for operational logs.
-    """
+    """Extract documented Anarchy error metadata without logging message content."""
     if not isinstance(data, dict):
         data = {}
     error = data.get("error")
     objects = [data]
     if isinstance(error, dict):
         objects.append(error)
+
     code = ""
     fields: set[str] = set()
     for item in objects:
-        for key in ("code", "errorCode", "error_code", "type"):
-            value = item.get(key)
+        for value in (
+            item.get("anarchy:error"),
+            item.get("code"),
+            item.get("errorCode"),
+            item.get("error_code"),
+            item.get("type"),
+        ):
             candidate = str(value).strip() if isinstance(value, (str, int)) else ""
             if candidate and _SAFE_API_CODE.fullmatch(candidate):
                 code = candidate
                 break
-        for key in ("field", "path", "param", "parameter"):
-            value = item.get(key)
+        for value in (
+            item.get("anarchy:field"),
+            item.get("field"),
+            item.get("path"),
+            item.get("param"),
+            item.get("parameter"),
+        ):
             candidate = str(value).strip() if isinstance(value, str) else ""
             if candidate and _SAFE_API_FIELD.fullmatch(candidate):
                 fields.add(candidate)
@@ -68,6 +76,7 @@ def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
                     fields.add(candidate)
         if code:
             break
+
     request_id = ""
     for header in ("x-request-id", "request-id", "x-correlation-id", "cf-ray"):
         try:
@@ -78,6 +87,16 @@ def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
         if candidate and _SAFE_REQUEST_ID.fullmatch(candidate):
             request_id = candidate
             break
+
+    rate_limit_rule = ""
+    try:
+        raw_rule = headers.get("x-ratelimit-rule")
+    except (AttributeError, TypeError):
+        raw_rule = None
+    candidate_rule = str(raw_rule or "").strip()
+    if candidate_rule and _SAFE_API_CODE.fullmatch(candidate_rule):
+        rate_limit_rule = candidate_rule
+
     metadata: dict[str, Any] = {}
     if code:
         metadata["error_code"] = code
@@ -85,6 +104,8 @@ def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
         metadata["error_fields"] = sorted(fields)[:8]
     if request_id:
         metadata["request_id"] = request_id
+    if rate_limit_rule:
+        metadata["rate_limit_rule"] = rate_limit_rule
     return metadata
 
 
@@ -131,7 +152,9 @@ class AnarchyClient:
         # enough distance between requests so multi-page replies are delivered.
         self._message_send_lock = asyncio.Lock()
         self._last_message_send_at = 0.0
-        self._message_min_interval = 1.25
+        self._message_min_interval = 1.05
+        self._message_thread_min_interval = 2.05
+        self._message_last_sent_by_thread: dict[str, float] = {}
         self._message_max_attempts = 4
         self._message_backoff_until = 0.0
         # IDs only; message text and conversation content are never retained.
@@ -145,7 +168,12 @@ class AnarchyClient:
         await self._client.aclose()
 
     async def request(
-        self, method: str, path: str, *, json_body: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         if not self.token:
             log.error("ANARCHY_BOT_TOKEN is not configured.")
@@ -166,6 +194,12 @@ class AnarchyClient:
                     headers={
                         "Authorization": f"Bot {self.token}",
                         "Accept": "application/json",
+                        **(
+                            {"Idempotency-Key": idempotency_key}
+                            if isinstance(idempotency_key, str)
+                            and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", idempotency_key)
+                            else {}
+                        ),
                     },
                     json=json_body,
                 )
@@ -412,6 +446,7 @@ class AnarchyClient:
         reply_id: str | None = None,
         buttons: list[dict[str, str]] | None = None,
         return_message_id: bool = False,
+        idempotency_key: str | None = None,
     ) -> bool | str:
         """Send one message or split long text into ordered, rate-limited blocks."""
         room_id = str(thread_id or "").strip()
@@ -455,18 +490,42 @@ class AnarchyClient:
                 body["buttons"] = normalized_buttons
 
             for attempt in range(self._message_max_attempts):
-                cooldown = self._message_backoff_until - time.monotonic()
-                if cooldown > 0:
-                    await asyncio.sleep(cooldown)
-                elapsed = time.monotonic() - self._last_message_send_at
-                wait_for_slot = self._message_min_interval - elapsed
+                now = time.monotonic()
+                room_sends = getattr(self, "_message_last_sent_by_thread", None)
+                if not isinstance(room_sends, dict):
+                    room_sends = {}
+                    self._message_last_sent_by_thread = room_sends
+                cooldown = max(
+                    0.0,
+                    float(getattr(self, "_message_backoff_until", 0.0)) - now,
+                )
+                global_wait = float(getattr(self, "_message_min_interval", 1.05)) - (
+                    now - float(getattr(self, "_last_message_send_at", 0.0))
+                )
+                thread_wait = float(getattr(self, "_message_thread_min_interval", 2.05)) - (
+                    now - float(room_sends.get(room_id, 0.0))
+                )
+                wait_for_slot = max(cooldown, global_wait, thread_wait, 0.0)
                 if wait_for_slot > 0:
                     await asyncio.sleep(wait_for_slot)
 
-                self._last_message_send_at = time.monotonic()
+                sent_at = time.monotonic()
+                self._last_message_send_at = sent_at
+                room_sends[room_id] = sent_at
+                if len(room_sends) > 1000:
+                    cutoff = sent_at - 600.0
+                    self._message_last_sent_by_thread = {
+                        key: stamp for key, stamp in room_sends.items()
+                        if stamp >= cutoff
+                    }
+                request_kwargs: dict[str, Any] = {"json_body": body}
+                if idempotency_key:
+                    request_kwargs["idempotency_key"] = hashlib.sha256(
+                        f"{idempotency_key}:{index + 1}".encode("utf-8", "replace")
+                    ).hexdigest()[:48]
                 result = await self.request(
                     "POST", f"/threads/{quote(room_id, safe='')}/messages",
-                    json_body=body,
+                    **request_kwargs,
                 )
                 if result.get("ok"):
                     message_id = self._extract_message_id(result.get("data"))
@@ -521,17 +580,17 @@ class AnarchyClient:
                 if int(result.get("status") or 0) != 429:
                     log.error(
                         "Anarchy rejected message block %s/%s (HTTP %s); "
-                        "api_code=%s api_fields=%s request_id=%s. "
+                        "api_code=%s api_fields=%s request_id=%s rate_limit_rule=%s. "
                         "reply_ref=%s buttons=%s content_chars=%s. "
                         "Remaining blocks were not sent; non-429 POSTs are not "
-                        "retried because the API does not expose an idempotency "
-                        "contract and a retry could duplicate a delivered message.",
+                        "retried unless an idempotency key was supplied by the caller.",
                         index + 1,
                         len(chunks),
                         result.get("status"),
                         result.get("error_code", "-"),
                         ",".join(result.get("error_fields") or []) or "-",
                         result.get("request_id", "-"),
+                        result.get("rate_limit_rule", "-"),
                         bool(body.get("replyMessageId")),
                         len(body.get("buttons") or []),
                         len(chunk),
