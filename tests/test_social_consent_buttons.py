@@ -37,7 +37,7 @@ class FakeStore:
 
 def make_bot():
     bot = object.__new__(StellaBot)
-    bot.settings = SimpleNamespace(command_prefix="!")
+    bot.settings = SimpleNamespace(command_prefix="!", sinner_uid="sinner-uid")
     bot.platform = FakePlatform()
     bot.store = FakeStore()
     bot._social_interactions = {}
@@ -217,3 +217,45 @@ def test_only_recipient_can_return_a_hit_once():
     assert bot.platform.edited == [("room-1", "prompt-1", True)]
     assert len(bot.platform.sent) == 1
     assert "devuelve el golpe" in bot.platform.sent[0][1]
+
+
+def test_sinner_owner_bypasses_consent_prompt_for_intimate_actions():
+    bot = make_bot()
+    message = {"_stella_social_action": "beso", "messageId": "source-message"}
+
+    asyncio.run(bot._social_action("room-1", "sinner-uid", "SINNER", "@Destino", message))
+
+    assert len(bot.platform.sent) == 1
+    _, content, kwargs = bot.platform.sent[0]
+    assert "SINNER" in content
+    assert "@Destino" in content
+    assert "¿Aceptas?" not in content
+    assert "buttons" not in kwargs
+    assert bot._social_interactions == {}
+
+
+def test_non_owner_still_requires_consent_for_intimate_actions():
+    bot = make_bot()
+    message = {"_stella_social_action": "abrazo", "messageId": "source-message"}
+
+    asyncio.run(bot._social_action("room-1", "ordinary-user", "Miembro", "@Destino", message))
+
+    assert len(bot.platform.sent) == 1
+    _, content, kwargs = bot.platform.sent[0]
+    assert "¿Aceptas?" in content
+    assert kwargs["buttons"] == [
+        {"id": "social_accept", "label": "ACEPTAR"},
+        {"id": "social_reject", "label": "RECHAZAR"},
+    ]
+    assert ("room-1", "prompt-1") in bot._social_interactions
+
+
+def test_sinner_cannot_bypass_consent_using_display_name_only():
+    bot = make_bot()
+    bot._mentioned_user = lambda _message: None
+    message = {"_stella_social_action": "beso", "messageId": "source-message"}
+
+    asyncio.run(bot._social_action("room-1", "not-the-owner", "SINNER", "@Destino", message))
+
+    assert bot.platform.sent == []
+    assert bot._social_interactions == {}
