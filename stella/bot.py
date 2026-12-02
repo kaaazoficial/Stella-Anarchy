@@ -3930,6 +3930,14 @@ class StellaBot:
             target_uid, target_name = mentioned
             target_label = "@" + target_name
             rendered = selected.format(name=name, target=target_label)
+
+            # The owner may bypass the consent prompt for these configured
+            # social actions. Authorization is based only on the real Anarchy
+            # UID stored in SINNER_UID, never on the displayed nickname.
+            if self._is_owner(uid):
+                await self._reply(room_id, rendered, message)
+                return
+
             reply_id = message.get("messageId") or message.get("id")
             buttons = [
                 {"id": "social_accept", "label": "ACEPTAR"},
