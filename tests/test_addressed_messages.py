@@ -145,6 +145,67 @@ def test_reply_to_non_stella_message_is_not_recognized():
     b=bot()
     assert not b._is_stella_reply("r",{"replyMessage":{"messageId":"other","author":{"uid":"other-user"}}})
 
+def test_empty_mention_metadata_does_not_emit_false_mention_audit(monkeypatch):
+    import stella.bot as bot_module
+
+    events = []
+    monkeypatch.setattr(
+        bot_module,
+        "audit_event",
+        lambda event, **fields: events.append((event, fields)),
+    )
+    b = bot()
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "191",
+        "message": {
+            "content": "Wow.",
+            "mentions": [],
+            "author": {"uid": "member-1", "nickname": "Persona"},
+        },
+    }))
+
+    event_names = [event for event, _fields in events]
+    assert "chat.message.in" in event_names
+    assert "chat.mention.received" not in event_names
+    assert "chat.name_call.received" not in event_names
+
+
+def test_real_stella_mention_is_audited_with_a_positive_uid_match(monkeypatch):
+    import stella.bot as bot_module
+
+    events = []
+    monkeypatch.setattr(
+        bot_module,
+        "audit_event",
+        lambda event, **fields: events.append((event, fields)),
+    )
+    b = bot()
+
+    async def capture_ai(*_args):
+        return None
+
+    b._ai_assist = capture_ai
+    monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "191",
+        "message": {
+            "content": "¿Qué opinas?",
+            "mentions": [{"uid": "stella-account"}],
+            "author": {"uid": "member-1", "nickname": "Persona"},
+        },
+    }))
+
+    mention_events = [
+        fields for event, fields in events if event == "chat.mention.received"
+    ]
+    assert len(mention_events) == 1
+    assert mention_events[0]["stella_uid_match"] is True
+    assert mention_events[0]["structured_target_count"] == 0
+
+
 def test_structured_stella_mention_is_recognized():
     b=bot()
     assert b._is_stella_mentioned({"mentions":[{"uid":"stella-account"}]})
