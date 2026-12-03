@@ -1796,6 +1796,114 @@ def test_real_anarchy_mention_targets_decorated_account_for_recipient_commands(
     assert "No pude identificar" not in response
 
 
+@pytest.mark.parametrize(
+    "mention",
+    [
+        {"uid": "target-uid", "nickname": "Destino"},
+        {"userId": "target-uid", "username": "Destino"},
+        {"user_id": "target-uid", "displayName": "Destino"},
+        {"id": "target-uid", "name": "Destino"},
+        {"user": {"uid": "target-uid", "nickname": "Destino"}},
+        {"member": {"id": "target-uid", "display_name": "Destino"}},
+    ],
+)
+@pytest.mark.parametrize("mention_location", ["message", "event"])
+def test_unified_resolver_accepts_katheryne_uid_and_nickname_aliases(
+    mention,
+    mention_location,
+):
+    b = bot()
+    message = {
+        "messageId": "mention-command",
+        "content": "!acariciar @Destino",
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
+    }
+    event = {
+        "type": "message",
+        "threadId": "room-1",
+        "message": message,
+    }
+    if mention_location == "message":
+        message["mentions"] = [mention]
+    else:
+        event["mentions"] = [mention]
+
+    asyncio.run(b.handle_event(event))
+
+    assert len(b.platform.sent) == 1
+    assert "@Destino" in b.platform.sent[0][1]
+    assert "Uso:" not in b.platform.sent[0][1]
+
+
+def test_native_nickname_only_mention_can_resolve_social_target_but_not_economy_target():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
+        "mentions": [{"displayName": "Destino"}],
+    }
+
+    social = b._mentioned_user(
+        {**message, "_stella_command": "acariciar"},
+        content="!acariciar @Destino",
+    )
+    economy = b._mentioned_user(
+        {**message, "_stella_command": "regalarpuntos"},
+        content="!regalarpuntos @Destino 500",
+    )
+
+    assert social == ("target-uid", "Destino")
+    assert economy is None
+
+
+def test_empty_anarchy_mention_array_does_not_turn_typed_label_into_recipient():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
+        "mentions": [],
+    }
+
+    assert b._mentioned_user(
+        message,
+        content="!acariciar @Destino",
+    ) is None
+
+
+def test_uid_required_economy_command_accepts_user_id_alias():
+    b = bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
+        "mentions": [{"userId": "target-uid", "displayName": "Destino"}],
+        "_stella_command": "regalarpuntos",
+    }
+
+    assert b._mentioned_user(
+        message,
+        content="regalarpuntos 1000",
+    ) == ("target-uid", "Destino")
+
+
+def test_visible_native_mention_parser_ignores_punctuation_before_decorated_name():
+    b = bot()
+    decorated = "𓏲﹕𝕸𝖎𝖊𝖒𝖇𝖗𝖔_42"
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
+        "mentions": [{"userId": "target-uid", "displayName": decorated}],
+    }
+
+    assert b._mentioned_user(
+        message,
+        content=f"!acariciar @. {decorated}",
+    ) == ("target-uid", decorated)
+
+
 def test_reply_target_is_resolved_from_a_recent_message_without_render_read_api():
     b = bot()
 
