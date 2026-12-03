@@ -18,7 +18,9 @@ _MENTION_ID_FIELDS = (*_UID_FIELDS, "id")
 _NAME_FIELDS = ("nickname", "username", "displayName", "display_name", "name")
 _MENTION_WRAPPERS = (
     "items", "users", "mentions", "user", "member", "account",
-    "participant", "data",
+    "participant", "data", "targets", "recipients", "target", "recipient",
+    "entities", "entity", "mentionedUsers", "mentioned_users",
+    "mentionUsers", "mention_users", "mentionTargets", "mention_targets",
 )
 _AUTHOR_FIELDS = (
     "author", "sender", "user", "member", "from", "participant", "account",
@@ -121,6 +123,18 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
 
     def collect(value: Any, depth: int = 0) -> None:
         if len(items) >= MAX_MENTION_TARGETS or depth > MAX_MENTION_DEPTH:
+            return
+        # Some Anarchy webhook variants encode message.mentions as a list of
+        # account UIDs instead of account objects. A scalar is authoritative
+        # only because it came from the signed native mentions field/container;
+        # never apply this conversion to visible @text or reply message IDs.
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            uid = str(value).strip()
+            if (
+                uid and uid != "0" and len(uid) <= 160
+                and not (isinstance(value, int) and value <= 0)
+            ):
+                items.append({"uid": uid})
             return
         if isinstance(value, list):
             marker = id(value)
@@ -367,8 +381,16 @@ def resolve_visible_mentions(
             elif len(labels) == len(native) and all(
                 normalize_member_label(item.get("name")) == "usuario" for item in native
             ):
+                # Anarchy's ordered native UID list is authoritative. Pairing
+                # labels is safe only when every native target lacks a name and
+                # the number of labels exactly matches the number of UIDs. The
+                # visible label supplies display text only; it never creates or
+                # changes an account UID.
                 target = native[index]
-                resolved[str(target["uid"])] = dict(target)
+                resolved[str(target["uid"])] = {
+                    "uid": str(target["uid"]),
+                    "name": _clean_name(label, fallback="usuario"),
+                }
             # Never redirect a structured Anarchy mention to a different cached profile.
             continue
 
