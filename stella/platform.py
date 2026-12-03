@@ -293,53 +293,89 @@ class AnarchyClient:
             log.warning("Anarchy binary upload failed: %s", type(exc).__name__)
             return {"ok": False, "status": 502, "data": {}}
 
-    async def get_message(self, thread_id: str, message_id: str) -> dict[str, Any] | None:
-        """Read one message that Anarchy says this bot is allowed to see."""
+    async def get_message_result(self, thread_id: str, message_id: str) -> dict[str, Any]:
+        """Read a message and preserve safe diagnostics when its author cannot be found."""
         room_id = str(thread_id or "").strip()
         target_id = str(message_id or "").strip()
         if not room_id or not target_id or not target_id.isdigit():
-            return None
+            return {
+                "message": None, "status": None, "reason": "invalid_reference",
+                "error_code": None, "response_keys": [], "author_field": None,
+            }
+
         result = await self.request(
             "GET",
             f"/threads/{quote(room_id, safe='')}/messages/{quote(target_id, safe='')}",
         )
+        status = result.get("status")
+        error_code = str(result.get("error_code") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", error_code):
+            error_code = ""
         if not result.get("ok"):
-            return None
+            data = result.get("data")
+            response_keys = sorted(str(key) for key in data.keys())[:24] if isinstance(data, dict) else []
+            return {
+                "message": None,
+                "status": status if isinstance(status, int) else None,
+                "reason": "http_error",
+                "error_code": error_code or None,
+                "response_keys": response_keys,
+                "author_field": None,
+            }
+
         data = result.get("data")
         if not isinstance(data, dict):
-            return None
+            return {
+                "message": None, "status": status if isinstance(status, int) else None,
+                "reason": "unexpected_payload", "error_code": None,
+                "response_keys": [], "author_field": None,
+            }
 
-        # The read endpoint has returned message records with different author
-        # envelopes over time. Do not silently reject valid records just because
-        # they expose the sender as "sender", "user", or "member" instead of
-        # the single "author" key.
+        # Keep only field names in diagnostics. Never retain or log message text,
+        # message IDs, account IDs, nicknames, or other response values.
+        response_keys: set[str] = set()
         queue: list[dict[str, Any]] = [data]
         seen: set[int] = set()
+        author_fields = ("author", "sender", "user", "member", "from", "participant")
         while queue:
             candidate = queue.pop(0)
             marker = id(candidate)
             if marker in seen:
                 continue
             seen.add(marker)
+            response_keys.update(str(key) for key in candidate.keys())
+            for field in author_fields:
+                author = candidate.get(field)
+                if isinstance(author, dict):
+                    return {
+                        "message": candidate,
+                        "status": status if isinstance(status, int) else None,
+                        "reason": "author_found",
+                        "error_code": None,
+                        "response_keys": sorted(response_keys)[:24],
+                        "author_field": field,
+                    }
 
-            if any(
-                isinstance(candidate.get(key), dict)
-                for key in ("author", "sender", "user", "member", "from", "participant")
-            ):
-                return candidate
-
-            # Some API responses add an envelope around the message record.
-            # Prefer the concrete message object before generic data wrappers.
+            # Prefer a concrete message object before generic response wrappers.
             for key in ("message", "item", "result", "data", "payload"):
                 nested = candidate.get(key)
                 if isinstance(nested, dict):
                     queue.append(nested)
 
-        log.debug(
-            "Anarchy message lookup returned no recognized author envelope; top-level keys=%s",
-            sorted(str(key) for key in data.keys())[:24],
-        )
-        return None
+        return {
+            "message": None,
+            "status": status if isinstance(status, int) else None,
+            "reason": "author_missing",
+            "error_code": None,
+            "response_keys": sorted(response_keys)[:24],
+            "author_field": None,
+        }
+
+    async def get_message(self, thread_id: str, message_id: str) -> dict[str, Any] | None:
+        """Compatibility wrapper returning the message record when its author is available."""
+        result = await self.get_message_result(thread_id, message_id)
+        message = result.get("message") if isinstance(result, dict) else None
+        return message if isinstance(message, dict) else None
 
     async def get_bot_identity(self) -> dict[str, Any] | None:
         """Return the authenticated bot identity from Anarchy GET /me."""
@@ -527,6 +563,49 @@ class AnarchyClient:
                     "POST", f"/threads/{quote(room_id, safe='')}/messages",
                     **request_kwargs,
                 )
+
+                # Anarchy can reject an otherwise valid message when its reply
+                # reference is stale or unsupported. A 400 is a definitive
+                # rejection, so retry the same content once without the optional
+                # reply link. Never retry ambiguous timeouts or server failures.
+                if (
+                    not result.get("ok")
+                    and int(result.get("status") or 0) == 400
+                    and str(result.get("error_code") or "").casefold() == "invalid_content"
+                    and body.get("replyMessageId")
+                ):
+                    fallback_body = {"content": chunk}
+                    fallback_kwargs: dict[str, Any] = {"json_body": fallback_body}
+                    if idempotency_key:
+                        fallback_kwargs["idempotency_key"] = hashlib.sha256(
+                            f"{idempotency_key}:{index + 1}:without-reply-reference".encode("utf-8", "replace")
+                        ).hexdigest()[:48]
+                    log.warning(
+                        "Anarchy rejected a reply-linked message as invalid_content; "
+                        "retrying the same content without replyMessageId."
+                    )
+                    fallback_result = await self.request(
+                        "POST", f"/threads/{quote(room_id, safe='')}/messages",
+                        **fallback_kwargs,
+                    )
+                    if fallback_result.get("ok"):
+                        result = fallback_result
+                        body = fallback_body
+                        chunk_reply_id = None
+                        log.info(
+                            "Anarchy accepted the message after removing replyMessageId."
+                        )
+                    else:
+                        result = fallback_result
+                        body = fallback_body
+                        chunk_reply_id = None
+                        log.warning(
+                            "Anarchy also rejected the message without replyMessageId "
+                            "(HTTP %s, api_code=%s).",
+                            result.get("status"),
+                            result.get("error_code", "-"),
+                        )
+
                 if result.get("ok"):
                     message_id = self._extract_message_id(result.get("data"))
                     identity = getattr(self, "identity", {}) or {}
