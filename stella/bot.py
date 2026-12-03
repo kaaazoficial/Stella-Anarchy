@@ -3854,6 +3854,18 @@ class StellaBot:
                 or mention_system.reply_reference_objects(message)
                 or mention_system.reply_message_ids(message)
             )
+            if action in CONSENT_REQUIRED_SOCIAL_ACTIONS or action in SOCIAL_COUNTER_ACTIONS:
+                # Never publish a consent prompt or hint for an unverified
+                # visible label. A genuine reply context may get a neutral
+                # resolution error, but no interaction is initiated.
+                if reply_context:
+                    await self._reply(
+                        room_id,
+                        "No pude recuperar a quién pertenece el mensaje original. "
+                        "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo.",
+                        message,
+                    )
+                return
             if reply_context:
                 response = (
                     "No pude recuperar a quién pertenece el mensaje original. "
