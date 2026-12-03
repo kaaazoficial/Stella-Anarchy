@@ -1114,6 +1114,32 @@ class StellaAICore:
         "Groq": 2.1,
     }
 
+    # Routine chat should not spend the old fixed 8 seconds on every unavailable
+    # provider. Longer, complex answers receive a larger budget automatically.
+    provider_default_request_timeout = {
+        "Cloudflare Workers AI": 4.0,
+        "Google Gemini": 4.5,
+        "Groq": 5.5,
+        "Z.AI": 5.5,
+    }
+
+    @staticmethod
+    def _request_timeout_seconds(provider_name: str, output_tokens: int | None) -> float:
+        """Bound provider wait time while preserving room for complex generations."""
+        base = float(
+            StellaAICore.provider_default_request_timeout.get(
+                str(provider_name or ""), 5.5
+            )
+        )
+        try:
+            budget = 900 if output_tokens is None else max(128, int(output_tokens))
+        except (TypeError, ValueError, OverflowError):
+            budget = 900
+        # Standard and short chat use the low-latency base. Scale only above
+        # 480 output tokens, with a hard cap to keep failover responsive.
+        extra = min(4.0, max(0.0, (budget - 480) / 180.0))
+        return round(max(3.5, min(12.0, base + extra)), 2)
+
     def __init__(
         self,
         memory_ttl: int = 600,
@@ -1590,7 +1616,8 @@ class StellaAICore:
         state = self._provider_state()
         state["last_latency_ms"] = elapsed * 1000
         state["requests"] = float(state.get("requests", 0) or 0) + 1
-        logging.debug(
+        latency_log = logging.info if elapsed >= 2.0 else logging.debug
+        latency_log(
             "[AI_LATENCY] proveedor=%s modelo=%s intento=%s tiempo_ms=%.0f",
             self.provider_name, self.model, attempt, elapsed * 1000,
         )
@@ -2379,6 +2406,9 @@ class StellaAICore:
             if turn.get("role") in {"user", "assistant"}
         ]
         output_limit = max(128, min(8192, int(max_output_tokens))) if max_output_tokens is not None else None
+        provider_timeout = self._request_timeout_seconds(
+            self.provider_name, output_limit
+        )
         recent_messages = compact_provider_messages(
             prompt_instructions,
             candidate_messages,
@@ -2552,7 +2582,7 @@ class StellaAICore:
                         request_url,
                         headers=request_headers,
                         json=body,
-                        timeout=8,
+                        timeout=provider_timeout,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -2620,7 +2650,7 @@ class StellaAICore:
                             request_url,
                             headers=request_headers,
                             json=fallback_body,
-                            timeout=8,
+                            timeout=provider_timeout,
                         )
                     finally:
                         self._record_provider_latency(fallback_started, attempt + 1)

@@ -89,6 +89,18 @@ def test_gemini_request_spacing_no_longer_adds_a_three_second_floor():
     assert StellaAICore.provider_default_min_interval["Google Gemini"] == 1.0
 
 
+def test_ai_provider_timeouts_are_short_for_chat_and_expand_for_complex_answers():
+    timeout = StellaAICore._request_timeout_seconds
+
+    assert timeout("Google Gemini", 192) == 4.5
+    assert timeout("Cloudflare Workers AI", 192) == 4.0
+    assert timeout("Groq", 480) == 5.5
+    assert timeout("Google Gemini", 1200) > timeout("Google Gemini", 480)
+    assert timeout("Cloudflare Workers AI", 1200) > timeout("Cloudflare Workers AI", 480)
+    assert timeout("Google Gemini", 1200) <= 12.0
+    assert timeout("Google Gemini", 100000) == 12.0
+
+
 def test_ai_http_requests_reuse_one_keepalive_client(monkeypatch):
     created = []
 
