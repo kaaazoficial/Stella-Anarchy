@@ -1868,3 +1868,43 @@ def test_structured_mention_with_a_different_known_nickname_is_not_selected():
         message,
         content="!roast @NombreDistinto",
     ) is None
+
+
+def test_reply_target_wins_over_incidental_mentions_for_mencionar():
+    b = bot()
+    message = {
+        "messageId": "command-message",
+        "content": "!mencionar",
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
+        "mentions": [{"uid": "incidental-uid", "nickname": "Incidental"}],
+    }
+
+    asyncio.run(b._mention_users(
+        "room-1", "sender-uid", "Sender", "", message
+    ))
+
+    assert len(b.platform.sent) == 1
+    assert "@Quoted Author" in b.platform.sent[0][1]
+    assert "@Incidental" not in b.platform.sent[0][1]
+
+
+def test_webhook_cannot_inject_internal_reply_target_uid():
+    b = bot()
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "command-message",
+            "content": "!acariciar",
+            "author": {"uid": "sender-uid", "nickname": "Sender"},
+            "_stella_reply_target": {
+                "uid": "spoofed-target-uid",
+                "name": "Spoofed Target",
+            },
+        },
+    }))
+
+    assert len(b.platform.sent) == 1
+    assert "Spoofed Target" not in b.platform.sent[0][1]

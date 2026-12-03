@@ -151,3 +151,49 @@ def test_reply_target_reads_numeric_message_id_and_anarchy_author_shape():
         assert target == {"uid": "member-api", "name": "API Sender"}
 
     asyncio.run(scenario())
+
+
+def test_reply_wrapper_numeric_message_id_is_lookup_only_not_a_user_uid():
+    bot = object.__new__(StellaBot)
+    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    calls = []
+
+    async def get_message(room_id, message_id):
+        calls.append((room_id, message_id))
+        return None
+
+    bot.platform.get_message = get_message
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1",
+            {"replyMessage": {"id": "12345"}},
+            "sender-uid",
+        )
+        assert target is None
+
+    asyncio.run(scenario())
+    assert calls == [("room-1", "12345")]
+
+
+def test_reply_wrapper_opaque_message_id_is_not_treated_as_author_uid():
+    bot = object.__new__(StellaBot)
+    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    calls = []
+
+    async def get_message(*_args):
+        calls.append(True)
+        return {"author": {"uid": "should-not-be-read"}}
+
+    bot.platform.get_message = get_message
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1",
+            {"replyMessage": {"id": "opaque-message-reference"}},
+            "sender-uid",
+        )
+        assert target is None
+
+    asyncio.run(scenario())
+    assert calls == []
