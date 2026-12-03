@@ -1352,6 +1352,8 @@ class StellaBot:
         target_uid = str(raw_uid).strip()
         if not target_uid or len(target_uid) > 160:
             return None
+        if isinstance(raw_uid, int) and raw_uid <= 0:
+            return None
         raw_name = value.get("nickname")
         name = re.sub(
             r"[\x00-\x1f\x7f@<>]",
@@ -1434,7 +1436,7 @@ class StellaBot:
             content,
             sender_uid,
             structured_targets=structured,
-            allow_cached_fallback=not structured_targets,
+            allow_cached_fallback=not structured,
         )
         if visible:
             return visible
