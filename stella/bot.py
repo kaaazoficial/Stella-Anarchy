@@ -620,6 +620,8 @@ class StellaBot:
         self.ai_memory = QdrantConversationMemory()
         self.consciousness = StellaConsciousness()
         self._global_chat_silence_cache: tuple[float, bool] | None = None
+        # Restore PR #137's bounded six-hour room/message author index.
+        self._reply_author_cache: dict[tuple[str, str], tuple[float, str, str]] = {}
         community_token = settings.community_bot_token or settings.bot_token
         self.voice_platform = (
             AnarchyClient(settings.api_base, community_token)
@@ -1874,6 +1876,17 @@ class StellaBot:
             edited_time=message.get("editedTime"),
             is_bot=self._is_bot_message(message),
         )
+        # Keep the author UID for six hours so replies can still resolve when
+        # Anarchy sends only the referenced message ID and archive indexing lags.
+        if event_type != "message.edited" and uid and not self._is_bot_message(message):
+            current_message_id = (
+                message_data.get("messageId")
+                or message_data.get("message_id")
+                or message_data.get("id")
+                or archive_message_id
+            )
+            self._remember_reply_author(room_id, current_message_id, uid, name)
+
         # Edited messages are logged for visibility but never execute commands again.
         if event_type == "message.edited":
             return
@@ -2558,6 +2571,38 @@ class StellaBot:
         )
         await self._reply(room_id, answer, message)
 
+    def _remember_reply_author(
+        self,
+        room_id: Any,
+        message_id: Any,
+        uid: Any,
+        name: Any,
+    ) -> None:
+        """Remember only room/message -> author identity for a bounded period."""
+        room = str(room_id or "").strip()
+        message = str(message_id or "").strip()
+        author_uid = str(uid or "").strip()
+        if not room or not message or not author_uid:
+            return
+        cache = getattr(self, "_reply_author_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._reply_author_cache = cache
+        now = time.monotonic()
+        cache[(room, message)] = (now, author_uid, str(name or author_uid)[:80])
+        expiry = now - 6 * 60 * 60
+        for key, record in list(cache.items()):
+            if not isinstance(record, tuple) or len(record) != 3:
+                cache.pop(key, None)
+                continue
+            try:
+                if float(record[0]) < expiry:
+                    cache.pop(key, None)
+            except (TypeError, ValueError, OverflowError):
+                cache.pop(key, None)
+        while len(cache) > 5000:
+            cache.pop(next(iter(cache)), None)
+
     async def _resolve_reply_target(
         self, room_id: str, message: dict[str, Any], sender_uid: str
     ) -> dict[str, str] | None:
@@ -2594,6 +2639,39 @@ class StellaBot:
                 embedded_author_present=True,
             )
             return target
+
+        # PR #137 fallback: the current process may already have seen the
+        # quoted message even when the archive's async writer has not indexed it.
+        recent_authors = getattr(self, "_reply_author_cache", None)
+        if isinstance(recent_authors, dict):
+            now = time.monotonic()
+            for reply_id in mention_system.reply_message_ids(message):
+                record = recent_authors.get((str(room_id), str(reply_id)))
+                if not isinstance(record, tuple) or len(record) != 3:
+                    continue
+                observed_at, cached_uid, cached_name = record
+                try:
+                    expired = now - float(observed_at) > 6 * 60 * 60
+                except (TypeError, ValueError, OverflowError):
+                    expired = True
+                if expired:
+                    recent_authors.pop((str(room_id), str(reply_id)), None)
+                    continue
+                cached_target = mention_system.identity_from_object(
+                    {"uid": cached_uid, "nickname": cached_name},
+                    allow_generic_id=False,
+                )
+                if cached_target and cached_target["uid"] not in excluded:
+                    audit_event(
+                        "chat.reply_target.resolution",
+                        room_id=str(room_id),
+                        command=command,
+                        outcome="resolved",
+                        source="recent_message_cache",
+                        lookup_attempted=False,
+                        embedded_author_present=bool(embedded),
+                    )
+                    return cached_target
 
         # Some Anarchy webhook variants include only the replied-to message ID,
         # not its author. Resolve that ID against the room's persistent archive
