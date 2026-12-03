@@ -1747,3 +1747,31 @@ def test_reply_author_cache_is_room_scoped():
 
     assert target_a == {"uid": "target-a", "name": "A"}
     assert target_b == {"uid": "target-b", "name": "B"}
+
+
+
+def test_single_structured_mention_uid_can_fill_an_omitted_anarchy_nickname():
+    b = bot()
+    b.store.get_profile = lambda _uid: None
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [{"uid": "actual-uid"}],
+    }
+
+    assert b._mentioned_user(
+        message,
+        content="!roast @𐙚 nombre decorado",
+    ) == ("actual-uid", "usuario")
+
+
+def test_structured_mention_with_a_different_known_nickname_is_not_selected():
+    b = bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [{"uid": "actual-uid", "nickname": "OtraPersona"}],
+    }
+
+    assert b._mentioned_user(
+        message,
+        content="!roast @NombreDistinto",
+    ) is None
