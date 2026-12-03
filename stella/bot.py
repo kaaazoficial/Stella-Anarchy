@@ -616,8 +616,6 @@ class StellaBot:
         self.ai_memory = QdrantConversationMemory()
         self.consciousness = StellaConsciousness()
         self._global_chat_silence_cache: tuple[float, bool] | None = None
-        # Short-lived, process-local author index for message replies.
-        self._reply_author_cache: dict[tuple[str, str], tuple[float, str, str]] = {}
         community_token = settings.community_bot_token or settings.bot_token
         self.voice_platform = (
             AnarchyClient(settings.api_base, community_token)
