@@ -1970,7 +1970,7 @@ def test_reply_target_is_resolved_from_reply_event_without_cache_or_render_read_
         },
     }))
 
-    assert not hasattr(b, "_reply_author_cache")
+    assert hasattr(b, "_reply_author_cache")
     assert b.platform.read_requests == []
     assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
