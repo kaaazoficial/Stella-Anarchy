@@ -2435,7 +2435,7 @@ class StellaBot:
             "roast", "afinidad", "amistad", "reputacion", "duelo",
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
             "quitarbanco", "quitarpuntos", "apostar", "advertir",
-            "mencionar", "mention",
+            "mencionar", "mention", "perfil",
         }
         # For owner grants written as "!regalarpuntos 10.000" while replying
         # to a member, the quoted author is the recipient. Anarchy may also attach
@@ -2471,28 +2471,34 @@ class StellaBot:
         else:
             message.pop("_stella_reply_only_target", None)
 
+        single_target_commands = {
+            "pagar", "transferir", "regalo", "regalarpuntos",
+            "darpuntos", "quitarpuntos", "quitarbanco", "apostar",
+            "advertir",
+        }
+        target_text = (
+            str(args or "").partition("|")[0]
+            if command == "advertir" else args
+        )
         needs_reply_target = (
             not args
             or (
-                command in {
-                    "pagar", "transferir", "regalo", "regalarpuntos",
-                    "darpuntos", "quitarpuntos", "apostar",
-                }
+                command in single_target_commands
+                and not self._mentioned_user(message, content=target_text)
+            )
+            or (
+                command in social_actions | {"roast"}
                 and not self._mentioned_user(message, content=args)
-            ) or (
-                command == "quitarbanco"
-                and not self._mentioned_user(message, content=args)
-            ) or (
-                command == "advertir"
-                and not self._mentioned_user(
-                    message,
-                    content=str(args or "").partition("|")[0],
-                )
-            ) or (
+            )
+            or (
                 command in {"mencionar", "mention"}
-                and not (message.get("mentions") or self._reply_reference_objects(message))
+                and not self._mention_targets(
+                    {**message, "content": str(args or "")},
+                    uid,
+                )
             )
         )
+
         if command in target_commands and needs_reply_target and not amount_only_grant:
             message["_stella_resolving_command"] = command
             try:
@@ -3641,6 +3647,12 @@ class StellaBot:
         if not authorized:
             await self._reply(room_id, "Este comando está reservado al propietario de Stella.", message)
             return
+        # Accept plain integers and Spanish-style thousands separators
+        # (10.000 / 10,000 / 10 000) without interpreting decimals.
+        clean_args = "".join(
+            char for char in str(args or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"}
+        ).strip()
         if message.get("_stella_reply_only_target"):
             reply_target = message.get("_stella_reply_target")
             target_uid = str(reply_target.get("uid") or "").strip() if isinstance(reply_target, dict) else ""
@@ -3679,17 +3691,7 @@ class StellaBot:
                     str(internal_target[1] or internal_target[0]).strip()[:80],
                 )
             else:
-                structured_targets = self._structured_mention_targets(message, uid)
-                target = (
-                    (structured_targets[0]["uid"], structured_targets[0]["name"])
-                    if len(structured_targets) == 1 else None
-                )
-        # Accept plain integers and Spanish-style thousands separators
-        # (10.000 / 10,000 / 10 000) without interpreting decimals.
-        clean_args = "".join(
-            char for char in str(args or "")
-            if unicodedata.category(char) not in {"Cf", "Cc"}
-        ).strip()
+                target = self._mentioned_user(message, content=clean_args)
         amount_match = re.search(
             r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean_args,
