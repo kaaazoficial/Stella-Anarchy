@@ -574,7 +574,8 @@ class AnarchyClient:
                     and str(result.get("error_code") or "").casefold() == "invalid_content"
                     and body.get("replyMessageId")
                 ):
-                    fallback_body = {"content": chunk}
+                    fallback_body = dict(body)
+                    fallback_body.pop("replyMessageId", None)
                     fallback_kwargs: dict[str, Any] = {"json_body": fallback_body}
                     if idempotency_key:
                         fallback_kwargs["idempotency_key"] = hashlib.sha256(
