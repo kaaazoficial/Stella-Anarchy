@@ -237,7 +237,7 @@ def test_owner_grant_does_not_use_nested_anarchy_mention_metadata(tmp_path):
     assert "Uso:" in bot.replies[-1]
 
 
-def test_owner_grant_rejects_single_token_visible_name_without_reply(tmp_path):
+def test_owner_grant_uses_native_mention_uid_without_reply(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0), ("member-uid", "UsuarioDestino_123", 0)))
     bot = make_bot(store)
     message = {
@@ -246,8 +246,8 @@ def test_owner_grant_rejects_single_token_visible_name_without_reply(tmp_path):
     }
     asyncio.run(bot._give_points("room", "owner", "Dueño", "‎‏@UsuarioDestino_123 ‌‬‭1000", message))
 
-    assert store.points_balance("member-uid") == 0
-    assert "Uso:" in bot.replies[-1]
+    assert store.points_balance("member-uid") == 1000
+    assert "Uso:" not in bot.replies[-1]
 
 
 def test_owner_grant_ignores_invisible_unicode_in_amount(tmp_path):
