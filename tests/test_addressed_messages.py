@@ -1609,7 +1609,7 @@ def test_structured_mention_parser_uses_only_documented_uid_and_nickname():
 
 
 @pytest.mark.parametrize("uid", [123456789, "123456789"])
-def test_anarchy_numeric_and_string_mention_uids_resolve_to_the_same_account(uid):
+def test_anarchy_numeric_and_string_mention_uids_are_parsed_but_not_command_targets(uid):
     b = bot()
     message = {
         "author": {"uid": "sender-uid"},
@@ -1622,7 +1622,7 @@ def test_anarchy_numeric_and_string_mention_uids_resolve_to_the_same_account(uid
     assert b._mentioned_user(
         message,
         content="!acariciar @Destino",
-    ) == ("123456789", "Destino")
+    ) is None
 
 
 def test_boolean_and_empty_numeric_mention_uids_are_rejected():
@@ -1632,17 +1632,20 @@ def test_boolean_and_empty_numeric_mention_uids_are_rejected():
     }, "sender-uid") == []
 
 
-def test_nested_anarchy_mention_collections_are_unwrapped_safely():
+def test_nested_anarchy_mention_collections_are_not_command_targets():
     b = bot()
     message = {
         "author": {"uid": "sender-uid"},
         "mentions": {"users": [{"uid": 123456789, "nickname": "Destino"}]},
     }
 
+    assert b._structured_mention_targets(message, "sender-uid") == [
+        {"uid": "123456789", "name": "Destino"}
+    ]
     assert b._mentioned_user(
         message,
         content="!acariciar @Destino",
-    ) == ("123456789", "Destino")
+    ) is None
 
 
 def test_numeric_anarchy_mention_from_outer_webhook_is_not_a_recipient_uid():
