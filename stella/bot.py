@@ -1394,28 +1394,30 @@ class StellaBot:
         return targets[:20]
 
     def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
-        """Resolve structured mentions, exact visible @labels, and a verified reply author."""
-        targets = self._structured_mention_targets(message, sender_uid)
-        seen = {target["uid"] for target in targets}
-        for target in self._resolve_visible_mentions_in_text(
-            str(message.get("content") or message.get("text") or ""),
+        """Resolve intended relay targets without adding incidental reply metadata."""
+        structured = self._structured_mention_targets(message, sender_uid)
+        content = str(message.get("content") or message.get("text") or "")
+        visible = self._resolve_visible_mentions_in_text(
+            content,
             sender_uid,
-            structured_targets=targets,
-        ):
-            if target["uid"] not in seen:
-                seen.add(target["uid"])
-                targets.append(target)
+            structured_targets=structured,
+        )
+        if visible:
+            return visible
+        if "@" in content:
+            return []
+
         reply_target = message.get("_stella_reply_target")
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
             target_name = str(reply_target.get("name") or target_uid).strip()
             if (
-                target_uid and target_uid not in seen
+                target_uid
                 and target_uid != str(sender_uid or "").strip()
                 and target_uid not in self._stella_identity_ids()
             ):
-                seen.add(target_uid)
-                targets.append({"uid": target_uid, "name": target_name[:80]})
+                return [{"uid": target_uid, "name": target_name[:80]}]
+            return []
 
         for reference in self._reply_reference_objects(message):
             author = (
@@ -1423,16 +1425,15 @@ class StellaBot:
                 or reference.get("user") or reference.get("member")
             )
             target = self._mention_target_from_object(author or reference)
-            if not target:
-                continue
-            target_uid = target["uid"]
-            if target_uid in seen or target_uid == str(sender_uid or "").strip():
-                continue
-            if target_uid in self._stella_identity_ids():
-                continue
-            seen.add(target_uid)
-            targets.append(target)
-        return targets[:20]
+            if (
+                target
+                and target["uid"] != str(sender_uid or "").strip()
+                and target["uid"] not in self._stella_identity_ids()
+            ):
+                return [target]
+
+        # With no explicit reply, relay the complete structured mention list.
+        return structured[:20]
 
     async def _mention_users(
         self, room_id: str, uid: str, name: str, args: str, message: dict[str, Any]
@@ -2480,15 +2481,28 @@ class StellaBot:
             str(args or "").partition("|")[0]
             if command == "advertir" else args
         )
+        has_explicit_target_text = "@" in target_text
+        has_reply_context = bool(self._reply_reference_objects(message)) or any(
+            message.get(key) for key in (
+                "replyMessageId", "reply_message_id", "replyToMessageId",
+                "reply_to_message_id",
+            )
+        )
         needs_reply_target = (
             not args
             or (
                 command in single_target_commands
-                and not self._mentioned_user(message, content=target_text)
+                and (
+                    not self._mentioned_user(message, content=target_text)
+                    or (has_reply_context and not has_explicit_target_text)
+                )
             )
             or (
                 command in social_actions | {"roast"}
-                and not self._mentioned_user(message, content=args)
+                and (
+                    not self._mentioned_user(message, content=args)
+                    or (has_reply_context and not str(args or "").strip().startswith("@"))
+                )
             )
             or (
                 command in {"mencionar", "mention"}
@@ -2507,9 +2521,6 @@ class StellaBot:
                 message.pop("_stella_resolving_command", None)
             if reply_target:
                 message["_stella_reply_target"] = reply_target
-                implicit_target = "@" + reply_target["name"]
-                if command in social_actions or command == "roast":
-                    args = implicit_target
 
         if command in social_actions:
             message["_stella_social_action"] = SOCIAL_ACTION_COMMANDS.get(command, command)
@@ -2916,7 +2927,7 @@ class StellaBot:
         *,
         content: Any | None = None,
     ) -> tuple[str, str] | None:
-        """Resolve one recipient consistently from Anarchy metadata, @args or reply."""
+        """Resolve one recipient from explicit args, a verified reply, or one UID."""
         author = next(
             (
                 message.get(key) for key in ("author", "sender", "user", "member")
@@ -2939,6 +2950,7 @@ class StellaBot:
             if content is not None
             else str(message.get("content") or message.get("text") or "")
         )
+        explicit_address = "@" in source_text
         visible_targets = self._resolve_visible_mentions_in_text(
             source_text,
             sender_uid,
@@ -2949,15 +2961,14 @@ class StellaBot:
             return target["uid"], target["name"][:80]
         if len(visible_targets) > 1:
             return None
-
-        if len(structured_targets) == 1:
-            target = structured_targets[0]
-            return target["uid"], target["name"][:80]
-        if len(structured_targets) > 1:
-            # Multiple real mentions without a uniquely matching @label are
-            # ambiguous for commands that accept exactly one recipient.
+        # An explicit but unresolvable @label is not permission to pick a
+        # different mention or the author of a replied-to message.
+        if explicit_address:
             return None
 
+        # When the command is a reply without an explicit @label, the quoted
+        # author is the intended recipient. Do not let incidental mentions
+        # in the same webhook override that choice.
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
             target_name = str(reply_target.get("name") or target_uid).strip()
@@ -2972,6 +2983,12 @@ class StellaBot:
             target = self._mention_target_from_object(reference_author or reference)
             if target and target["uid"] not in self._stella_identity_ids():
                 return target["uid"], target["name"][:80]
+
+        if len(structured_targets) == 1:
+            target = structured_targets[0]
+            return target["uid"], target["name"][:80]
+        # A single target is required by all commands that call this helper.
+        # More than one UID without an explicit selection is ambiguous.
         return None
 
     @staticmethod
