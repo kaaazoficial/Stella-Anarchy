@@ -48,7 +48,7 @@ def test_native_scalar_mentions_are_not_confused_with_reply_message_ids():
 
 def test_native_scalar_uid_mention_can_activate_stella_by_uid():
     assert mentions.identity_mentioned(
-        {"mentions": ["stella-uid"]},
+        {"mentions": ["12345"]},
         "hola",
         {"12345"},
         set(),
