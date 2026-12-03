@@ -610,3 +610,147 @@ def test_get_message_result_distinguishes_http_error_from_missing_author():
         await client.close()
 
     asyncio.run(scenario())
+
+
+def test_send_diagnostics_compare_payload_shape_without_logging_private_content(monkeypatch, caplog):
+    import json
+    import logging
+
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {
+                "ok": False, "status": 400, "error_code": "invalid_content",
+                "data": {"error": "private provider response"},
+                "error_fields": ["content"], "request_id": "req-rejected-1",
+            },
+            {
+                "ok": False, "status": 400, "error_code": "invalid_content",
+                "data": {"error": "private provider response"},
+                "error_fields": ["content"], "request_id": "req-rejected-2",
+            },
+        ])
+        client.token = "private-test-token"
+        private_content = "CHAT-CONTENT-MUST-NOT-ENTER-DIAGNOSTICS <@private-target-uid> 😀\n[C]"
+        result = await client.send_message(
+            "private-room-id", private_content, reply_id="987654321"
+        )
+        assert result is False
+        assert len(calls) == 2
+
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        asyncio.run(scenario())
+
+    records = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "stella.audit"
+        and '"event":"chat.message.send_attempt"' in record.message
+    ]
+    assert len(records) == 2
+    assert records[0]["outcome"] == "rejected"
+    assert records[0]["body_variant"] == "with_reply_reference"
+    assert records[1]["body_variant"] == "without_reply_reference"
+    assert records[0]["payload_fingerprint"] != records[1]["payload_fingerprint"]
+    assert records[0]["content_profile"]["mention_token_count"] == 1
+    assert records[0]["content_profile"]["stella_format_tag_count"] == 1
+    assert records[0]["content_profile"]["newline_count"] == 1
+    assert records[0]["reply_reference_numeric"] is True
+    rendered = "\n".join(record.message for record in caplog.records)
+    for private_value in (
+        "CHAT-CONTENT-MUST-NOT-ENTER-DIAGNOSTICS",
+        "private-target-uid",
+        "987654321",
+        "private-room-id",
+        "private-test-token",
+        "private provider response",
+    ):
+        assert private_value not in rendered
+
+
+def test_reply_lookup_diagnostics_correlate_read_request_without_private_ids(caplog):
+    import json
+    import logging
+
+    async def scenario():
+        client = AnarchyClient(
+            "https://api.anarchyapps.org/bot-api/v1", "private-test-token"
+        )
+        calls = []
+        responses = [
+            {
+                "ok": False,
+                "status": 404,
+                "data": {"anarchy:error": "message_not_found", "message": "private body"},
+                "error_code": "message_not_found",
+                "error_fields": [],
+                "request_id": "req-read-404",
+            },
+            {
+                "ok": True,
+                "status": 200,
+                "data": {
+                    "message": {
+                        "messageId": "private-message-id",
+                        "author": {"uid": "private-author-uid", "nickname": "Private Nickname"},
+                    }
+                },
+                "request_id": "req-read-200",
+            },
+        ]
+
+        async def fake_request(method, path, *, json_body=None):
+            calls.append((method, path))
+            return responses.pop(0)
+
+        client.request = fake_request
+        not_found = await client.get_message_result("private-thread-id", "90210")
+        found = await client.get_message_result("private-thread-id", "90211")
+
+        assert calls == [
+            ("GET", "/threads/private-thread-id/messages/90210"),
+            ("GET", "/threads/private-thread-id/messages/90211"),
+        ]
+        assert not_found["reason"] == "http_error"
+        assert not_found["status"] == 404
+        assert not_found["error_code"] == "message_not_found"
+        assert not_found["request_id"] == "req-read-404"
+        assert found["reason"] == "author_found"
+        assert found["author_field"] == "author"
+        assert found["request_id"] == "req-read-200"
+        await client.close()
+
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        asyncio.run(scenario())
+
+    records = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "stella.audit"
+        and '"event":"chat.reply_target.api_lookup"' in record.message
+    ]
+    assert len(records) == 2
+    assert records[0]["outcome"] == "http_error"
+    assert records[0]["http_status"] == 404
+    assert records[0]["api_code"] == "message_not_found"
+    assert records[0]["request_id"] == "req-read-404"
+    assert records[1]["outcome"] == "author_found"
+    assert records[1]["http_status"] == 200
+    assert records[1]["author_field"] == "author"
+    assert records[0]["thread_fingerprint"] == records[1]["thread_fingerprint"]
+    assert records[0]["message_fingerprint"] != records[1]["message_fingerprint"]
+    rendered = "\\n".join(record.message for record in caplog.records)
+    for private_value in (
+        "private-thread-id",
+        "90210",
+        "90211",
+        "private-message-id",
+        "private-author-uid",
+        "Private Nickname",
+        "private body",
+        "private-test-token",
+    ):
+        assert private_value not in rendered

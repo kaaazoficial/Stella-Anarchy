@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
+import json
 import logging
 from email.utils import parsedate_to_datetime
 import re
 import time
+import unicodedata
 from collections import defaultdict, deque
 from typing import Any
 from urllib.parse import quote
@@ -24,6 +27,124 @@ MAX_MESSAGE_CHARS = 1900
 _SAFE_API_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 _SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,80}$")
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+
+
+def _diagnostic_fingerprint(value: Any, secret: Any) -> str | None:
+    """Return a stable keyed fingerprint without exposing private identifiers."""
+    key = str(secret or "").encode("utf-8", "replace")
+    raw = str(value or "").encode("utf-8", "replace")
+    if not key or not raw:
+        return None
+    return hmac.new(key, raw, hashlib.sha256).hexdigest()[:20]
+
+
+def _message_content_profile(value: Any) -> dict[str, int | bool]:
+    """Describe message syntax without retaining or logging the message itself."""
+    content = str(value or "")
+    return {
+        "content_chars": len(content),
+        "content_utf8_bytes": len(content.encode("utf-8", "replace")),
+        "line_count": content.count("\n") + 1 if content else 0,
+        "newline_count": content.count("\n"),
+        "carriage_return_count": content.count("\r"),
+        "control_char_count": sum(
+            unicodedata.category(char) == "Cc" for char in content
+        ),
+        "format_char_count": sum(
+            unicodedata.category(char) == "Cf" for char in content
+        ),
+        "non_ascii_count": sum(ord(char) > 127 for char in content),
+        "symbol_char_count": sum(
+            unicodedata.category(char).startswith("S") for char in content
+        ),
+        "replacement_char_count": content.count("\ufffd"),
+        "at_sign_count": content.count("@"),
+        "angle_bracket_count": content.count("<") + content.count(">"),
+        "square_bracket_count": content.count("[") + content.count("]"),
+        "backtick_count": content.count("`"),
+        "asterisk_count": content.count("*"),
+        "underscore_count": content.count("_"),
+        "tilde_count": content.count("~"),
+        "url_count": len(re.findall(r"https?://", content, flags=re.IGNORECASE)),
+        "mention_token_count": len(
+            re.findall(r"<@!?[^>\s]{1,160}>", content)
+        ),
+        "stella_format_tag_count": len(
+            re.findall(r"\[(?:C|CB)\]", content, flags=re.IGNORECASE)
+        ),
+        "empty_content": not bool(content.strip()),
+    }
+
+
+def _safe_response_keys(value: Any) -> list[str]:
+    if not isinstance(value, dict):
+        return []
+    return sorted(
+        str(key) for key in value
+        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", str(key))
+    )[:24]
+
+
+def _audit_send_attempt(
+    *,
+    token: Any,
+    room_id: str,
+    body: dict[str, Any],
+    result: dict[str, Any],
+    attempt_number: int,
+    chunk_index: int,
+    chunk_count: int,
+    body_variant: str,
+) -> None:
+    """Log outbound API diagnostics without message text, button labels, or IDs."""
+    content = str(body.get("content") or "")
+    canonical_body = json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+    )
+    reply_id = str(body.get("replyMessageId") or "")
+    buttons = body.get("buttons")
+    button_list = buttons if isinstance(buttons, list) else []
+    error_fields = [
+        field for field in result.get("error_fields", [])
+        if isinstance(field, str) and _SAFE_API_FIELD.fullmatch(field)
+    ][:8]
+    request_id = str(result.get("request_id") or "").strip()
+    if not _SAFE_REQUEST_ID.fullmatch(request_id):
+        request_id = ""
+    api_code = str(result.get("error_code") or "").strip()
+    if not _SAFE_API_CODE.fullmatch(api_code):
+        api_code = ""
+
+    audit_event(
+        "chat.message.send_attempt",
+        endpoint_template="/threads/{thread_id}/messages",
+        thread_fingerprint=_diagnostic_fingerprint(room_id, token),
+        payload_fingerprint=_diagnostic_fingerprint(canonical_body, token),
+        payload_keys=sorted(str(key) for key in body.keys()),
+        payload_field_types={
+            str(key): type(value).__name__ for key, value in body.items()
+        },
+        content_profile=_message_content_profile(content),
+        reply_reference_present=bool(reply_id),
+        reply_reference_fingerprint=_diagnostic_fingerprint(reply_id, token),
+        reply_reference_length=len(reply_id) if reply_id else 0,
+        reply_reference_numeric=reply_id.isdigit() if reply_id else False,
+        button_count=len(button_list),
+        button_label_lengths=[
+            len(str(button.get("label") or ""))
+            for button in button_list if isinstance(button, dict)
+        ][:5],
+        body_variant=body_variant,
+        attempt_number=attempt_number,
+        chunk_index=chunk_index,
+        chunk_count=chunk_count,
+        outcome="accepted" if result.get("ok") else "rejected",
+        http_status=result.get("status") if isinstance(result.get("status"), int) else None,
+        api_code=api_code or None,
+        error_fields=error_fields,
+        request_id=request_id or None,
+        response_keys=_safe_response_keys(result.get("data")),
+    )
 
 
 def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
@@ -236,8 +357,12 @@ class AnarchyClient:
                 "data": data,
                 "retry_after": response.headers.get("retry-after"),
             }
+            response_metadata = _extract_error_metadata(data, response.headers)
             if not response.is_success:
-                result.update(_extract_error_metadata(data, response.headers))
+                result.update(response_metadata)
+            elif response_metadata.get("request_id"):
+                # Keep a provider request ID for safe correlation on successful reads too.
+                result["request_id"] = response_metadata["request_id"]
 
             if (
                 retryable_read
@@ -311,23 +436,56 @@ class AnarchyClient:
         error_code = str(result.get("error_code") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", error_code):
             error_code = ""
+        error_fields = [
+            field for field in result.get("error_fields", [])
+            if isinstance(field, str) and _SAFE_API_FIELD.fullmatch(field)
+        ][:8]
+        request_id = str(result.get("request_id") or "").strip()
+        if not _SAFE_REQUEST_ID.fullmatch(request_id):
+            request_id = ""
+
+        def record_lookup(
+            outcome: str,
+            response_keys: list[str] | None = None,
+            author_field: str | None = None,
+        ) -> None:
+            audit_event(
+                "chat.reply_target.api_lookup",
+                endpoint_template="/threads/{thread_id}/messages/{message_id}",
+                thread_fingerprint=_diagnostic_fingerprint(room_id, getattr(self, "token", "")),
+                message_fingerprint=_diagnostic_fingerprint(target_id, getattr(self, "token", "")),
+                message_id_length=len(target_id),
+                message_id_numeric=target_id.isdigit(),
+                outcome=outcome,
+                http_status=status if isinstance(status, int) else None,
+                api_code=error_code or None,
+                error_fields=error_fields,
+                request_id=request_id or None,
+                response_keys=response_keys or [],
+                author_field=author_field,
+            )
+
         if not result.get("ok"):
-            data = result.get("data")
-            response_keys = sorted(str(key) for key in data.keys())[:24] if isinstance(data, dict) else []
+            response_keys = _safe_response_keys(result.get("data"))
+            record_lookup("http_error", response_keys)
             return {
                 "message": None,
                 "status": status if isinstance(status, int) else None,
                 "reason": "http_error",
                 "error_code": error_code or None,
+                "error_fields": error_fields,
+                "request_id": request_id or None,
                 "response_keys": response_keys,
                 "author_field": None,
             }
 
         data = result.get("data")
         if not isinstance(data, dict):
+            record_lookup("unexpected_payload")
             return {
                 "message": None, "status": status if isinstance(status, int) else None,
                 "reason": "unexpected_payload", "error_code": None,
+                "error_fields": [], "request_id": request_id or None,
                 "response_keys": [], "author_field": None,
             }
 
@@ -347,12 +505,19 @@ class AnarchyClient:
             for field in author_fields:
                 author = candidate.get(field)
                 if isinstance(author, dict):
+                    safe_keys = sorted(
+                        key for key in response_keys
+                        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", key)
+                    )[:24]
+                    record_lookup("author_found", safe_keys, author_field=field)
                     return {
                         "message": candidate,
                         "status": status if isinstance(status, int) else None,
                         "reason": "author_found",
                         "error_code": None,
-                        "response_keys": sorted(response_keys)[:24],
+                        "error_fields": [],
+                        "request_id": request_id or None,
+                        "response_keys": safe_keys,
                         "author_field": field,
                     }
 
@@ -362,12 +527,19 @@ class AnarchyClient:
                 if isinstance(nested, dict):
                     queue.append(nested)
 
+        safe_keys = sorted(
+            key for key in response_keys
+            if re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", key)
+        )[:24]
+        record_lookup("author_missing", safe_keys)
         return {
             "message": None,
             "status": status if isinstance(status, int) else None,
             "reason": "author_missing",
             "error_code": None,
-            "response_keys": sorted(response_keys)[:24],
+            "error_fields": [],
+            "request_id": request_id or None,
+            "response_keys": safe_keys,
             "author_field": None,
         }
 
@@ -563,6 +735,19 @@ class AnarchyClient:
                     "POST", f"/threads/{quote(room_id, safe='')}/messages",
                     **request_kwargs,
                 )
+                _audit_send_attempt(
+                    token=getattr(self, "token", ""),
+                    room_id=room_id,
+                    body=body,
+                    result=result,
+                    attempt_number=attempt + 1,
+                    chunk_index=index + 1,
+                    chunk_count=len(chunks),
+                    body_variant=(
+                        "with_reply_reference"
+                        if body.get("replyMessageId") else "plain"
+                    ),
+                )
 
                 # Anarchy can reject an otherwise valid message when its reply
                 # reference is stale or unsupported. A 400 is a definitive
@@ -588,6 +773,16 @@ class AnarchyClient:
                     fallback_result = await self.request(
                         "POST", f"/threads/{quote(room_id, safe='')}/messages",
                         **fallback_kwargs,
+                    )
+                    _audit_send_attempt(
+                        token=getattr(self, "token", ""),
+                        room_id=room_id,
+                        body=fallback_body,
+                        result=fallback_result,
+                        attempt_number=attempt + 1,
+                        chunk_index=index + 1,
+                        chunk_count=len(chunks),
+                        body_variant="without_reply_reference",
                     )
                     if fallback_result.get("ok"):
                         result = fallback_result
