@@ -3291,7 +3291,7 @@ class StellaBot:
         )
         amount_text = amount_match.group(1).casefold() if amount_match else ""
         if not target or not amount_text:
-            await self._reply(room_id, "Uso: !apostar @usuario <puntos|todo>. Reto de dados a 10 rondas; la otra persona debe aceptar.", message)
+            await self._reply(room_id, "Uso: !apostar <puntos|todo>. Responde al mensaje de la persona que quieres retar; deberá aceptar.", message)
             return
         stake = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(re.sub(r"[.,\s]", "", amount_text))
         if target[0] == uid:
@@ -3362,7 +3362,7 @@ class StellaBot:
     async def _bet_history(self, room_id, uid, name, args, message):
         rows = self.store.point_wager_history(uid)
         if not rows:
-            await self._reply(room_id, "Todavía no tienes apuestas registradas. ¡Puedes iniciar una con !apostar @usuario <puntos>!", message)
+            await self._reply(room_id, "Todavía no tienes apuestas registradas. ¡Puedes iniciar una respondiendo al mensaje de la persona con !apostar <puntos>!", message)
             return
         labels = {"pending": "pendiente", "settled": "resuelta", "tie": "empate", "rejected": "rechazada", "expired": "caducada"}
         lines = ["🎲 TUS APUESTAS · ÚLTIMOS 5"]
@@ -3492,7 +3492,7 @@ class StellaBot:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
                 room_id,
-                f"Uso: {prefix}regalarpuntos @usuario <cantidad>. También puedes responder al mensaje de alguien e indicar solo la cantidad (ej. 10.000).",
+                f"Uso: {prefix}regalarpuntos <cantidad>. Responde al mensaje de la persona e indica la cantidad (ej. 10.000).",
                 message,
             )
             return
@@ -3561,11 +3561,11 @@ class StellaBot:
         target = self._mentioned_user({**message, "content": str(args or "")})
         amount_match = re.search(r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$", clean)
         if not target:
-            await self._reply(room_id, f"Uso: {prefix}quitarpuntos @usuario <cantidad> · {prefix}quitarpuntos @usuario todo · {prefix}quitarpuntos todos CONFIRMAR.", message)
+            await self._reply(room_id, f"Uso: {prefix}quitarpuntos <cantidad|todo>. Responde al mensaje de la persona. Para reiniciar todos los saldos: {prefix}quitarpuntos todos CONFIRMAR.", message)
             return
         clear_target = clean.casefold().endswith(" todo")
         if not clear_target and not amount_match:
-            await self._reply(room_id, f"Indica una cantidad o escribe 'todo'. Uso: {prefix}quitarpuntos @usuario <cantidad>.", message)
+            await self._reply(room_id, f"Indica una cantidad o escribe 'todo'. Responde al mensaje de la persona con {prefix}quitarpuntos.", message)
             return
         amount = None if clear_target else int(re.sub(r"[.,\s]", "", amount_match.group(1)))
         if amount is not None and amount <= 0:
@@ -3607,7 +3607,7 @@ class StellaBot:
         if not target or amount_match is None:
             await self._reply(
                 room_id,
-                f"Uso: {prefix}quitarbanco @usuario <cantidad|todo>. También puedes responder al mensaje de esa persona y escribir {prefix}quitarbanco todo.",
+                f"Uso: {prefix}quitarbanco <cantidad|todo>. Responde al mensaje de esa persona e indica la cantidad.",
                 message,
             )
             return
@@ -3661,7 +3661,7 @@ class StellaBot:
         if not target or amount_match is None:
             await self._reply(
                 room_id,
-                f"Uso: {prefix}pagar @usuario <cantidad|todo>. También puedes responder al mensaje de la persona e indicar solo la cantidad.",
+                f"Uso: {prefix}pagar <cantidad|todo>. Responde al mensaje de la persona e indica solo la cantidad.",
                 message,
             )
             return
@@ -3754,7 +3754,7 @@ class StellaBot:
     async def _gift(self, room_id, uid, name, args, message):
         target = self._mentioned_user({**message, "content": str(args or "")})
         if not target:
-            await self._reply(room_id, "Uso: !regalo @usuario [mensaje].", message)
+            await self._reply(room_id, "Uso: !regalo [mensaje]. Responde al mensaje de la persona a la que quieres enviar el regalo.", message)
             return
         if target[0] == uid:
             await self._reply(room_id, "No puedes enviarte un regalo a ti mismo.", message)
@@ -3803,7 +3803,7 @@ class StellaBot:
     async def _affinity(self, room_id, uid, name, args, message):
         target = self._mentioned_user({**message, "content": str(args or "")})
         if not target:
-            await self._reply(room_id, "Uso: !afinidad @usuario.", message)
+            await self._reply(room_id, "Uso: !afinidad. Responde al mensaje de la persona cuya afinidad quieres consultar.", message)
             return
         score = self.store.get_affinity(uid, target[0])
         await self._reply(room_id, f"💞 Afinidad con {target[1]}: {score}/100.", message)
@@ -3811,7 +3811,7 @@ class StellaBot:
     async def _duel(self, room_id, uid, name, args, message):
         target = self._mentioned_user({**message, "content": str(args or "")})
         if not target or target[0] == uid:
-            await self._reply(room_id, "Uso: !duelo @usuario.", message)
+            await self._reply(room_id, "Uso: !duelo. Responde al mensaje de la persona a la que quieres retar.", message)
             return
         left, right = random.randint(1, 100), random.randint(1, 100)
         winner = name if left > right else target[1] if right > left else None
@@ -3839,7 +3839,7 @@ class StellaBot:
             f"Sociales: {prefix}saludar, {prefix}recibir, {prefix}despedir, {prefix}pasear, {prefix}bailar, {prefix}chocar, {prefix}invitar, {prefix}compartir, {prefix}regalar.",
             f"Creativas: {prefix}cantar, {prefix}cocinar, {prefix}dedicar, {prefix}sorprender, {prefix}brindar, {prefix}aplaudir, {prefix}sonreir, {prefix}guinar, {prefix}peinar.",
             f"Gestos: {prefix}agradecer, {prefix}disculparse, {prefix}felicitar, {prefix}admirar, {prefix}reganar, {prefix}mirar, {prefix}ignorar, {prefix}dormir, {prefix}cargar.",
-            f"Uso: {prefix}abrazo @usuario. También puedes responder al mensaje de alguien sin escribir su nombre.",
+            f"Uso: {prefix}abrazo. Responde al mensaje de la persona con la que quieres interactuar.",
         ]
         await self._reply(room_id, chr(10).join(lines), message)
 
@@ -4375,8 +4375,7 @@ class StellaBot:
         if not resolved or resolved[0] == uid:
             await self._reply(
                 room_id,
-                f"Uso: {self.settings.command_prefix}roast @usuario. "
-                "Menciona a una cuenta de Anarchy o responde a su mensaje.",
+                f"Uso: {self.settings.command_prefix}roast. Responde al mensaje de la persona a la que quieres dirigir la broma.",
                 message,
             )
             return
@@ -4788,8 +4787,7 @@ class StellaBot:
         if not target or target[0] == moderator_uid:
             await self._reply(
                 room_id,
-                f"Uso: {self.settings.command_prefix}advertir @usuario | <motivo>. "
-                "También puedes responder al mensaje de esa persona.",
+                f"Uso: {self.settings.command_prefix}advertir | <motivo>. Responde al mensaje de la persona a la que corresponde la advertencia.",
                 message,
             )
             return
@@ -5512,7 +5510,7 @@ class StellaBot:
                 f"{p}interaccion · {p}abrazo · {p}beso · {p}acariciar · {p}consolar · {p}felicitar · {p}saludar",
                 f"{p}patada · {p}golpe · {p}cachetada · {p}morder · {p}empujar · {p}proteger · {p}ayudar · {p}apoyar",
                 f"{p}bailar · {p}cosquillas · {p}chocar · {p}acompañar · {p}asustar · {p}curar · {p}cargar · {p}regañar",
-                f"{p}admirar · {p}dormir · {p}ignorar · {p}mirar · {p}invitar · {p}regalar · {p}roast @usuario · {p}ship A + B",
+                f"{p}admirar · {p}dormir · {p}ignorar · {p}mirar · {p}invitar · {p}regalar · {p}roast (respondiendo a un mensaje) · {p}ship A + B",
                 f"{p}encuesta crear|votar|resultados|cerrar|lista · {p}evento crear|lista|apuntarse|cerrar",
             ],
             "JUEGOS": [
