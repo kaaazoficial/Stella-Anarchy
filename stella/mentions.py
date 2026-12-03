@@ -504,10 +504,11 @@ def reply_reference_objects(*sources: dict[str, Any]) -> list[dict[str, Any]]:
 def reply_message_ids(*sources: dict[str, Any]) -> list[str]:
     """Extract message references for lookup; returned values are never user IDs."""
     values: list[str] = []
+    scalar_reference_fields = (*_REPLY_ID_FIELDS, "reply", "replyTo", "reply_to")
     for source in sources:
         if not isinstance(source, dict):
             continue
-        for key in _REPLY_ID_FIELDS:
+        for key in scalar_reference_fields:
             value = source.get(key)
             if isinstance(value, (str, int)) and not isinstance(value, bool):
                 candidate = str(value).strip()
