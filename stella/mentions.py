@@ -232,6 +232,12 @@ def visible_mention_labels(content: Any) -> list[str]:
     for position, start in enumerate(starts[:MAX_MENTION_TARGETS]):
         end = starts[position + 1] if position + 1 < len(starts) else len(text)
         segment = text[start + 1:end]
+        # Preserve the full <@UID> token so it can be checked against a real
+        # profile rather than being reduced to an unverified visible label.
+        wrapped_uid = re.match(r"^([A-Za-z0-9_.:-]{1,160})>", segment)
+        if start > 0 and text[start - 1] == "<" and wrapped_uid:
+            labels.append("<@" + wrapped_uid.group(1) + ">")
+            continue
         for delimiter in _TEXT_DELIMITERS:
             if delimiter in segment:
                 segment = segment.split(delimiter, 1)[0]
@@ -460,8 +466,11 @@ def identity_mentioned(
         match = re.fullmatch(r"<@!?([A-Za-z0-9_.:-]{1,160})>", label.strip())
         if match and match.group(1) in identity_uids:
             return True
-        if normalize_member_label(label) in normalized_names:
-            return True
+        words = label.split()
+        for count in range(len(words), 0, -1):
+            candidate = normalize_member_label(" ".join(words[:count]))
+            if candidate in normalized_names:
+                return True
     return False
 
 
