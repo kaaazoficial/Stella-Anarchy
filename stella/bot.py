@@ -38,6 +38,7 @@ from stella.help import (
 from stella.identity import extract_stella_call, detect_affectionate_expression
 from stella.nexus import interpret_natural_request
 from stella.matching import normalize_command_name, suggest_command
+from stella.mentions import MentionResolver, collect_mention_items, normalize_mention_object, normalize_member_label
 from stella.spelling import detect_spanish_spelling_issues
 from stella.anarchy_events import update_voice_room_event, clear_voice_room, format_voice_state
 from stella.text import format_stella_text
@@ -1341,143 +1342,40 @@ class StellaBot:
 
     @staticmethod
     def _mention_target_from_object(value: Any) -> dict[str, str] | None:
-        """Read an Anarchy mention UID without assuming JSON string-number encoding."""
-        if not isinstance(value, dict):
+        """Compatibility wrapper around the shared Anarchy identity normalizer."""
+        target = normalize_mention_object(value)
+        if not target or not target.get("uid"):
             return None
-        raw_uid = value.get("uid")
-        # Anarchy IDs are identities, not arithmetic values. Accept either JSON
-        # string or integer representations, but never bool (an int subclass).
-        if isinstance(raw_uid, bool) or not isinstance(raw_uid, (str, int)):
-            return None
-        target_uid = str(raw_uid).strip()
-        if not target_uid or len(target_uid) > 160:
-            return None
-        if isinstance(raw_uid, int) and raw_uid <= 0:
-            return None
-        raw_name = value.get("nickname")
-        name = re.sub(
-            r"[\x00-\x1f\x7f@<>]",
-            "",
-            " ".join(str(raw_name or "usuario").split()),
-        )[:80]
-        return {"uid": target_uid, "name": name or "usuario"}
+        return {"uid": target["uid"], "name": target.get("name") or "usuario"}
 
     @staticmethod
     def _mention_payload_items(raw: Any) -> list[dict[str, Any]]:
-        """Return bounded structured mention objects; labels are never identities."""
-        items: list[dict[str, Any]] = []
+        """Return canonical UID/name records from every supported Anarchy envelope."""
+        return collect_mention_items(raw)
 
-        def collect(value: Any, depth: int = 0) -> None:
-            if len(items) >= 20 or depth > 2:
-                return
-            if isinstance(value, dict):
-                raw_uid = value.get("uid")
-                if (
-                    not isinstance(raw_uid, bool)
-                    and isinstance(raw_uid, (str, int))
-                    and str(raw_uid).strip()
-                ):
-                    items.append(value)
-                    return
-                # Some webhook serializers wrap the same user list instead of
-                # exposing the array directly. Inspect only known collection keys.
-                for key in ("users", "mentions", "items"):
-                    nested = value.get(key)
-                    if isinstance(nested, (dict, list)):
-                        collect(nested, depth + 1)
-                        if len(items) >= 20:
-                            return
-            elif isinstance(value, list):
-                for entry in value:
-                    if isinstance(entry, (dict, list)):
-                        collect(entry, depth + 1)
-                        if len(items) >= 20:
-                            return
-
-        collect(raw)
-        return items
+    def _mention_resolver(self) -> MentionResolver:
+        return MentionResolver(self.store, self._stella_identity_ids())
 
     def _structured_mention_targets(
         self, message: dict[str, Any], sender_uid: str = ""
     ) -> list[dict[str, str]]:
-        """Read only identities explicitly supplied in Anarchy's mention metadata."""
-        excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
-        targets: list[dict[str, str]] = []
-        seen: set[str] = set()
-
-        for item in self._mention_payload_items(message.get("mentions")):
-            target = self._mention_target_from_object(item)
-            if not target:
-                continue
-            target_uid = target["uid"]
-            if target_uid in excluded or target_uid in seen:
-                continue
-            if target["name"] == "usuario":
-                getter = getattr(getattr(self, "store", None), "get_profile", None)
-                if callable(getter):
-                    try:
-                        profile = getter(target_uid)
-                    except Exception:
-                        profile = None
-                    if isinstance(profile, dict):
-                        target["name"] = str(
-                            profile.get("nickname") or profile.get("displayName")
-                            or profile.get("name") or target["name"]
-                        ).strip()[:80] or "usuario"
-            seen.add(target_uid)
-            targets.append(target)
-        return targets[:20]
+        """Return native Anarchy account identities, excluding sender and Stella."""
+        return self._mention_resolver().structured_targets(message, sender_uid)
 
     def _mention_targets(self, message: dict[str, Any], sender_uid: str) -> list[dict[str, str]]:
-        """Resolve intended relay targets without adding incidental reply metadata."""
-        structured = self._structured_mention_targets(message, sender_uid)
-        content = str(message.get("content") or message.get("text") or "")
-        visible = self._resolve_visible_mentions_in_text(
-            content,
-            sender_uid,
-            structured_targets=structured,
-            allow_cached_fallback=not structured,
-        )
-        if visible:
-            return visible
-        if (
-            len(structured) == 1
-            and content.count("@") == 1
-            and self._normalize_member_label(structured[0].get("name")) == "usuario"
-        ):
-            return structured
-        if structured and content.count("@") == len(structured):
-            return structured[:20]
-        if "@" in content:
-            return []
-
+        """Resolve several recipients through the same service used by single-target commands."""
+        resolver = self._mention_resolver()
         reply_target = message.get("_stella_reply_target")
-        if isinstance(reply_target, dict):
-            target_uid = str(reply_target.get("uid") or "").strip()
-            target_name = str(reply_target.get("name") or target_uid).strip()
-            if (
-                target_uid
-                and target_uid != str(sender_uid or "").strip()
-                and target_uid not in self._stella_identity_ids()
-            ):
-                return [{"uid": target_uid, "name": target_name[:80]}]
-            return []
-
-        for reference in self._reply_reference_objects(message):
-            author = (
-                reference.get("author") or reference.get("sender")
-                or reference.get("user") or reference.get("member")
-            )
-            target = self._mention_target_from_object(author or reference)
-            if (
-                target
-                and target["uid"] != str(sender_uid or "").strip()
-                and target["uid"] not in self._stella_identity_ids()
-            ):
-                return [target]
-
-        # With no explicit reply, relay the complete structured mention list.
-        return structured[:20]
+        targets, source = resolver.resolve_recipients(
+            message,
+            sender_uid,
+            content=message.get("content") or message.get("text") or "",
+            reply_target=reply_target if isinstance(reply_target, dict) else None,
+            reply_references=self._reply_reference_objects(message),
+            allow_cached_fallback="mentions" not in message,
+            multiple=True,
+        )
+        return targets
 
     async def _mention_users(
         self, room_id: str, uid: str, name: str, args: str, message: dict[str, Any]
