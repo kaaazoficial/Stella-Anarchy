@@ -1434,7 +1434,7 @@ class StellaBot:
             content,
             sender_uid,
             structured_targets=structured,
-            allow_cached_fallback="mentions" not in message,
+            allow_cached_fallback=not structured_targets,
         )
         if visible:
             return visible
@@ -3084,7 +3084,7 @@ class StellaBot:
             source_text,
             sender_uid,
             structured_targets=structured_targets,
-            allow_cached_fallback="mentions" not in message,
+            allow_cached_fallback=not structured_targets,
         )
 
         def finish(
