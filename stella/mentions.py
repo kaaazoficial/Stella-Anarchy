@@ -433,8 +433,20 @@ def targets_from_message(
         # pair them with visible labels only if the cardinality is identical.
         # This does not derive UIDs from labels; the native UID list remains the
         # sole source of account identity.
+        raw_mentions = message.get("mentions")
+        has_numeric_scalar_uid = isinstance(raw_mentions, list) and any(
+            (
+                isinstance(item, int) and not isinstance(item, bool) and item > 0
+            ) or (
+                isinstance(item, str)
+                and item.strip().isdigit()
+                and bool(item.strip().strip("0"))
+            )
+            for item in raw_mentions
+        )
         if (
-            labels
+            has_numeric_scalar_uid
+            and labels
             and len(labels) == len(native)
             and all(normalize_member_label(item.get("name")) == "usuario" for item in native)
         ):
