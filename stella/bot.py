@@ -4484,30 +4484,14 @@ class StellaBot:
                 return {"uid": str(uid), "name": clean_label(name) or "Usuario"}
 
             if explicit_mention:
-                # The visible @label must match an identity supplied by Anarchy.
-                # Never search the member database for partial nickname matches.
-                matches = [
-                    target for target in explicit_mentions
-                    if normalized in {
-                        self._normalize_member_label(target.get("name")),
-                        self._normalize_member_label(target.get("uid")),
-                    }
-                ]
-                if len(matches) == 1:
-                    return {"uid": str(matches[0]["uid"]), "name": visible}
-                if (
-                    len(explicit_mentions) == 1
-                    and clean_args.count("@") == 1
-                    and self._normalize_member_label(explicit_mentions[0].get("name")) == "usuario"
-                ):
-                    target = explicit_mentions[0]
-                    return {"uid": str(target["uid"]), "name": str(target["name"])}
-                # Some Anarchy clients send a visible @nickname without the
-                # structured mentions array. Resolve only an exact, unique
-                # nickname stored from an authenticated room message.
-                if "mentions" in message:
-                    return None
-                return self._resolve_visible_mention(raw, uid, allow_sender=True)
+                resolved = self._resolve_visible_mentions_in_text(
+                    raw,
+                    uid,
+                    allow_sender=True,
+                    structured_targets=explicit_mentions,
+                    allow_cached_fallback=True,
+                )
+                return resolved[0] if len(resolved) == 1 else None
 
             # Plain text is a label, not an account mention. It remains literal
             # even when it happens to resemble part of a member's nickname.
