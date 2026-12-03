@@ -4468,7 +4468,7 @@ class StellaBot:
             else:
                 await self._reply(
                     room_id,
-                    f"Uso: {prefix}ship @persona1 + @persona2. También puedes mencionar a una persona para emparejarla contigo o responder a su mensaje con {prefix}ship.",
+                    f"Uso: {prefix}ship persona1 + persona2. También puedes responder al mensaje de una persona para emparejarla contigo.",
                     message,
                 )
                 return
@@ -4477,7 +4477,7 @@ class StellaBot:
             if not target:
                 await self._reply(
                     room_id,
-                    "No pude identificar esa cuenta. Escribe su @nombre exacto de una cuenta registrada o responde a su mensaje.",
+                    "No pude identificar esa cuenta. Responde al mensaje de esa persona o utiliza el nombre exacto de su perfil.",
                     message,
                 )
                 return
@@ -4499,7 +4499,7 @@ class StellaBot:
             if any(item is None for item in resolved):
                 await self._reply(
                     room_id,
-                    "No pude identificar una de las menciones. Usa menciones reales de Anarchy o escribe nombres sin @ para personajes.",
+                    "No pude identificar a una de las dos personas. Comprueba los nombres de sus perfiles o responde al mensaje de la persona que quieres emparejar contigo.",
                     message,
                 )
                 return
@@ -4507,7 +4507,7 @@ class StellaBot:
         else:
             await self._reply(
                 room_id,
-                f"Indica exactamente dos personas: {prefix}ship @persona1 + @persona2.",
+                f"Indica exactamente dos personas: {prefix}ship persona1 + persona2.",
                 message,
             )
             return
