@@ -197,3 +197,72 @@ def test_reply_wrapper_opaque_message_id_is_not_treated_as_author_uid():
 
     asyncio.run(scenario())
     assert calls == []
+
+
+def test_reply_target_uses_pr137_recent_author_index_when_webhook_has_only_reply_id():
+    bot = object.__new__(StellaBot)
+    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    bot._reply_author_cache = {}
+    bot._remember_reply_author("room-1", "opaque-message-ref", "member-42", "Canelita")
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1",
+            {"replyMessageId": "opaque-message-ref"},
+            "sender-7",
+        )
+        assert target == {"uid": "member-42", "name": "Canelita"}
+
+    asyncio.run(scenario())
+
+
+def test_recent_reply_author_index_is_room_scoped():
+    bot = object.__new__(StellaBot)
+    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    bot._reply_author_cache = {}
+    bot._remember_reply_author("room-a", "same-message-id", "member-a", "A")
+    bot._remember_reply_author("room-b", "same-message-id", "member-b", "B")
+
+    async def scenario():
+        target_a = await bot._resolve_reply_target(
+            "room-a", {"replyMessageId": "same-message-id"}, "sender"
+        )
+        target_b = await bot._resolve_reply_target(
+            "room-b", {"replyMessageId": "same-message-id"}, "sender"
+        )
+        assert target_a == {"uid": "member-a", "name": "A"}
+        assert target_b == {"uid": "member-b", "name": "B"}
+
+    asyncio.run(scenario())
+
+
+def test_reply_target_cache_is_filled_by_incoming_message_event():
+    # Use the full bot fixture from test_addressed_messages through its
+    # production event path: a normal incoming message is indexed before
+    # the next webhook that refers to it arrives.
+    from tests.test_addressed_messages import bot as make_bot
+
+    instance = make_bot()
+    asyncio.run(instance.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "incoming-90210",
+            "content": "Hola, ¿cómo estás?",
+            "author": {"uid": "quoted-uid", "nickname": "Miwa"},
+        },
+    }))
+
+    assert instance._reply_author_cache[("room-1", "incoming-90210")][1:] == (
+        "quoted-uid", "Miwa"
+    )
+
+    async def scenario():
+        target = await instance._resolve_reply_target(
+            "room-1",
+            {"replyMessageId": "incoming-90210"},
+            "sender-uid",
+        )
+        assert target == {"uid": "quoted-uid", "name": "Miwa"}
+
+    asyncio.run(scenario())
