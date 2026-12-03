@@ -129,3 +129,31 @@ def test_unverified_explicit_at_mention_uses_verified_reply_author():
     assert bot._mentioned_user(
         message, content="!acariciar @Unknown Account"
     ) == ("quoted-uid", "Quoted Author")
+
+
+def test_economy_explicit_unverified_name_does_not_fall_back_to_reply_target():
+    bot = make_bot([("name-uid", "Visible Name")])
+    message = {
+        "author": {"uid": "sender-uid"},
+        "_stella_command": "regalarpuntos",
+        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
+        "mentions": [],
+    }
+
+    assert bot._mentioned_user(
+        message, content="!regalarpuntos @Visible Name 1000"
+    ) is None
+
+
+def test_structured_anarchy_mention_wins_over_verified_reply_target():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "_stella_command": "acariciar",
+        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
+        "mentions": [{"uid": "explicit-uid", "nickname": "Explicit Target"}],
+    }
+
+    assert bot._mentioned_user(
+        message, content="!acariciar @Explicit Target"
+    ) == ("explicit-uid", "Explicit Target")
