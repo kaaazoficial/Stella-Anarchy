@@ -10,10 +10,10 @@ MAX_MENTION_DEPTH = 4
 MAX_UID_LENGTH = 160
 MAX_NICKNAME_LENGTH = 80
 
-_UID_FIELDS = frozenset({
+_UID_FIELDS = (
     "uid", "userid", "useruid", "id",
     "authoruid", "senderuid", "targetuid",
-})
+)
 _NAME_FIELDS = frozenset({
     "nickname", "username", "displayname", "name",
 })
@@ -411,10 +411,6 @@ class MentionResolver:
         )
         if visible:
             return (visible if multiple else visible[:1]), "visible_mention"
-        if "@" in source_text:
-            # A visible @ that conflicts with the structured UID must fail closed.
-            return [], "explicit_mention_unmatched"
-
         if isinstance(reply_target, dict):
             target = normalize_mention_object(reply_target)
             if target and target.get("uid") and target["uid"] not in self.excluded_uids:
@@ -439,6 +435,10 @@ class MentionResolver:
                 and target["uid"] != str(sender_uid or "").strip()
             ):
                 return [target], "reply_reference"
+
+        if "@" in source_text:
+            # A visible @ that conflicts with all native identities must fail closed.
+            return [], "explicit_mention_unmatched"
 
         if structured:
             if multiple:
