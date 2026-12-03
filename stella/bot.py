@@ -2904,6 +2904,7 @@ class StellaBot:
             allow_cached_fallback=allow_cached,
             allow_native_name_fallback=not strict_uid,
             multiple=False,
+            allow_inline_uid=not strict_uid,
         )
         target = targets[0] if len(targets) == 1 else None
         raw_mentions = message.get("mentions")
