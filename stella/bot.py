@@ -1401,6 +1401,7 @@ class StellaBot:
             content,
             sender_uid,
             structured_targets=structured,
+            allow_cached_fallback="mentions" not in message,
         )
         if visible:
             return visible
@@ -2757,7 +2758,8 @@ class StellaBot:
         return None
 
     def _resolve_visible_mention(
-        self, value: Any, sender_uid: str = "", *, allow_sender: bool = False
+        self, value: Any, sender_uid: str = "", *, allow_sender: bool = False,
+        allow_cached_fallback: bool = True,
     ) -> dict[str, str] | None:
         """Resolve an explicit @label only when it maps to one exact room account.
 
@@ -2789,7 +2791,7 @@ class StellaBot:
             )
             return {"uid": target_uid, "name": str(target_name or target_uid)[:80]}
 
-        if not raw.startswith("@"):
+        if not raw.startswith("@") or not allow_cached_fallback:
             return None
         visible = raw[1:].strip().strip(".,;:!?¡¿()[]{}")
         if not visible:
@@ -2827,6 +2829,7 @@ class StellaBot:
         *,
         allow_sender: bool = False,
         structured_targets: list[dict[str, str]] | None = None,
+        allow_cached_fallback: bool = True,
     ) -> list[dict[str, str]]:
         """Resolve visible @labels against the event's UIDs or exact known profiles.
 
@@ -2907,6 +2910,7 @@ class StellaBot:
                     "@" + label,
                     sender_uid,
                     allow_sender=allow_sender,
+                    allow_cached_fallback=allow_cached_fallback,
                 )
                 if target:
                     resolved[target["uid"]] = target
@@ -2958,6 +2962,7 @@ class StellaBot:
             source_text,
             sender_uid,
             structured_targets=structured_targets,
+            allow_cached_fallback="mentions" not in message,
         )
         if len(visible_targets) == 1:
             target = visible_targets[0]
@@ -4654,6 +4659,8 @@ class StellaBot:
                 # Some Anarchy clients send a visible @nickname without the
                 # structured mentions array. Resolve only an exact, unique
                 # nickname stored from an authenticated room message.
+                if "mentions" in message:
+                    return None
                 return self._resolve_visible_mention(raw, uid, allow_sender=True)
 
             # Plain text is a label, not an account mention. It remains literal
