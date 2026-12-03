@@ -4539,7 +4539,7 @@ class StellaBot:
         await self._reply(room_id, f"🔥 {target}, {random.choice(lines)}", message)
 
     async def _ship(self, room_id, uid, name, args, message):
-        """Calculate a playful, stable ship score from Anarchy users or display names."""
+        """Calculate a stable ship score using the shared recipient resolver."""
         prefix = getattr(self.settings, "command_prefix", "!")
         clean_args = "".join(
             char for char in str(args or "")
@@ -4550,8 +4550,20 @@ class StellaBot:
             for part in re.split(r"\s*(?:\+|,|\by\b)\s*", clean_args, flags=re.I)
             if part.strip()
         ]
-        explicit_mentions = self._structured_mention_targets(message, uid)
-        mentions = explicit_mentions
+        resolver = self._mention_resolver()
+        resolved_mentions, _resolution_source = resolver.resolve_recipients(
+            message,
+            uid,
+            content=clean_args,
+            reply_target=(
+                message.get("_stella_reply_target")
+                if isinstance(message.get("_stella_reply_target"), dict) else None
+            ),
+            reply_references=self._reply_reference_objects(message),
+            allow_cached_fallback="mentions" not in message,
+            allow_native_name_fallback=True,
+            multiple=True,
+        )
 
         def clean_label(value: Any) -> str:
             value = "".join(
@@ -4572,55 +4584,46 @@ class StellaBot:
                 return {"uid": str(uid), "name": clean_label(name) or "Usuario"}
 
             if explicit_mention:
-                # The visible @label must match an identity supplied by Anarchy.
-                # Never search the member database for partial nickname matches.
                 matches = [
-                    target for target in explicit_mentions
+                    target for target in resolved_mentions
                     if normalized in {
                         self._normalize_member_label(target.get("name")),
                         self._normalize_member_label(target.get("uid")),
                     }
                 ]
                 if len(matches) == 1:
-                    return {"uid": str(matches[0]["uid"]), "name": visible}
+                    return {"uid": str(matches[0]["uid"]), "name": str(matches[0]["name"])}
+                # With two native targets, retain Anarchy's mention order only
+                # when each visible @ label was present but Unicode decoration
+                # prevented exact label matching.
                 if (
-                    len(explicit_mentions) == 1
-                    and clean_args.count("@") == 1
-                    and self._normalize_member_label(explicit_mentions[0].get("name")) == "usuario"
+                    len(resolved_mentions) == 2
+                    and clean_args.count("@") == 2
+                    and len(parts) == 2
                 ):
-                    target = explicit_mentions[0]
-                    return {"uid": str(target["uid"]), "name": str(target["name"])}
-                # Some Anarchy clients send a visible @nickname without the
-                # structured mentions array. Resolve only an exact, unique
-                # nickname stored from an authenticated room message.
-                if "mentions" in message:
-                    return None
-                return self._resolve_visible_mention(raw, uid, allow_sender=True)
+                    index = parts.index(label) if label in parts else -1
+                    if index in (0, 1):
+                        target = resolved_mentions[index]
+                        return {"uid": str(target["uid"]), "name": str(target["name"])}
+                return None
 
-            # Plain text is a label, not an account mention. It remains literal
-            # even when it happens to resemble part of a member's nickname.
+            # Names without @ remain literal fictional/person labels, not accounts.
             return {"uid": "", "name": visible}
 
         pair: list[dict[str, str]] = []
         if not parts:
-            # A direct reply means "me + the author of the quoted message".
-            reply_target = message.get("_stella_reply_target")
-            if not isinstance(reply_target, dict):
-                reply_target = await self._resolve_reply_target(room_id, message, uid)
-            if isinstance(reply_target, dict) and reply_target.get("uid"):
+            if len(resolved_mentions) == 1:
                 pair = [
                     {"uid": str(uid), "name": clean_label(name) or "Usuario"},
-                    {"uid": str(reply_target["uid"]), "name": clean_label(reply_target.get("name") or "Usuario")},
+                    {
+                        "uid": str(resolved_mentions[0]["uid"]),
+                        "name": clean_label(resolved_mentions[0]["name"]),
+                    },
                 ]
-            elif len(mentions) == 1:
+            elif len(resolved_mentions) == 2:
                 pair = [
-                    {"uid": str(uid), "name": clean_label(name) or "Usuario"},
-                    {"uid": str(mentions[0]["uid"]), "name": clean_label(mentions[0]["name"])},
-                ]
-            elif len(mentions) == 2:
-                pair = [
-                    {"uid": str(mentions[0]["uid"]), "name": clean_label(mentions[0]["name"])},
-                    {"uid": str(mentions[1]["uid"]), "name": clean_label(mentions[1]["name"])},
+                    {"uid": str(target["uid"]), "name": clean_label(target["name"])}
+                    for target in resolved_mentions
                 ]
             else:
                 await self._reply(
@@ -4644,15 +4647,6 @@ class StellaBot:
             ]
         elif len(parts) == 2:
             resolved = [resolve_label(part) for part in parts]
-            if (
-                any(item is None for item in resolved)
-                and len(explicit_mentions) == 2
-                and clean_args.count("@") == 2
-            ):
-                resolved = [
-                    {"uid": str(target["uid"]), "name": str(target["name"])}
-                    for target in explicit_mentions
-                ]
             if any(item is None for item in resolved):
                 await self._reply(
                     room_id,
