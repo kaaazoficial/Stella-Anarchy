@@ -1341,10 +1341,8 @@ class StellaBot:
                 )
 
     @staticmethod
-    @staticmethod
     def _mention_target_from_object(value: Any) -> dict[str, str] | None:
         return mention_system.identity_from_object(value)
-    @staticmethod
     @staticmethod
     def _mention_payload_items(raw: Any) -> list[dict[str, Any]]:
         return mention_system.mention_payload_items(raw)
@@ -1388,7 +1386,6 @@ class StellaBot:
         )
         return str(command_name or "").casefold() in allowed
 
-    @staticmethod
     @staticmethod
     def _recipient_input_text(
         message: dict[str, Any], content: Any | None = None
@@ -2093,7 +2090,6 @@ class StellaBot:
             names,
         )
     @staticmethod
-    @staticmethod
     def _reply_reference_objects(*sources: dict[str, Any]) -> list[dict[str, Any]]:
         return mention_system.reply_reference_objects(*sources)
     def _is_stella_reply(self, room_id: str, message: dict[str, Any], event: dict[str, Any] | None = None) -> bool:
@@ -2646,61 +2642,33 @@ class StellaBot:
     async def _resolve_reply_target(
         self, room_id: str, message: dict[str, Any], sender_uid: str
     ) -> dict[str, str] | None:
-        """Resolve a replied-to author and audit the route without exposing identifiers."""
-        excluded = {str(sender_uid or "").strip()} | self._stella_identity_ids()
-        references = self._reply_reference_objects(message)
-        reply_id_keys = {
-            "replymessageid", "replytomessageid", "referencedmessageid",
-            "quotedmessageid", "parentmessageid", "replytoid", "replyid",
-        }
-        message_id_keys = {"messageid", "targetmessageid", "id"}
-
-        def read_scalar_ids(sources: list[dict[str, Any]], keys: set[str]) -> list[str]:
-            values: list[str] = []
-            for source in sources:
-                for key, value in source.items():
-                    if _normalized_payload_key(key) not in keys:
-                        continue
-                    if isinstance(value, (str, int)) and not isinstance(value, bool):
-                        candidate = str(value).strip()
-                        if candidate and candidate not in values:
-                            values.append(candidate)
-            return values
-
-        direct_ids = read_scalar_ids([message], reply_id_keys)
-        reference_ids = read_scalar_ids(references, message_id_keys)
-        all_ids = direct_ids + [value for value in reference_ids if value not in direct_ids]
-        numeric_ids = [value for value in all_ids if value.isdigit()]
-        reply_id_kind = (
-            "numeric" if numeric_ids
-            else "opaque" if all_ids
-            else "missing"
-        )
-        has_reply_reference = bool(
-            references
-            or all_ids
-            or any(_normalized_payload_key(key) in _REPLY_METADATA_KEYS for key in message)
-        )
-        embedded_author_present = any(
-            isinstance(value, dict)
-            and _normalized_payload_key(key) in {
-                "author", "sender", "user", "member", "profile", "from",
-                "participant", "account", "replyauthor", "replyuser",
-                "replysender", "replytouser", "replytoauthor", "quotedauthor",
-                "quoteduser", "parentauthor", "parentuser",
-            }
-            for quoted in references for key, value in quoted.items()
-        )
+        """Resolve the quoted author UID; message IDs are lookup keys only."""
+        sender = str(sender_uid or "").strip()
+        excluded = {sender} | self._stella_identity_ids()
+        references = mention_system.reply_reference_objects(message)
+        ids = mention_system.reply_message_ids(message)
+        numeric_ids = [value for value in ids if value.isdigit()]
+        has_reference = bool(references or ids or any(
+            _normalized_payload_key(key) in _REPLY_METADATA_KEYS
+            for key in message
+        ))
         command = str(
             message.get("_stella_resolving_command")
             or message.get("_stella_command")
             or "comando_social"
         )[:48]
+        id_kind = "numeric" if numeric_ids else "opaque" if ids else "missing"
 
-        def audit_resolution(
-            outcome: str, source: str, *, lookup_attempted: bool = False
-        ) -> None:
-            if not has_reply_reference:
+        def usable(value: Any) -> dict[str, str] | None:
+            target = mention_system.identity_from_object(
+                value, allow_generic_id=False
+            )
+            if not target or target["uid"] in excluded:
+                return None
+            return target
+
+        def audit(outcome: str, source: str, *, lookup: bool = False) -> None:
+            if not has_reference:
                 return
             audit_event(
                 "chat.reply_target.resolution",
@@ -2708,133 +2676,94 @@ class StellaBot:
                 command=command,
                 outcome=outcome,
                 source=source,
-                reply_id_kind=reply_id_kind,
-                lookup_attempted=lookup_attempted,
-                embedded_author_present=embedded_author_present,
+                reply_id_kind=id_kind,
+                lookup_attempted=lookup,
+                embedded_author_present=bool(
+                    mention_system.author_from_reply_objects(message)
+                ),
             )
 
-        def normalize_author(value: Any) -> dict[str, str] | None:
-            target = self._mention_target_from_object(value)
-            if not target or target["uid"] in excluded:
-                return None
-            return target
+        # A quoted author's explicit UID is authoritative. A bare id on the
+        # reply wrapper is intentionally ignored because it identifies a message.
+        embedded = usable(mention_system.author_from_reply_objects(message))
+        if embedded:
+            audit("resolved", "embedded_author")
+            return embedded
 
-        author_keys = (
-            "author", "sender", "user", "member", "profile", "from",
-            "participant", "account", "replyAuthor", "reply_author",
-            "replyUser", "reply_user", "replySender", "reply_sender",
-            "replyToUser", "reply_to_user", "replyToAuthor", "reply_to_author",
-            "quotedAuthor", "quoted_author", "quotedUser", "quoted_user",
-            "parentAuthor", "parent_author", "parentUser", "parent_user",
-        )
-        for quoted in references:
-            for author_key in author_keys:
-                author = next(
-                    (
-                        value for key, value in quoted.items()
-                        if _normalized_payload_key(key) == _normalized_payload_key(author_key)
-                        and isinstance(value, dict)
-                    ),
-                    None,
-                )
-                target = normalize_author(author)
-                if target:
-                    audit_resolution("resolved", "embedded_author")
-                    return target
-            target = normalize_author(quoted)
-            if target:
-                audit_resolution("resolved", "reply_wrapper")
-                return target
-
-        if not has_reply_reference:
-            return None
-
-        recent_authors = getattr(self, "_reply_author_cache", None)
-        if isinstance(recent_authors, dict):
+        # Fast path for messages already observed by this process. This is a
+        # transient lookup index, not a second identity source.
+        cache = getattr(self, "_reply_author_cache", None)
+        if isinstance(cache, dict):
             now = time.monotonic()
-            for reply_id in all_ids:
-                record = recent_authors.get((str(room_id), str(reply_id)))
-                if not isinstance(record, tuple) or len(record) != 3:
+            for message_id in ids:
+                entry = cache.get((str(room_id), str(message_id)))
+                if not isinstance(entry, tuple) or len(entry) != 3:
                     continue
-                observed_at, cached_uid, cached_name = record
-                if now - float(observed_at) > 6 * 60 * 60:
-                    recent_authors.pop((str(room_id), str(reply_id)), None)
+                observed_at, cached_uid, cached_name = entry
+                try:
+                    age = now - float(observed_at)
+                except (TypeError, ValueError, OverflowError):
+                    age = float("inf")
+                if age > 6 * 60 * 60 or age < 0:
+                    cache.pop((str(room_id), str(message_id)), None)
                     continue
-                target = normalize_author({"uid": cached_uid, "nickname": cached_name})
+                target = usable({"uid": cached_uid, "nickname": cached_name})
                 if target:
-                    audit_resolution("resolved", "recent_message_cache")
+                    audit("resolved", "recent_message_cache")
                     return target
 
-        if not numeric_ids:
-            audit_resolution(
-                "unresolved",
-                "opaque_reply_id" if all_ids else "missing_reply_id",
-            )
+        if not has_reference:
             return None
-
-        reader = getattr(self.platform, "get_message", None)
-        if not callable(reader):
-            audit_resolution("unresolved", "read_endpoint_unavailable")
+        if not numeric_ids:
+            audit("unresolved", "opaque_reply_id" if ids else "missing_reply_id")
             return None
 
         detailed_reader = getattr(self.platform, "get_message_result", None)
-        last_read_reason = "author_missing"
-        last_read_status: int | None = None
-        last_read_error_code: str | None = None
-        last_response_keys: list[str] = []
-        for reply_id in numeric_ids:
+        reader = getattr(self.platform, "get_message", None)
+        if not callable(detailed_reader) and not callable(reader):
+            audit("unresolved", "read_endpoint_unavailable")
+            return None
+
+        last_reason = "author_missing"
+        last_status: int | None = None
+        last_code: str | None = None
+        last_keys: list[str] = []
+        for message_id in numeric_ids[:8]:
             try:
                 if callable(detailed_reader):
-                    read_result = await detailed_reader(room_id, reply_id)
-                    quoted = (
-                        read_result.get("message")
-                        if isinstance(read_result, dict) else None
-                    )
-                    if isinstance(read_result, dict):
-                        last_read_reason = str(read_result.get("reason") or "unknown")
-                        last_read_status = read_result.get("status")
-                        last_read_error_code = read_result.get("error_code")
-                        last_response_keys = [
-                            str(key) for key in read_result.get("response_keys", [])[:24]
+                    detail = await detailed_reader(room_id, message_id)
+                    quoted = detail.get("message") if isinstance(detail, dict) else None
+                    if isinstance(detail, dict):
+                        last_reason = str(detail.get("reason") or "unknown")
+                        last_status = detail.get("status")
+                        last_code = detail.get("error_code")
+                        last_keys = [
+                            str(key) for key in detail.get("response_keys", [])[:24]
                         ]
                 else:
-                    quoted = await reader(room_id, reply_id)
-                    last_read_reason = "legacy_reader"
+                    quoted = await reader(room_id, message_id)
+                    last_reason = "legacy_reader"
             except Exception as exc:
-                last_read_reason = "reader_exception"
+                last_reason = "reader_exception"
                 log.debug("Could not resolve replied-to author (%s).", type(exc).__name__)
                 continue
-            if not isinstance(quoted, dict):
-                continue
-            candidates = [quoted]
-            nested_message = quoted.get("message")
-            if isinstance(nested_message, dict):
-                candidates.insert(0, nested_message)
-            data_payload = quoted.get("data")
-            if isinstance(data_payload, dict):
-                candidates.insert(0, data_payload)
-                data_message = data_payload.get("message")
-                if isinstance(data_message, dict):
-                    candidates.insert(0, data_message)
-            for candidate in candidates:
-                for author_key in ("author", "sender", "user", "member", "from", "participant"):
-                    target = normalize_author(candidate.get(author_key))
-                    if target:
-                        audit_resolution("resolved", "message_read_api", lookup_attempted=True)
-                        return target
+
+            target = usable(mention_system.author_from_message_record(quoted))
+            if target:
+                audit("resolved", "message_read_api", lookup=True)
+                return target
 
         audit_event(
             "chat.reply_target.read_diagnostic",
             room_id=str(room_id),
             command=command,
-            outcome=last_read_reason,
-            http_status=last_read_status if isinstance(last_read_status, int) else None,
-            api_code=last_read_error_code,
-            response_keys=last_response_keys,
+            outcome=last_reason[:48],
+            http_status=last_status if isinstance(last_status, int) else None,
+            api_code=last_code,
+            response_keys=last_keys,
         )
-        audit_resolution("unresolved", "message_read_api", lookup_attempted=True)
+        audit("unresolved", "message_read_api", lookup=True)
         return None
-
     def _resolve_visible_mention(
         self, value: Any, sender_uid: str = "", *, allow_sender: bool = False,
         allow_cached_fallback: bool = True,
@@ -2961,7 +2890,6 @@ class StellaBot:
             return finish(resolved_embedded, "reply_reference")
 
         return finish(None, "no_unambiguous_target")
-    @staticmethod
     @staticmethod
     def _normalize_member_label(value: Any) -> str:
         return mention_system.normalize_member_label(value)
