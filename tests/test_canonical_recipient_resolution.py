@@ -87,3 +87,45 @@ def test_visible_name_fallback_rejects_ambiguous_exact_matches():
     }
 
     assert bot._mentioned_user(message, content="") is None
+
+
+def test_verified_reply_author_wins_over_incidental_mention_metadata():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "_stella_command": "acariciar",
+        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
+        "mentions": [{"uid": "incidental-uid", "nickname": "Incidental"}],
+    }
+
+    assert bot._mentioned_user(message, content="!acariciar") == (
+        "quoted-uid", "Quoted Author"
+    )
+
+
+def test_explicit_at_mention_wins_over_reply_author():
+    bot = make_bot([("explicit-uid", "Explicit Target")])
+    message = {
+        "author": {"uid": "sender-uid"},
+        "_stella_command": "acariciar",
+        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
+        "mentions": [],
+    }
+
+    assert bot._mentioned_user(
+        message, content="!acariciar @Explicit Target"
+    ) == ("explicit-uid", "Explicit Target")
+
+
+def test_unresolved_explicit_at_mention_does_not_fall_back_to_reply_author():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "_stella_command": "acariciar",
+        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
+        "mentions": [],
+    }
+
+    assert bot._mentioned_user(
+        message, content="!acariciar @Unknown Account"
+    ) is None
