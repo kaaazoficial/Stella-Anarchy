@@ -156,14 +156,14 @@ def test_owner_grant_is_idempotent_for_retried_anarchy_event(tmp_path):
     assert store.points_balance("member") == 5000
 
 
-def test_mentioned_user_accepts_anarchy_single_object_and_nested_variants(tmp_path):
+def test_mentioned_user_ignores_anarchy_single_object_and_nested_variants(tmp_path):
     bot = make_bot(make_store(tmp_path, (("owner", "Dueño", 0),)))
     assert StellaBot._mentioned_user(bot, {
         "mentions": {"uid": "target-1", "nickname": "Destino"}
-    }) == ("target-1", "Destino")
+    }) is None
     assert StellaBot._mentioned_user(bot, {
         "mentions": [{"uid": "target-2", "nickname": "Otro"}]
-    }) == ("target-2", "Otro")
+    }) is None
 
 
 def test_owner_grant_command_does_not_duplicate_on_webhook_retry(tmp_path):
@@ -209,7 +209,7 @@ def test_owner_grant_accepts_dot_thousands_separator(tmp_path):
     assert "10000 puntos" in bot.replies[-1]
 
 
-def test_owner_grant_accepts_spaced_command_and_uid_keyed_anarchy_mention(tmp_path):
+def test_owner_grant_does_not_use_hidden_anarchy_mention_metadata(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0),))
     bot = make_bot(store)
     message = {"mentions": [{"uid": "target-uid", "nickname": "hawks"}]}
@@ -217,11 +217,11 @@ def test_owner_grant_accepts_spaced_command_and_uid_keyed_anarchy_mention(tmp_pa
         bot._command("room", "owner", "Dueño", "regalar puntos 10.000", message)
     )
 
-    assert store.points_balance("target-uid") == 10000
-    assert "10000 puntos" in bot.replies[-1]
+    assert store.points_balance("target-uid") == 0
+    assert "Uso:" in bot.replies[-1]
 
 
-def test_owner_grant_accepts_nested_mention_payload_aliases(tmp_path):
+def test_owner_grant_does_not_use_nested_anarchy_mention_metadata(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0),))
     bot = make_bot(store)
     message = {
@@ -233,11 +233,11 @@ def test_owner_grant_accepts_nested_mention_payload_aliases(tmp_path):
         bot._command("room", "owner", "Dueño", "regalarpuntos 2500", message)
     )
 
-    assert store.points_balance("target-nested") == 2500
-    assert "2500 puntos" in bot.replies[-1]
+    assert store.points_balance("target-nested") == 0
+    assert "Uso:" in bot.replies[-1]
 
 
-def test_owner_grant_resolves_formatted_mention_from_message_text(tmp_path):
+def test_owner_grant_rejects_single_token_visible_name_without_reply(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0), ("member-uid", "UsuarioDestino_123", 0)))
     bot = make_bot(store)
     message = {
@@ -246,9 +246,8 @@ def test_owner_grant_resolves_formatted_mention_from_message_text(tmp_path):
     }
     asyncio.run(bot._give_points("room", "owner", "Dueño", "‎‏@UsuarioDestino_123 ‌‬‭1000", message))
 
-    assert store.points_balance("member-uid") == 1000
-    assert store.points_ranking()[0]["nickname"] == "UsuarioDestino_123"
-    assert "Nuevo saldo: 1000 puntos" in bot.replies[-1]
+    assert store.points_balance("member-uid") == 0
+    assert "Uso:" in bot.replies[-1]
 
 
 def test_owner_grant_ignores_invisible_unicode_in_amount(tmp_path):
