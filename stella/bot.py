@@ -2819,7 +2819,7 @@ class StellaBot:
 
         if len(targets) == 1:
             target = targets[0]
-            source = "anarchy_uid" if structured else "exact_room_profile"
+            source = "anarchy_uid" if structured else "exact_stored_profile"
             return finish((target["uid"], target["name"][:80]), source)
         if len(targets) > 1:
             return finish(None, "ambiguous_visible_targets")
