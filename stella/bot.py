@@ -55,9 +55,13 @@ def _normalized_payload_key(value: Any) -> str:
 
 _MENTION_FIELD_KEYS = frozenset({"mentions"})
 _REPLY_METADATA_KEYS = frozenset({
-    "replymessage", "replyto", "replytomessage", "replymessageid",
+    # Reply references can be attached either to the message object or to an
+    # outer webhook envelope. Keep every known wrapper name so its embedded
+    # author UID is not discarded before command dispatch.
+    "reply", "replymessage", "replyto", "replytomessage", "replymessageid",
     "replytomessageid", "referencedmessageid", "referencedmessage",
-    "quotedmessageid", "quotedmessage", "parentmessageid",
+    "quotedmessageid", "quotedmessage", "parentmessage", "parentmessageid",
+    "replycontext", "messagereply", "referencemessage",
     "replytoid", "replyid", "replyauthor", "replyuser", "replysender",
     "replytouser", "replytoauthor", "quotedauthor", "quoteduser",
     "parentauthor", "parentuser", "reference", "messagereference",
@@ -2552,6 +2556,11 @@ class StellaBot:
             return target
 
         if has_reference:
+            reply_fields = sorted({
+                _normalized_payload_key(key)
+                for key in message
+                if _normalized_payload_key(key) in _REPLY_METADATA_KEYS
+            })[:24]
             audit_event(
                 "chat.reply_target.resolution",
                 room_id=str(room_id),
@@ -2560,6 +2569,7 @@ class StellaBot:
                 source="reply_author_not_in_event",
                 lookup_attempted=False,
                 embedded_author_present=bool(embedded),
+                reply_context_fields=reply_fields,
             )
         return None
     def _resolve_visible_mention(
@@ -3361,6 +3371,14 @@ class StellaBot:
             char for char in str(args or "")
             if unicodedata.category(char) not in {"Cf", "Cc"}
         ).strip()
+        amount_match = re.search(
+            r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
+            clean_args,
+        )
+        recipient_args = (
+            clean_args[:amount_match.start()].strip()
+            if amount_match else clean_args
+        )
         if message.get("_stella_reply_only_target"):
             reply_target = message.get("_stella_reply_target")
             target_uid = str(reply_target.get("uid") or "").strip() if isinstance(reply_target, dict) else ""
@@ -3402,12 +3420,12 @@ class StellaBot:
                 target_message = {
                     **message,
                     "_stella_command": "regalarpuntos",
-                    "content": clean_args,
+                    "content": recipient_args,
                 }
                 target = self._mentioned_user(target_message)
-                # Point grants may use a unique exact multi-word profile label,
-                # but never Anarchy's native mention metadata or a one-word
-                # nickname. Replies remain the preferred verified UID path.
+                # Parse the recipient from the webhook mention UID first.
+                # If no event UID matches, the compatibility fallback below
+                # remains limited to unique exact multi-word stored profiles.
                 if target is None and "@" in clean_args:
                     exact_targets = self._resolve_visible_mentions_in_text(
                         clean_args,
@@ -3423,10 +3441,6 @@ class StellaBot:
                             str(exact_targets[0]["uid"]),
                             str(exact_targets[0]["name"])[:80],
                         )
-        amount_match = re.search(
-            r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
-            clean_args,
-        )
         if not target or not amount_match:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(

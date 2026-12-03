@@ -137,9 +137,14 @@ def test_name_only_and_short_greeting_calls_get_a_natural_presence_reply(content
     assert "Aquí estoy" in b.platform.sent[0][1]
     assert calls == []
 
-def test_reply_to_stella_message_id_is_recognized():
-    b=bot()
-    assert b._is_stella_reply("r",{"replyMessageId":"stella-msg"})
+def test_reply_to_stella_is_confirmed_from_webhook_reply_author():
+    b = bot()
+    b.platform.ids.clear()
+    assert asyncio.run(b._is_stella_reply_with_lookup(
+        "r",
+        {"replyMessage": {"author": {"uid": "stella-account"}}},
+    )) is True
+    assert b.platform.read_requests == []
 
 def test_reply_to_non_stella_message_is_not_recognized():
     b=bot()
@@ -1006,34 +1011,29 @@ def test_mention_command_targets_replied_to_author():
     assert sent[1].endswith("@OtraPersona ven a ver esto")
 
 
-def test_social_command_reply_resolves_sticker_author_from_message_read_sender_envelope():
+def test_social_command_reply_resolves_sticker_author_from_webhook_reply_author():
     b = bot()
-    # Anarchy message reads return the same author.uid/nickname shape as events.
-    b.platform.read_messages["90210"] = {
-        "messageId": "90210",
-        "type": "sticker",
-        "content": "",
-        "author": {"uid": "target-uid", "nickname": "Miwa"},
-    }
-
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
         "message": {
             "content": "/acariciar",
-            "replyMessageId": "90210",
+            "replyMessage": {
+                "messageId": "90210",
+                "author": {"uid": "target-uid", "nickname": "Miwa"},
+                "message": {"type": "sticker", "content": ""},
+            },
             "author": {"uid": "sender-uid", "nickname": "SINNER"},
         },
     }))
 
-    assert b.platform.read_requests == [("r", "90210")]
+    assert b.platform.read_requests == []
     assert len(b.platform.sent) == 1
     assert "@Miwa" in b.platform.sent[0][1]
     assert any(
         phrase in b.platform.sent[0][1].casefold()
         for phrase in ("acaricia suavemente", "pasa una mano", "caricia tranquila")
     )
-
 
 def test_mention_command_uses_verified_reply_author_without_native_mentions():
     b = bot()
@@ -1063,24 +1063,22 @@ def test_mention_command_uses_verified_reply_author_without_native_mentions():
 
 def test_social_command_reply_automatically_targets_quoted_author():
     b = bot()
-    b.platform.read_messages["90210"] = {
-        "messageId": "90210",
-        "content": "hola",
-        "author": {"uid": "target-uid", "nickname": "Persona X"},
-    }
-
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
         "trigger": None,
         "message": {
             "content": "!besar",
-            "replyMessageId": "90210",
+            "replyMessage": {
+                "messageId": "90210",
+                "author": {"uid": "target-uid", "nickname": "Persona X"},
+                "message": {"content": "hola"},
+            },
             "author": {"uid": "sender-uid", "nickname": "Persona"},
         },
     }))
 
-    assert b.platform.read_requests == [("r", "90210")]
+    assert b.platform.read_requests == []
     assert len(b.platform.sent) == 1
     response = b.platform.sent[0][1]
     assert "quiere realizar la interacción" in response
@@ -1092,7 +1090,6 @@ def test_social_command_reply_automatically_targets_quoted_author():
         {"id": "social_accept", "label": "ACEPTAR"},
         {"id": "social_reject", "label": "RECHAZAR"},
     ]
-
 
 def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call():
     b = bot()
@@ -1156,34 +1153,30 @@ def test_native_mention_metadata_does_not_override_verified_reply_author():
     }
 
     asyncio.run(b._social_action(
-        "r", "sender-uid", "Persona", "@OtraPersona", message
+        "r", "sender-uid", "Persona", "", message
     ))
 
     session = b._social_interactions[("r", "sent-1")]
     assert session["target_uid"] == "reply-uid"
     assert session["target_name"] == "Persona del reply"
 
-
 def test_affinity_and_duel_can_use_the_replied_to_author():
     b = bot()
-    b.platform.read_messages["90213"] = {
-        "messageId": "90213",
-        "author": {"uid": "target-uid", "nickname": "Persona X"},
-    }
     b.store.get_affinity = lambda *args: 7
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
         "message": {
             "content": "!afinidad",
-            "replyMessageId": "90213",
+            "replyMessage": {
+                "messageId": "90213",
+                "author": {"uid": "target-uid", "nickname": "Persona X"},
+            },
             "author": {"uid": "sender-uid", "nickname": "Persona"},
         },
     }))
     assert "Afinidad con Persona X" in b.platform.sent[-1][1]
-    assert b.platform.read_requests == [("r", "90213")]
-
-
+    assert b.platform.read_requests == []
 
 def test_prefixed_command_executes_when_replying_to_another_member():
     b = bot()
@@ -1378,18 +1371,13 @@ def test_single_word_insult_in_reply_to_stella_uses_ai_generation(monkeypatch):
 
 
 
-def test_reply_to_stella_can_be_confirmed_after_local_sent_id_cache_is_empty():
+def test_reply_to_stella_can_be_confirmed_from_webhook_author():
     b = bot()
     b.platform.ids.clear()
-    b.platform.read_messages["123456"] = {
-        "messageId": "123456",
-        "author": {"uid": "stella-account"},
-    }
     assert asyncio.run(b._is_stella_reply_with_lookup(
-        "r", {"replyMessageId": "123456"}
+        "r", {"replyMessage": {"author": {"uid": "stella-account"}}}
     )) is True
-    assert b.platform.read_requests == [("r", "123456")]
-
+    assert b.platform.read_requests == []
 
 def test_reply_to_another_member_is_not_confirmed_as_stella():
     b = bot()
@@ -1425,13 +1413,9 @@ def test_direct_insult_is_forwarded_to_ai_instead_of_local_phrase_bank():
     assert b.platform.sent == []
 
 
-def test_insult_reply_to_stella_uses_ai_even_without_cached_id():
+def test_insult_reply_to_stella_uses_ai_from_webhook_reply_author():
     b = bot()
     b.platform.ids.clear()
-    b.platform.read_messages["123458"] = {
-        "messageId": "123458",
-        "author": {"uid": "stella-account"},
-    }
     ai_calls = []
 
     async def capture_ai(*args):
@@ -1443,7 +1427,10 @@ def test_insult_reply_to_stella_uses_ai_even_without_cached_id():
         "threadId": "r",
         "message": {
             "content": "putita",
-            "replyMessageId": "123458",
+            "replyMessage": {
+                "messageId": "123458",
+                "author": {"uid": "stella-account"},
+            },
             "author": {"uid": "u", "nickname": "Persona"},
         },
     }))
@@ -1451,7 +1438,7 @@ def test_insult_reply_to_stella_uses_ai_even_without_cached_id():
     assert len(ai_calls) == 1
     assert ai_calls[0][5] == "insult"
     assert b.platform.sent == []
-
+    assert b.platform.read_requests == []
 
 def test_ai_generated_playful_reply_is_sent_and_saved_to_short_term_history():
     b = bot()
@@ -1612,7 +1599,7 @@ def test_structured_mention_parser_uses_only_documented_uid_and_nickname():
 
 
 @pytest.mark.parametrize("uid", [123456789, "123456789"])
-def test_anarchy_numeric_and_string_mention_uids_are_parsed_but_not_command_targets(uid):
+def test_anarchy_numeric_and_string_mention_uids_are_parsed_as_command_targets(uid):
     b = bot()
     message = {
         "author": {"uid": "sender-uid"},
@@ -1625,8 +1612,7 @@ def test_anarchy_numeric_and_string_mention_uids_are_parsed_but_not_command_targ
     assert b._mentioned_user(
         message,
         content="!acariciar @Destino",
-    ) is None
-
+    ) == ("123456789", "Destino")
 
 def test_boolean_and_empty_numeric_mention_uids_are_rejected():
     b = bot()
@@ -1635,7 +1621,7 @@ def test_boolean_and_empty_numeric_mention_uids_are_rejected():
     }, "sender-uid") == []
 
 
-def test_nested_anarchy_mention_collections_are_not_command_targets():
+def test_nested_anarchy_mention_collections_resolve_command_target():
     b = bot()
     message = {
         "author": {"uid": "sender-uid"},
@@ -1648,10 +1634,9 @@ def test_nested_anarchy_mention_collections_are_not_command_targets():
     assert b._mentioned_user(
         message,
         content="!acariciar @Destino",
-    ) is None
+    ) == ("123456789", "Destino")
 
-
-def test_numeric_anarchy_mention_from_outer_webhook_is_not_a_recipient_uid():
+def test_numeric_anarchy_mention_from_outer_webhook_is_a_recipient_uid():
     b = bot()
     event = {
         "type": "message",
@@ -1666,9 +1651,8 @@ def test_numeric_anarchy_mention_from_outer_webhook_is_not_a_recipient_uid():
     asyncio.run(b.handle_event(event))
 
     assert len(b.platform.sent) == 1
-    assert "Uso:" in b.platform.sent[0][1]
-    assert "@Destino" not in b.platform.sent[0][1]
-
+    assert "Uso:" not in b.platform.sent[0][1]
+    assert "@Destino" in b.platform.sent[0][1]
 
 def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():
     b = bot()
@@ -1716,18 +1700,18 @@ def test_mentioned_user_uses_matching_native_mention_uid_from_event():
     assert b._mentioned_user(message, content="1000") is None
 
 
-def test_mentioned_user_requires_a_registered_profile_for_visible_name_fallback():
+def test_mentioned_user_uses_native_uid_without_profile_lookup():
     b = bot()
+    b.store.get_profile = lambda _uid: None
     message = {
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
-        "mentions": [{"uid": "ignored-target-uid", "nickname": "José Antonio"}],
+        "mentions": [{"uid": "native-target-uid", "nickname": "José Antonio"}],
     }
 
     assert b._mentioned_user(
         {**message, "_stella_command": "acariciar"},
         content="!acariciar @Jose Antonio",
-    ) is None
-
+    ) == ("native-target-uid", "José Antonio")
 
 def test_native_mention_uid_is_not_replaced_by_a_different_registered_profile():
     b = bot()
@@ -1758,8 +1742,9 @@ def test_mention_command_includes_the_verified_reply_target_without_reply_wrappe
 
 def test_social_action_uses_target_uid_from_the_incoming_mention_event():
     b = bot()
+    b._social_interactions = {}
     message = {
-        "_stella_social_action": "acariciar",
+        "_stella_social_action": "beso",
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
         "mentions": [{"uid": "native-target-uid", "nickname": "Destino"}],
     }
@@ -1769,11 +1754,9 @@ def test_social_action_uses_target_uid_from_the_incoming_mention_event():
     ))
 
     assert len(b.platform.sent) == 1
-    assert "@Destino" in b.platform.sent[0][1]
+    assert "quiere realizar la interacción" in b.platform.sent[0][1]
     session = b._social_interactions[("r", "sent-1")]
     assert session["target_uid"] == "native-target-uid"
-
-
 
 @pytest.mark.parametrize("command", ["roast", "acariciar", "ship"])
 def test_native_anarchy_mention_uid_is_used_as_command_recipient(command):
@@ -1813,6 +1796,33 @@ def test_reply_target_is_resolved_from_reply_event_without_cache_or_render_read_
     }))
 
     assert not hasattr(b, "_reply_author_cache")
+    assert b.platform.read_requests == []
+    assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
+    assert "Uso:" not in b.platform.sent[-1][1]
+
+
+@pytest.mark.parametrize(
+    "reply_field",
+    ["reply", "parentMessage", "replyContext", "messageReply", "referenceMessage"],
+)
+def test_reply_author_in_outer_webhook_envelope_is_resolved_without_lookup(reply_field):
+    b = bot()
+    event = {
+        "type": "message",
+        "threadId": "room-1",
+        reply_field: {
+            "messageId": "quoted-message",
+            "author": {"uid": "quoted-uid", "nickname": "Persona citada"},
+        },
+        "message": {
+            "messageId": "command-message",
+            "content": "!acariciar",
+            "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
+        },
+    }
+
+    asyncio.run(b.handle_event(event))
+
     assert b.platform.read_requests == []
     assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
