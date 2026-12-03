@@ -224,6 +224,53 @@ def test_archive_is_scoped_and_read_in_chronological_order(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_find_message_resolves_contentless_message_from_local_archive_cache(monkeypatch):
+    async def scenario():
+        archive, fake = _archive(monkeypatch)
+        assert await archive.enqueue_event(
+            "room-1", "chat.message.in",
+            actor_uid="target-uid", actor_name="Persona citada",
+            message_id="sticker-message", content=None,
+        )
+        found = await archive.find_message("room-1", "sticker-message")
+        assert found is not None
+        assert found["actor_uid"] == "target-uid"
+        assert found["actor_name"] == "Persona citada"
+        # The outbox can resolve this before the asynchronous Qdrant write.
+        assert not any(
+            call[0] == "POST" and call[1].endswith("/points/scroll")
+            for call in fake.calls
+        )
+        await archive.close()
+
+    asyncio.run(scenario())
+
+
+def test_find_message_uses_exact_room_scoped_qdrant_lookup_after_restart(monkeypatch):
+    async def scenario():
+        archive, fake = _archive(monkeypatch)
+        await archive.record_event(
+            "room-1", "chat.message.in",
+            actor_uid="target-uid", actor_name="Persona citada",
+            message_id="quoted-123", content=None,
+        )
+        # Simulate a process restart: no in-memory copy remains.
+        archive._recent_context_cache.clear()
+
+        found = await archive.find_message("room-1", "quoted-123")
+        assert found is not None
+        assert found["actor_uid"] == "target-uid"
+        request = next(
+            call[2] for call in fake.calls
+            if call[0] == "POST" and call[1].endswith("/points/scroll")
+        )
+        assert {"key": "message_id", "match": {"value": "quoted-123"}} in request["filter"]["must"]
+        assert {"key": "room_id", "match": {"value": "room-1"}} in request["filter"]["must"]
+        await archive.close()
+
+    asyncio.run(scenario())
+
+
 def test_archive_rejects_missing_configuration_without_network(monkeypatch):
     async def scenario():
         monkeypatch.delenv("QDRANT_URL", raising=False)
