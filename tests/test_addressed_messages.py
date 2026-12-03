@@ -240,6 +240,43 @@ def test_visible_at_mention_resolves_only_one_exact_registered_nickname():
     assert b._mentioned_user(message) == ("target-uid", "Destino")
 
 
+def test_empty_structured_mentions_do_not_disable_exact_cached_nickname_resolution():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+    message = {
+        "content": "!acariciar @Destino",
+        "author": {"uid": "sender-uid", "nickname": "Emisor"},
+        "mentions": [],
+    }
+
+    assert b._mentioned_user(message) == ("target-uid", "Destino")
+
+
+def test_unusable_structured_mentions_do_not_disable_exact_cached_nickname_resolution():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "target-uid", "nickname": "Destino"}]
+        if value == "Destino" else []
+    )
+    message = {
+        "content": "!acariciar @Destino",
+        "author": {"uid": "sender-uid", "nickname": "Emisor"},
+        "mentions": [{"nickname": "Destino"}],
+    }
+
+    assert b._mentioned_user(message) == ("target-uid", "Destino")
+
+
+def test_invalid_zero_numeric_mention_uid_is_rejected():
+    b = bot()
+    assert b._structured_mention_targets({
+        "mentions": [{"uid": 0, "nickname": "Destino"}]
+    }, "sender-uid") == []
+
+
 def test_visible_at_mention_rejects_ambiguous_registered_nicknames():
     b = bot()
     b.store.find_user_by_normalized_nickname = lambda _value: [
