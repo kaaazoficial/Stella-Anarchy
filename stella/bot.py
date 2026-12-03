@@ -1403,33 +1403,41 @@ class StellaBot:
         content: Any | None = None,
         allow_name_fallback: bool = False,
     ) -> tuple[list[dict[str, str]], str, list[dict[str, str]]]:
-        """Use the PR #137 resolution order: native UID first, exact @label second."""
+        """Resolve exact visible labels against native Anarchy UIDs first."""
         source_text = mention_system.recipient_input_text(message, content)
         structured = self._structured_mention_targets(message, sender_uid)
-        targets = self._resolve_visible_mentions_in_text(
+        targets = mention_system.resolve_visible_mentions(
             source_text,
-            sender_uid,
-            structured_targets=structured,
-            allow_cached_fallback=allow_name_fallback,
+            getattr(self, "store", None),
+            sender_uid=sender_uid,
+            excluded_uids=self._stella_identity_ids(),
+            structured=structured,
+            allow_name_lookup=allow_name_fallback,
         )
         if not targets and structured:
-            visible_count = source_text.count("@")
+            # PR #137's verified fallback: Anarchy can send the real UID but
+            # omit its nickname. The visible label supplies display text only;
+            # it never manufactures or replaces an account UID.
+            labels = mention_system.visible_mention_labels(source_text)
+            command_name = self._recipient_command_name(message)
             missing_native_names = all(
                 self._normalize_member_label(item.get("name")) == "usuario"
                 for item in structured
             )
-            command_name = self._recipient_command_name(message)
-            # PR #137's verified fallback: one UID can fill one omitted native
-            # nickname, and !ship can use the ordered native pair when Anarchy
-            # supplies exactly two UIDs for exactly two visible @labels.
             if (
-                visible_count == len(structured)
+                len(labels) == len(structured)
                 and (
                     (len(structured) == 1 and missing_native_names)
-                    or command_name == "ship"
+                    or (command_name == "ship" and len(structured) == 2)
                 )
             ):
-                targets = structured[:20]
+                targets = [
+                    {
+                        "uid": str(item["uid"]),
+                        "name": str(label or item.get("name") or "usuario")[:80],
+                    }
+                    for item, label in zip(structured, labels)
+                ]
         return targets, source_text, structured
 
     def _mention_targets(
