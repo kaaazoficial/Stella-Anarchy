@@ -2829,10 +2829,14 @@ class StellaBot:
         # is omitted from the webhook but whose reply metadata is available.
         resolved_reply = valid_reply_target(reply_target)
         if resolved_reply:
+            if "@" in source_text and not self._recipient_name_fallback_allowed(command_name):
+                return finish(None, "explicit_target_unverified")
             return finish(resolved_reply, "verified_reply")
         embedded = mention_system.author_from_reply_objects(message)
         resolved_embedded = valid_reply_target(embedded)
         if resolved_embedded:
+            if "@" in source_text and not self._recipient_name_fallback_allowed(command_name):
+                return finish(None, "explicit_target_unverified")
             return finish(resolved_embedded, "reply_reference")
         if "@" in source_text:
             return finish(None, "explicit_mention_unmatched")
