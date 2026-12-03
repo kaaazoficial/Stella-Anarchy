@@ -11,8 +11,7 @@ MAX_UID_LENGTH = 160
 MAX_NICKNAME_LENGTH = 80
 
 _UID_FIELDS = (
-    "uid", "userid", "useruid", "id",
-    "authoruid", "senderuid", "targetuid",
+    "uid", "userid", "id",
 )
 _NAME_FIELDS = frozenset({
     "nickname", "username", "displayname", "name",
