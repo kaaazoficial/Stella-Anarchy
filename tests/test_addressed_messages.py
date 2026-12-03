@@ -2125,3 +2125,27 @@ def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
         message,
         content="!acariciar @Nombre visible",
     ) is None
+
+
+def test_reply_target_cache_is_filled_by_incoming_message_event():
+    b = bot()
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "incoming-90210",
+            "content": "Hola, ¿cómo estás?",
+            "author": {"uid": "quoted-uid", "nickname": "Miwa"},
+        },
+    }))
+
+    assert b._reply_author_cache[("room-1", "incoming-90210")][1:] == (
+        "quoted-uid", "Miwa"
+    )
+
+    target = asyncio.run(b._resolve_reply_target(
+        "room-1",
+        {"replyMessageId": "incoming-90210"},
+        "sender-uid",
+    ))
+    assert target == {"uid": "quoted-uid", "name": "Miwa"}
