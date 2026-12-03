@@ -107,6 +107,38 @@ def normalize_mention_object(value: Any, *, depth: int = 0) -> dict[str, str] | 
     return {"uid": uid, "name": name or "usuario"}
 
 
+def mention_payload_shape(raw: Any, *, maximum: int = 5) -> str:
+    """Describe webhook mention structure without logging any account values."""
+    shapes: list[str] = []
+
+    def visit(value: Any, depth: int = 0) -> None:
+        if len(shapes) >= maximum or depth > 3:
+            return
+        if isinstance(value, dict):
+            keys = sorted({_key(key) for key in value.keys()})
+            shapes.append("dict:" + ",".join(keys[:12]))
+            for field in (*_COLLECTION_FIELDS, *_NESTED_IDENTITY_FIELDS):
+                nested = value.get(field)
+                if isinstance(nested, (dict, list)):
+                    visit(nested, depth + 1)
+                    if len(shapes) >= maximum:
+                        return
+        elif isinstance(value, list):
+            shapes.append("list:" + str(len(value)))
+            for item in value[:maximum]:
+                if isinstance(item, (dict, list)):
+                    visit(item, depth + 1)
+                    if len(shapes) >= maximum:
+                        return
+        elif value is None:
+            shapes.append("null")
+        else:
+            shapes.append(type(value).__name__)
+
+    visit(raw)
+    return "|".join(shapes)[:300]
+
+
 def collect_mention_items(
     raw: Any,
     *,
