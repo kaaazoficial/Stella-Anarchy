@@ -2493,14 +2493,14 @@ class StellaBot:
             or (
                 command in single_target_commands
                 and (
-                    not self._mentioned_user(message, content=target_text)
+                    not self._mentioned_user({**message, "content": target_text})
                     or (has_reply_context and not has_explicit_target_text)
                 )
             )
             or (
                 command in social_actions | {"roast"}
                 and (
-                    not self._mentioned_user(message, content=args)
+                    not self._mentioned_user({**message, "content": str(args or "")})
                     or (has_reply_context and not str(args or "").strip().startswith("@"))
                 )
             )
@@ -3336,7 +3336,7 @@ class StellaBot:
         await self._reply(room_id, f"✍️ Corrección sugerida:\n{correction.corrected_text}\nCambios: {changes}", message)
 
     async def _profile(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         target_uid, target_name = target if target else (uid, name)
         profile = self.store.get_profile(target_uid)
         if not profile:
@@ -3531,7 +3531,7 @@ class StellaBot:
         )
 
     async def _bet_challenge(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         clean_args = "".join(
             char for char in str(args or "")
             if unicodedata.category(char) not in {"Cf", "Cc"}
@@ -3783,7 +3783,7 @@ class StellaBot:
             else:
                 await self._reply(room_id, "No pude reiniciar los puntos.", message)
             return
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         amount_match = re.search(r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$", clean)
         if not target:
             await self._reply(room_id, f"Uso: {prefix}quitarpuntos @usuario <cantidad> · {prefix}quitarpuntos @usuario todo · {prefix}quitarpuntos todos CONFIRMAR.", message)
@@ -3817,7 +3817,7 @@ class StellaBot:
             if unicodedata.category(char) not in {"Cf", "Cc"}
         ).strip()
         prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         amount_match = re.search(
             r"(?:^|\s)(todo|\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean,
@@ -3865,7 +3865,7 @@ class StellaBot:
             )
 
     async def _pay(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         if not target:
             reply_target = message.get("_stella_reply_target")
             if isinstance(reply_target, dict):
@@ -3977,7 +3977,7 @@ class StellaBot:
             await self._reply(room_id, "La cantidad debe ser un número positivo.", message)
 
     async def _gift(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         if not target:
             await self._reply(room_id, "Uso: !regalo @usuario [mensaje].", message)
             return
@@ -4014,7 +4014,7 @@ class StellaBot:
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _affinity(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         if not target:
             await self._reply(room_id, "Uso: !afinidad @usuario.", message)
             return
@@ -4022,7 +4022,7 @@ class StellaBot:
         await self._reply(room_id, f"💞 Afinidad con {target[1]}: {score}/100.", message)
 
     async def _duel(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         if not target or target[0] == uid:
             await self._reply(room_id, "Uso: !duelo @usuario.", message)
             return
@@ -4057,7 +4057,7 @@ class StellaBot:
         await self._reply(room_id, chr(10).join(lines), message)
 
     async def _social_action(self, room_id, uid, name, args, message):
-        mentioned = self._mentioned_user(message, content=args)
+        mentioned = self._mentioned_user({**message, "content": str(args or "")})
         if not mentioned or mentioned[0] == uid:
             await self._reply(
                 room_id,
@@ -4468,7 +4468,9 @@ class StellaBot:
             return
 
         if mentioned and mentioned[0] != uid:
-            self.store.add_affinity(uid, mentioned[0], 1)
+            add_affinity = getattr(getattr(self, "store", None), "add_affinity", None)
+            if callable(add_affinity):
+                add_affinity(uid, mentioned[0], 1)
         await self._reply(room_id, rendered, message)
 
     async def _handle_social_interaction(self, room_id: str, event: dict[str, Any]) -> bool:
@@ -4572,7 +4574,7 @@ class StellaBot:
         return True
 
     async def _roast(self, room_id, uid, name, args, message):
-        resolved = self._mentioned_user(message, content=args)
+        resolved = self._mentioned_user({**message, "content": str(args or "")})
         if not resolved or resolved[0] == uid:
             await self._reply(
                 room_id,
@@ -4960,7 +4962,7 @@ class StellaBot:
             await self._reply(room_id, "Solo el equipo administrativo puede registrar advertencias.", message)
             return
         target_text, separator, reason = args.partition("|")
-        target = self._mentioned_user(message, content=target_text)
+        target = self._mentioned_user({**message, "content": target_text})
         if not target:
             typed_uid = target_text.strip()
             getter = getattr(self.store, "get_profile", None)
@@ -4998,7 +5000,7 @@ class StellaBot:
         if not self._is_admin(requester_uid):
             await self._reply(room_id, "Solo el equipo administrativo puede consultar advertencias.", message)
             return
-        target = self._mentioned_user(message, content=args)
+        target = self._mentioned_user({**message, "content": str(args or "")})
         target_uid = target[0] if target else args.strip().lstrip("@")
         records = self.store.warnings(room_id, target_uid or None)
         if not records:
