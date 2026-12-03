@@ -1588,3 +1588,58 @@ def test_mention_command_does_not_duplicate_an_already_visible_target():
     text = b.platform.sent[0][1]
     assert text.count("@Jose Antonio") == 1
     assert text.endswith("@Jose Antonio ven a ver esto")
+
+
+
+def test_mentioned_user_uses_command_args_to_select_one_of_multiple_anarchy_mentions():
+    b = bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [
+            {"uid": "first-uid", "nickname": "Jose Antonio"},
+            {"uid": "second-uid", "nickname": "Maria"},
+        ],
+    }
+
+    assert b._mentioned_user(message, content="1000 @Maria") == ("second-uid", "Maria")
+    assert b._mentioned_user(message, content="@Jose Antonio 1000") == (
+        "first-uid", "Jose Antonio"
+    )
+    assert b._mentioned_user(message, content="1000") is None
+
+
+def test_mentioned_user_matches_structured_name_without_a_cached_profile():
+    b = bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [{"uid": "target-uid", "nickname": "José Antonio"}],
+    }
+
+    assert b._mentioned_user(
+        message,
+        content="!acariciar @Jose Antonio",
+    ) == ("target-uid", "José Antonio")
+
+
+def test_mentioned_user_does_not_fall_back_to_cached_wrong_account_when_metadata_exists():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda _value: [
+        {"uid": "different-uid", "nickname": "Destino"}
+    ]
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [{"uid": "actual-uid", "nickname": "OtraPersona"}],
+    }
+
+    assert b._mentioned_user(message, content="!beso @Destino") is None
+
+
+def test_mention_command_includes_the_verified_reply_target_without_reply_wrapper():
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda _value: []
+    message = {
+        "_stella_reply_target": {"uid": "quoted-uid", "name": "Persona citada"}
+    }
+
+    targets = b._mention_targets({**message, "content": "hola"}, "sender-uid")
+    assert targets == [{"uid": "quoted-uid", "name": "Persona citada"}]
