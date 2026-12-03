@@ -724,6 +724,7 @@ class RoomArchive:
         reverse: bool = False,
         actor_uid: str | None = None,
         actor_name: str | None = None,
+        message_id: str | None = None,
         event_type: str | None = None,
         query: str | None = None,
         start_ms: int | None = None,
@@ -744,6 +745,8 @@ class RoomArchive:
             must.append({"key": "actor_uid", "match": {"value": str(actor_uid).strip()}})
         if actor_name:
             must.append({"key": "actor_name", "match": {"text": str(actor_name).strip()}})
+        if message_id:
+            must.append({"key": "message_id", "match": {"value": str(message_id).strip()}})
         if event_type:
             must.append({"key": "event_type", "match": {"value": str(event_type).strip()}})
         if query:
@@ -791,6 +794,52 @@ class RoomArchive:
             self._report_failure("read", exc)
             return []
 
+    async def find_message(
+        self, room_id: str, message_id: str
+    ) -> dict[str, Any] | None:
+        """Find a message by exact room-scoped ID and return its recorded author."""
+        room = str(room_id or "").strip()
+        target_id = str(message_id or "").strip()
+        if not room or not target_id:
+            return None
+
+        allowed_types = {
+            "chat.message.in", "chat.message.out", "chat.message.edited",
+            "message.created", "message.create", "message.edited",
+        }
+        # The local cache is updated before webhook acknowledgement, so the
+        # just-received message and contentless attachments are immediately
+        # addressable even while Qdrant delivery is pending.
+        for event in self._recent_context_cache.get(room, []):
+            if (
+                str(event.get("message_id") or "").strip() == target_id
+                and str(event.get("event_type") or "").casefold() in allowed_types
+                and str(event.get("actor_uid") or "").strip()
+            ):
+                return dict(event)
+
+        # Exact indexed lookup covers older messages and survives Render
+        # restarts. The ID is always scoped to the originating room.
+        events = await self.list_room_events(
+            room, message_id=target_id, reverse=True, limit=10
+        )
+        matches = [
+            event for event in events
+            if str(event.get("message_id") or "").strip() == target_id
+            and str(event.get("event_type") or "").casefold() in allowed_types
+            and str(event.get("actor_uid") or "").strip()
+        ]
+        if not matches:
+            return None
+        matches.sort(
+            key=lambda event: (
+                int(event.get("occurred_at_ms") or 0),
+                int(event.get("order_key") or 0),
+            ),
+            reverse=True,
+        )
+        return dict(matches[0])
+
     async def search_room_events(
         self,
         room_id: str,
@@ -826,7 +875,10 @@ class RoomArchive:
             return
         content = _safe_text(str(event.get("content") or "")).strip()
         room = str(event.get("room_id") or "").strip()
-        if not room or not content:
+        message_id = str(event.get("message_id") or "").strip()
+        # Attachments, stickers, and other non-text messages still have an
+        # author and message ID, so retain them for exact reply resolution.
+        if not room or (not content and not message_id):
             return
         now_ms = int(time.time() * 1000)
         occurred_ms = _to_epoch_ms(
@@ -842,7 +894,7 @@ class RoomArchive:
             "occurred_at_ms": occurred_ms,
             "actor_uid": str(event.get("actor_uid") or "")[:160],
             "actor_name": _safe_text(str(event.get("actor_name") or ""))[:120],
-            "message_id": str(event.get("message_id") or "")[:160],
+            "message_id": message_id[:160],
             "reply_to_message_id": str(event.get("reply_to_message_id") or "")[:160],
             "content": content[:20000],
         }

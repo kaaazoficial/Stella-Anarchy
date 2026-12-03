@@ -1468,8 +1468,7 @@ class StellaBot:
         if not targets:
             await self._reply(
                 room_id,
-                "Para mencionar a alguien, responde a su mensaje con !mencionar "
-                "o escribe su @nombre exacto tal como aparece en la cuenta.",
+                "Para mencionar a alguien, responde directamente a su mensaje con !mencionar.",
                 message,
             )
             return
@@ -2555,6 +2554,51 @@ class StellaBot:
             )
             return target
 
+        # Some Anarchy webhook variants include only the replied-to message ID,
+        # not its author. Resolve that ID against the room's persistent archive
+        # instead of asking users to type a visible @name or guessing a profile.
+        archive = getattr(self, "room_archive", None)
+        find_archived_message = getattr(archive, "find_message", None)
+        archived_target = None
+        archive_lookup_attempted = False
+        if has_reference and callable(find_archived_message):
+            for reply_id in mention_system.reply_message_ids(message):
+                archive_lookup_attempted = True
+                try:
+                    archived_message = await asyncio.wait_for(
+                        find_archived_message(str(room_id), reply_id),
+                        timeout=1.5,
+                    )
+                except asyncio.TimeoutError:
+                    log.warning("Reply author archive lookup timed out.")
+                    break
+                except Exception as exc:
+                    log.warning(
+                        "Reply author archive lookup failed (%s).",
+                        type(exc).__name__,
+                    )
+                    break
+                if not isinstance(archived_message, dict):
+                    continue
+                archived_target = mention_system.identity_from_object(
+                    {
+                        "uid": archived_message.get("actor_uid"),
+                        "nickname": archived_message.get("actor_name"),
+                    },
+                    allow_generic_id=False,
+                )
+                if archived_target and archived_target["uid"] not in excluded:
+                    audit_event(
+                        "chat.reply_target.resolution",
+                        room_id=str(room_id),
+                        command=command,
+                        outcome="resolved",
+                        source="room_archive",
+                        lookup_attempted=True,
+                        embedded_author_present=bool(embedded),
+                    )
+                    return archived_target
+
         if has_reference:
             reply_fields = sorted({
                 _normalized_payload_key(key)
@@ -2566,8 +2610,11 @@ class StellaBot:
                 room_id=str(room_id),
                 command=command,
                 outcome="unresolved",
-                source="reply_author_not_in_event",
-                lookup_attempted=False,
+                source=(
+                    "room_archive_miss" if archive_lookup_attempted
+                    else "reply_author_not_in_event"
+                ),
+                lookup_attempted=archive_lookup_attempted,
                 embedded_author_present=bool(embedded),
                 reply_context_fields=reply_fields,
             )
@@ -3244,7 +3291,7 @@ class StellaBot:
         )
         amount_text = amount_match.group(1).casefold() if amount_match else ""
         if not target or not amount_text:
-            await self._reply(room_id, "Uso: !apostar @usuario <puntos|todo>. Reto de dados a 10 rondas; la otra persona debe aceptar.", message)
+            await self._reply(room_id, "Uso: !apostar <puntos|todo>. Responde al mensaje de la persona que quieres retar; deberá aceptar.", message)
             return
         stake = await asyncio.to_thread(self.store.points_balance, uid) if amount_text == "todo" else int(re.sub(r"[.,\s]", "", amount_text))
         if target[0] == uid:
@@ -3315,7 +3362,7 @@ class StellaBot:
     async def _bet_history(self, room_id, uid, name, args, message):
         rows = self.store.point_wager_history(uid)
         if not rows:
-            await self._reply(room_id, "Todavía no tienes apuestas registradas. ¡Puedes iniciar una con !apostar @usuario <puntos>!", message)
+            await self._reply(room_id, "Todavía no tienes apuestas registradas. ¡Puedes iniciar una respondiendo al mensaje de la persona con !apostar <puntos>!", message)
             return
         labels = {"pending": "pendiente", "settled": "resuelta", "tie": "empate", "rejected": "rechazada", "expired": "caducada"}
         lines = ["🎲 TUS APUESTAS · ÚLTIMOS 5"]
@@ -3445,7 +3492,7 @@ class StellaBot:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
                 room_id,
-                f"Uso: {prefix}regalarpuntos @usuario <cantidad>. También puedes responder al mensaje de alguien e indicar solo la cantidad (ej. 10.000).",
+                f"Uso: {prefix}regalarpuntos <cantidad>. Responde al mensaje de la persona e indica la cantidad (ej. 10.000).",
                 message,
             )
             return
@@ -3514,11 +3561,11 @@ class StellaBot:
         target = self._mentioned_user({**message, "content": str(args or "")})
         amount_match = re.search(r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$", clean)
         if not target:
-            await self._reply(room_id, f"Uso: {prefix}quitarpuntos @usuario <cantidad> · {prefix}quitarpuntos @usuario todo · {prefix}quitarpuntos todos CONFIRMAR.", message)
+            await self._reply(room_id, f"Uso: {prefix}quitarpuntos <cantidad|todo>. Responde al mensaje de la persona. Para reiniciar todos los saldos: {prefix}quitarpuntos todos CONFIRMAR.", message)
             return
         clear_target = clean.casefold().endswith(" todo")
         if not clear_target and not amount_match:
-            await self._reply(room_id, f"Indica una cantidad o escribe 'todo'. Uso: {prefix}quitarpuntos @usuario <cantidad>.", message)
+            await self._reply(room_id, f"Indica una cantidad o escribe 'todo'. Responde al mensaje de la persona con {prefix}quitarpuntos.", message)
             return
         amount = None if clear_target else int(re.sub(r"[.,\s]", "", amount_match.group(1)))
         if amount is not None and amount <= 0:
@@ -3560,7 +3607,7 @@ class StellaBot:
         if not target or amount_match is None:
             await self._reply(
                 room_id,
-                f"Uso: {prefix}quitarbanco @usuario <cantidad|todo>. También puedes responder al mensaje de esa persona y escribir {prefix}quitarbanco todo.",
+                f"Uso: {prefix}quitarbanco <cantidad|todo>. Responde al mensaje de esa persona e indica la cantidad.",
                 message,
             )
             return
@@ -3614,7 +3661,7 @@ class StellaBot:
         if not target or amount_match is None:
             await self._reply(
                 room_id,
-                f"Uso: {prefix}pagar @usuario <cantidad|todo>. También puedes responder al mensaje de la persona e indicar solo la cantidad.",
+                f"Uso: {prefix}pagar <cantidad|todo>. Responde al mensaje de la persona e indica solo la cantidad.",
                 message,
             )
             return
@@ -3707,7 +3754,7 @@ class StellaBot:
     async def _gift(self, room_id, uid, name, args, message):
         target = self._mentioned_user({**message, "content": str(args or "")})
         if not target:
-            await self._reply(room_id, "Uso: !regalo @usuario [mensaje].", message)
+            await self._reply(room_id, "Uso: !regalo [mensaje]. Responde al mensaje de la persona a la que quieres enviar el regalo.", message)
             return
         if target[0] == uid:
             await self._reply(room_id, "No puedes enviarte un regalo a ti mismo.", message)
@@ -3756,7 +3803,7 @@ class StellaBot:
     async def _affinity(self, room_id, uid, name, args, message):
         target = self._mentioned_user({**message, "content": str(args or "")})
         if not target:
-            await self._reply(room_id, "Uso: !afinidad @usuario.", message)
+            await self._reply(room_id, "Uso: !afinidad. Responde al mensaje de la persona cuya afinidad quieres consultar.", message)
             return
         score = self.store.get_affinity(uid, target[0])
         await self._reply(room_id, f"💞 Afinidad con {target[1]}: {score}/100.", message)
@@ -3764,7 +3811,7 @@ class StellaBot:
     async def _duel(self, room_id, uid, name, args, message):
         target = self._mentioned_user({**message, "content": str(args or "")})
         if not target or target[0] == uid:
-            await self._reply(room_id, "Uso: !duelo @usuario.", message)
+            await self._reply(room_id, "Uso: !duelo. Responde al mensaje de la persona a la que quieres retar.", message)
             return
         left, right = random.randint(1, 100), random.randint(1, 100)
         winner = name if left > right else target[1] if right > left else None
@@ -3792,7 +3839,7 @@ class StellaBot:
             f"Sociales: {prefix}saludar, {prefix}recibir, {prefix}despedir, {prefix}pasear, {prefix}bailar, {prefix}chocar, {prefix}invitar, {prefix}compartir, {prefix}regalar.",
             f"Creativas: {prefix}cantar, {prefix}cocinar, {prefix}dedicar, {prefix}sorprender, {prefix}brindar, {prefix}aplaudir, {prefix}sonreir, {prefix}guinar, {prefix}peinar.",
             f"Gestos: {prefix}agradecer, {prefix}disculparse, {prefix}felicitar, {prefix}admirar, {prefix}reganar, {prefix}mirar, {prefix}ignorar, {prefix}dormir, {prefix}cargar.",
-            f"Uso: {prefix}abrazo @usuario. También puedes responder al mensaje de alguien sin escribir su nombre.",
+            f"Uso: {prefix}abrazo. Responde al mensaje de la persona con la que quieres interactuar.",
         ]
         await self._reply(room_id, chr(10).join(lines), message)
 
@@ -3801,15 +3848,35 @@ class StellaBot:
         action = SOCIAL_ACTION_COMMANDS.get(action, action)
         mentioned = self._mentioned_user({**message, "content": str(args or "")})
         if not mentioned or mentioned[0] == uid:
-            # Intimate/counter interactions must not publish a prompt, public
-            # response or target hint unless Anarchy supplied a verified UID.
-            if action not in CONSENT_REQUIRED_SOCIAL_ACTIONS and action not in SOCIAL_COUNTER_ACTIONS:
-                await self._reply(
-                    room_id,
-                    f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario. "
-                    "Escribe el @nombre exacto de una cuenta registrada o responde al mensaje de esa persona.",
-                    message,
+            reply_context = bool(
+                message.get("_stella_reply_only_target")
+                or message.get("_stella_reply_target_unresolved")
+                or mention_system.reply_reference_objects(message)
+                or mention_system.reply_message_ids(message)
+            )
+            if action in CONSENT_REQUIRED_SOCIAL_ACTIONS or action in SOCIAL_COUNTER_ACTIONS:
+                # Never publish a consent prompt or hint for an unverified
+                # visible label. A genuine reply context may get a neutral
+                # resolution error, but no interaction is initiated.
+                if reply_context:
+                    await self._reply(
+                        room_id,
+                        "No pude recuperar a quién pertenece el mensaje original. "
+                        "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo.",
+                        message,
+                    )
+                return
+            if reply_context:
+                response = (
+                    "No pude recuperar a quién pertenece el mensaje original. "
+                    "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo."
                 )
+            else:
+                response = (
+                    f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')}. "
+                    "Responde al mensaje de la persona con la que quieres interactuar."
+                )
+            await self._reply(room_id, response, message)
             return
         target = "@" + mentioned[1]
         responses = {
@@ -4320,8 +4387,7 @@ class StellaBot:
         if not resolved or resolved[0] == uid:
             await self._reply(
                 room_id,
-                f"Uso: {self.settings.command_prefix}roast @usuario. "
-                "Menciona a una cuenta de Anarchy o responde a su mensaje.",
+                f"Uso: {self.settings.command_prefix}roast. Responde al mensaje de la persona a la que quieres dirigir la broma.",
                 message,
             )
             return
@@ -4414,7 +4480,7 @@ class StellaBot:
             else:
                 await self._reply(
                     room_id,
-                    f"Uso: {prefix}ship @persona1 + @persona2. También puedes mencionar a una persona para emparejarla contigo o responder a su mensaje con {prefix}ship.",
+                    f"Uso: {prefix}ship persona1 + persona2. También puedes responder al mensaje de una persona para emparejarla contigo.",
                     message,
                 )
                 return
@@ -4423,7 +4489,7 @@ class StellaBot:
             if not target:
                 await self._reply(
                     room_id,
-                    "No pude identificar esa cuenta. Escribe su @nombre exacto de una cuenta registrada o responde a su mensaje.",
+                    "No pude identificar esa cuenta. Responde al mensaje de esa persona o utiliza el nombre exacto de su perfil.",
                     message,
                 )
                 return
@@ -4445,7 +4511,7 @@ class StellaBot:
             if any(item is None for item in resolved):
                 await self._reply(
                     room_id,
-                    "No pude identificar una de las menciones. Usa menciones reales de Anarchy o escribe nombres sin @ para personajes.",
+                    "No pude identificar a una de las dos personas. Comprueba los nombres de sus perfiles o responde al mensaje de la persona que quieres emparejar contigo.",
                     message,
                 )
                 return
@@ -4453,7 +4519,7 @@ class StellaBot:
         else:
             await self._reply(
                 room_id,
-                f"Indica exactamente dos personas: {prefix}ship @persona1 + @persona2.",
+                f"Indica exactamente dos personas: {prefix}ship persona1 + persona2.",
                 message,
             )
             return
@@ -4733,8 +4799,7 @@ class StellaBot:
         if not target or target[0] == moderator_uid:
             await self._reply(
                 room_id,
-                f"Uso: {self.settings.command_prefix}advertir @usuario | <motivo>. "
-                "También puedes responder al mensaje de esa persona.",
+                f"Uso: {self.settings.command_prefix}advertir | <motivo>. Responde al mensaje de la persona a la que corresponde la advertencia.",
                 message,
             )
             return
@@ -5457,7 +5522,7 @@ class StellaBot:
                 f"{p}interaccion · {p}abrazo · {p}beso · {p}acariciar · {p}consolar · {p}felicitar · {p}saludar",
                 f"{p}patada · {p}golpe · {p}cachetada · {p}morder · {p}empujar · {p}proteger · {p}ayudar · {p}apoyar",
                 f"{p}bailar · {p}cosquillas · {p}chocar · {p}acompañar · {p}asustar · {p}curar · {p}cargar · {p}regañar",
-                f"{p}admirar · {p}dormir · {p}ignorar · {p}mirar · {p}invitar · {p}regalar · {p}roast @usuario · {p}ship A + B",
+                f"{p}admirar · {p}dormir · {p}ignorar · {p}mirar · {p}invitar · {p}regalar · {p}roast (respondiendo a un mensaje) · {p}ship A + B",
                 f"{p}encuesta crear|votar|resultados|cerrar|lista · {p}evento crear|lista|apuntarse|cerrar",
             ],
             "JUEGOS": [

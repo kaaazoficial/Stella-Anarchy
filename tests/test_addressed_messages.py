@@ -83,6 +83,19 @@ def bot():
     value._check_antispam=lambda *a,**k:(False,None)
     return value
 
+def test_public_and_admin_help_use_reply_first_target_instructions():
+    from stella.help import build_commands_help_text, build_admin_commands_help_text
+
+    public_help = build_commands_help_text("!")
+    admin_help = build_admin_commands_help_text("!")
+
+    assert "@usuario" not in public_help.casefold()
+    assert "@persona" not in public_help.casefold()
+    assert "@usuario" not in admin_help.casefold()
+    assert "responde al mensaje" in public_help.casefold()
+    assert "responde al mensaje" in admin_help.casefold()
+
+
 def test_plain_chat_does_not_receive_a_chat_reply():
     b=bot()
     asyncio.run(b.handle_event({"type":"message","threadId":"r","message":{"content":"hola a todos","author":{"uid":"u","nickname":"Persona"}}}))
@@ -1537,7 +1550,9 @@ def test_valid_command_name_with_trailing_punctuation_is_normalized():
     asyncio.run(b.handle_event(_message("/pasear.")))
 
     assert len(b.platform.sent) == 1
-    assert "Uso: !pasear @usuario" in b.platform.sent[0][1]
+    assert "Uso: !pasear." in b.platform.sent[0][1]
+    assert "Responde al mensaje" in b.platform.sent[0][1]
+    assert "@usuario" not in b.platform.sent[0][1]
     assert "No reconozco" not in b.platform.sent[0][1]
 
 
@@ -1776,6 +1791,88 @@ def test_native_anarchy_mention_uid_is_used_as_command_recipient(command):
     )
     assert [target["uid"] for target in targets] == ["real-target-uid"]
     assert [target["uid"] for target in structured] == ["real-target-uid"]
+
+
+def test_reply_target_falls_back_to_exact_room_archive_message_id():
+    b = bot()
+
+    class RoomArchive:
+        def __init__(self):
+            self.calls = []
+
+        async def find_message(self, room_id, message_id):
+            self.calls.append((room_id, message_id))
+            return {
+                "message_id": message_id,
+                "event_type": "chat.message.in",
+                "actor_uid": "quoted-uid",
+                "actor_name": "Persona citada",
+            }
+
+    b.room_archive = RoomArchive()
+    target = asyncio.run(b._resolve_reply_target(
+        "room-1",
+        {"replyMessageId": "quoted-message-id"},
+        "sender-uid",
+    ))
+
+    assert target == {"uid": "quoted-uid", "name": "Persona citada"}
+    assert b.room_archive.calls == [("room-1", "quoted-message-id")]
+    assert b.platform.read_requests == []
+
+
+def test_social_action_uses_archived_reply_author_without_requesting_at_name():
+    b = bot()
+
+    class RoomArchive:
+        async def find_message(self, room_id, message_id):
+            return {
+                "message_id": message_id,
+                "event_type": "chat.message.in",
+                "actor_uid": "quoted-uid",
+                "actor_name": "Persona citada",
+            }
+
+    b.room_archive = RoomArchive()
+    message = {
+        "content": "!acariciar",
+        "messageId": "command-message-id",
+        "replyMessageId": "quoted-message-id",
+        "author": {"uid": "sender-uid", "nickname": "Remitente"},
+        "_stella_social_action": "acariciar",
+        "_stella_reply_only_target": True,
+    }
+    target = asyncio.run(b._resolve_reply_target(
+        "room-1", message, "sender-uid"
+    ))
+    message["_stella_reply_target"] = target
+    asyncio.run(b._social_action(
+        "room-1", "sender-uid", "Remitente", "", message
+    ))
+
+    assert len(b.platform.sent) == 1
+    assert "@Persona citada" in b.platform.sent[0][1]
+    assert "Escribe el @nombre" not in b.platform.sent[0][1]
+    assert b.platform.read_requests == []
+
+
+def test_unresolved_reply_social_action_does_not_ask_for_visible_at_mention():
+    b = bot()
+    message = {
+        "_stella_social_action": "acariciar",
+        "_stella_reply_only_target": True,
+        "_stella_reply_target_unresolved": True,
+        "replyMessageId": "missing-parent",
+    }
+
+    asyncio.run(b._social_action(
+        "room-1", "sender-uid", "Remitente", "", message
+    ))
+
+    assert len(b.platform.sent) == 1
+    assert "@usuario" not in b.platform.sent[0][1]
+    assert "Escribe el @nombre" not in b.platform.sent[0][1]
+    assert "mensaje original" in b.platform.sent[0][1]
 
 
 def test_reply_target_is_resolved_from_reply_event_without_cache_or_render_read_api():
