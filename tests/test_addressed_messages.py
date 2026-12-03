@@ -1818,6 +1818,33 @@ def test_reply_target_is_resolved_from_reply_event_without_cache_or_render_read_
     assert "Uso:" not in b.platform.sent[-1][1]
 
 
+@pytest.mark.parametrize(
+    "reply_field",
+    ["reply", "parentMessage", "replyContext", "messageReply", "referenceMessage"],
+)
+def test_reply_author_in_outer_webhook_envelope_is_resolved_without_lookup(reply_field):
+    b = bot()
+    event = {
+        "type": "message",
+        "threadId": "room-1",
+        reply_field: {
+            "messageId": "quoted-message",
+            "author": {"uid": "quoted-uid", "nickname": "Persona citada"},
+        },
+        "message": {
+            "messageId": "command-message",
+            "content": "!acariciar",
+            "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
+        },
+    }
+
+    asyncio.run(b.handle_event(event))
+
+    assert b.platform.read_requests == []
+    assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
+    assert "Uso:" not in b.platform.sent[-1][1]
+
+
 def test_native_mention_uid_cannot_fill_an_unregistered_visible_name():
     b = bot()
     b.store.get_profile = lambda _uid: None
