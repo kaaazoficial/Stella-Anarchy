@@ -124,16 +124,16 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
     def collect(value: Any, depth: int = 0) -> None:
         if len(items) >= MAX_MENTION_TARGETS or depth > MAX_MENTION_DEPTH:
             return
-        # Some Anarchy webhook variants encode message.mentions as a list of
-        # account UIDs instead of account objects. A scalar is authoritative
-        # only because it came from the signed native mentions field/container;
-        # never apply this conversion to visible @text or reply message IDs.
-        if isinstance(value, (str, int)) and not isinstance(value, bool):
-            uid = str(value).strip()
-            if (
-                uid and uid != "0" and len(uid) <= 160
-                and not (isinstance(value, int) and value <= 0)
-            ):
+        # Numeric scalar UIDs are accepted in native mention arrays. Arbitrary
+        # strings are not: they may be display labels, and must never become
+        # account identities merely because they appear in a mentions field.
+        if isinstance(value, int) and not isinstance(value, bool):
+            if 0 < value and len(str(value)) <= 160:
+                items.append({"uid": str(value)})
+            return
+        if isinstance(value, str):
+            uid = value.strip()
+            if uid.isdigit() and uid.strip("0") and len(uid) <= 160:
                 items.append({"uid": uid})
             return
         if isinstance(value, list):
@@ -427,6 +427,27 @@ def targets_from_message(
         message, store, sender_uid=sender_uid, excluded_uids=excluded_uids
     )
     if native:
+        source_text = recipient_input_text(message, args)
+        labels = visible_mention_labels(source_text)
+        # When Anarchy supplies ordered numeric UIDs without display names,
+        # pair them with visible labels only if the cardinality is identical.
+        # This does not derive UIDs from labels; the native UID list remains the
+        # sole source of account identity.
+        if (
+            labels
+            and len(labels) == len(native)
+            and all(normalize_member_label(item.get("name")) == "usuario" for item in native)
+        ):
+            paired = resolve_visible_mentions(
+                source_text,
+                store,
+                sender_uid=sender_uid,
+                excluded_uids=excluded_uids,
+                structured=native,
+                allow_name_lookup=False,
+            )
+            if paired:
+                return paired
         return native
     if not allow_name_lookup:
         return []
