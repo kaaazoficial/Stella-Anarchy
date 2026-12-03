@@ -2691,6 +2691,23 @@ class StellaBot:
             for item in mention_items
             if self._mention_target_from_object(item)
         })
+        # Record only payload shape (never IDs, nicknames or raw values). This
+        # lets production logs distinguish empty metadata from an unrecognized
+        # Anarchy object schema without exposing member information.
+        raw_mention_entries = (
+            raw_mentions if isinstance(raw_mentions, list)
+            else [raw_mentions] if raw_mentions is not None else []
+        )
+        raw_mention_types = sorted({
+            type(item).__name__ for item in raw_mention_entries[:20]
+        })
+        raw_mention_keys = sorted({
+            _normalized_payload_key(key)
+            for item in raw_mention_entries[:20]
+            if isinstance(item, dict)
+            for key in item
+            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", str(key))
+        })
 
         def finish(
             target: tuple[str, str] | None, resolution_source: str
@@ -2700,6 +2717,9 @@ class StellaBot:
                 command=command_name[:40],
                 mention_field_present="mentions" in message,
                 mention_payload_type=type(raw_mentions).__name__,
+                mention_raw_entry_count=len(raw_mention_entries),
+                mention_raw_entry_types=",".join(raw_mention_types),
+                mention_raw_entry_keys=",".join(raw_mention_keys),
                 mention_item_count=len(mention_items),
                 mention_uid_types=",".join(uid_types),
                 structured_target_count=len(structured),
