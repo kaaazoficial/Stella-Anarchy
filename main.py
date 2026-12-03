@@ -139,6 +139,55 @@ async def _economy_restore_loop(economy_memory: QdrantEconomyMemory) -> None:
             )
 
 
+def _webhook_shutdown_drain_timeout_seconds() -> float:
+    """Return a safe, bounded grace period for accepted webhook work."""
+    try:
+        configured = float(os.getenv("WEBHOOK_SHUTDOWN_DRAIN_SECONDS", "8"))
+    except (TypeError, ValueError, OverflowError):
+        configured = 8.0
+    if configured != configured or configured in (float("inf"), float("-inf")):
+        configured = 8.0
+    return max(0.0, min(20.0, configured))
+
+
+async def _drain_pending_webhook_dispatches(
+    timeout_seconds: float | None = None,
+) -> None:
+    """Let acknowledged webhook events finish before cancelling work at shutdown."""
+    pending = {
+        task for task in _active_event_tasks
+        if not task.done()
+    }
+    if not pending:
+        return
+
+    timeout = (
+        _webhook_shutdown_drain_timeout_seconds()
+        if timeout_seconds is None
+        else max(0.0, min(20.0, float(timeout_seconds)))
+    )
+    completed, unfinished = await asyncio.wait(pending, timeout=timeout)
+    for task in completed:
+        _active_event_tasks.discard(task)
+
+    if completed:
+        log.info(
+            "Graceful shutdown completed %s accepted webhook dispatch(es).",
+            len(completed),
+        )
+    if unfinished:
+        log.warning(
+            "Graceful shutdown grace period expired; cancelling %s webhook dispatch(es) after %.1f seconds.",
+            len(unfinished),
+            timeout,
+        )
+        for task in unfinished:
+            task.cancel()
+        await asyncio.gather(*unfinished, return_exceptions=True)
+        for task in unfinished:
+            _active_event_tasks.discard(task)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     store.initialize()
@@ -182,16 +231,15 @@ async def lifespan(_: FastAPI):
     finally:
         maintenance_task.cancel()
         economy_recovery_task.cancel()
-        pending_dispatches = list(_active_event_tasks)
-        for task in pending_dispatches:
-            task.cancel()
         try:
             await asyncio.gather(
                 maintenance_task,
                 economy_recovery_task,
-                *pending_dispatches,
                 return_exceptions=True,
             )
+            # Do not discard events that already received a 2xx webhook ACK.
+            # Give in-flight work a short bounded grace period before forced cancellation.
+            await _drain_pending_webhook_dispatches()
         finally:
             await bot.close()
             economy_memory.close()
@@ -414,6 +462,11 @@ async def health() -> JSONResponse:
             "database": str(database.get("integrity", "unknown")),
             "anarchy_token_configured": bool(settings.bot_token),
             "webhook_secret_configured": bool(settings.webhook_secret),
+            "webhook_dispatch": {
+                "active": sum(1 for task in _active_event_tasks if not task.done()),
+                "max_pending": MAX_PENDING_WEBHOOK_DISPATCHES,
+                "concurrency": WEBHOOK_DISPATCH_CONCURRENCY,
+            },
             "ai_provider_configured": ai_configured,
             "ai_providers": ai_diagnostics,
             "vector_memory": vector_status,
@@ -464,6 +517,10 @@ async def metrics_endpoint(request: Request):
     ai_core = getattr(bot, "ai_core", None)
     provider_usage = []
     metric_values = dict(METRICS)
+    metric_values["webhook_dispatch_active"] = sum(
+        1 for task in _active_event_tasks if not task.done()
+    )
+    metric_values["webhook_dispatch_capacity"] = MAX_PENDING_WEBHOOK_DISPATCHES
     if ai_core is not None:
         core_metrics = getattr(ai_core, "metrics", {})
         if isinstance(core_metrics, dict):
