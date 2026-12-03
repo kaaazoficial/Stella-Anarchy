@@ -38,7 +38,7 @@ from stella.help import (
 from stella.identity import extract_stella_call, detect_affectionate_expression
 from stella.nexus import interpret_natural_request
 from stella.matching import normalize_command_name, suggest_command
-from stella.mentions import MentionResolver, collect_mention_items, normalize_mention_object, normalize_member_label
+from stella.mentions import MentionResolver, collect_mention_items, mention_payload_shape, normalize_mention_object, normalize_member_label
 from stella.spelling import detect_spanish_spelling_issues
 from stella.anarchy_events import update_voice_room_event, clear_voice_room, format_voice_state
 from stella.text import format_stella_text
@@ -1475,9 +1475,11 @@ class StellaBot:
             if isinstance(source, dict)
         )
         merged_mentions: list[dict[str, Any]] = []
+        raw_mention_shapes: list[str] = []
         seen_mention_keys: set[str] = set()
         for source in mention_sources:
             for _, raw_mentions in _mention_field_entries(source):
+                raw_mention_shapes.append(mention_payload_shape(raw_mentions))
                 for item in self._mention_payload_items(raw_mentions):
                     target = normalize_mention_object(item)
                     if not target:
@@ -1503,6 +1505,7 @@ class StellaBot:
             # Canonical data is kept on message so every command sees the same
             # merged mentions whether Anarchy placed them on message or envelope.
             message_data["mentions"] = merged_mentions[:20]
+            message_data["_stella_mention_payload_shape"] = "|".join(dict.fromkeys(raw_mention_shapes))[:300]
 
         room_id = str(next(
             (
@@ -2910,6 +2913,7 @@ class StellaBot:
             command=command_name or "unknown",
             mention_field_present="mentions" in message,
             mention_payload_type=type(raw_mentions).__name__,
+            mention_payload_shape=str(message.get("_stella_mention_payload_shape") or ""),
             mention_item_count=len(mention_items),
             mention_uid_types=",".join(uid_types),
             structured_target_count=len(structured_targets),
