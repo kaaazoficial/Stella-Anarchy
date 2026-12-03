@@ -2070,3 +2070,58 @@ def test_webhook_cannot_inject_internal_reply_target_uid():
 
     assert len(b.platform.sent) == 1
     assert "Spoofed Target" not in b.platform.sent[0][1]
+
+
+def test_pr137_single_native_uid_fills_anarchy_omitted_nickname_for_decorated_at():
+    b = bot()
+    b.store.get_profile = lambda _uid: None
+    message = {
+        "_stella_command": "acariciar",
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [{"uid": "real-target-uid"}],
+    }
+
+    assert b._mentioned_user(
+        message,
+        content="!acariciar @𐙚 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦",
+    ) == ("real-target-uid", "usuario")
+
+
+def test_pr137_ship_uses_ordered_native_uids_when_both_visible_labels_are_decorated():
+    b = bot()
+    message = {
+        "_stella_command": "ship",
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [
+            {"uid": "native-first-uid", "nickname": "Nombre guardado uno"},
+            {"uid": "native-second-uid", "nickname": "Nombre guardado dos"},
+        ],
+    }
+
+    targets, _source, structured = b._resolve_recipient_candidates(
+        message,
+        "sender-uid",
+        content="!ship @𐙚 𝑷𝒓𝒊𝒎𝒆𝒓𝒐 + @✦ 𝑺𝒆𝒈𝒖𝒏𝒅𝒐",
+        allow_name_fallback=False,
+    )
+
+    assert [item["uid"] for item in structured] == [
+        "native-first-uid", "native-second-uid"
+    ]
+    assert [item["uid"] for item in targets] == [
+        "native-first-uid", "native-second-uid"
+    ]
+
+
+def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
+    b = bot()
+    message = {
+        "_stella_command": "acariciar",
+        "author": {"uid": "sender-uid"},
+        "mentions": ["Nombre visible"],
+    }
+
+    assert b._mentioned_user(
+        message,
+        content="!acariciar @Nombre visible",
+    ) is None
