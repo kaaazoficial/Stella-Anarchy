@@ -131,15 +131,25 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
             if marker in seen:
                 return
             seen.add(marker)
-            if identity_from_object(value):
+            explicit_identity = identity_from_object(value, allow_generic_id=False)
+            if explicit_identity:
                 items.append(value)
                 return
-            for key in _MENTION_WRAPPERS:
-                nested = value.get(key)
-                if isinstance(nested, (dict, list)):
+            nested_values = [
+                value.get(key) for key in _MENTION_WRAPPERS
+                if isinstance(value.get(key), (dict, list))
+            ]
+            if nested_values:
+                for nested in nested_values:
                     collect(nested, depth + 1)
                     if len(items) >= MAX_MENTION_TARGETS:
                         return
+                return
+            # A generic "id" is accepted only at a leaf mention object. If the
+            # object wraps a user/member payload, its own id belongs to wrapper.
+            if identity_from_object(value, allow_generic_id=True):
+                items.append(value)
+                return
         elif isinstance(value, list):
             marker = id(value)
             if marker in seen:
