@@ -2190,8 +2190,19 @@ def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
     native_mentions, expected_uid
 ):
     b = bot()
-    b._social_interactions = {}
     b.store.get_profile = lambda uid: {"uid": uid, "nickname": "Quimera"}
+    resolved_targets = []
+    original_social_action = b._social_action
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        resolved_targets.append(
+            b._mentioned_user({**message, "content": args}, content=args)
+        )
+        await original_social_action(
+            room_id, sender_uid, sender_name, args, message
+        )
+
+    b._social_action = capture_social_action
 
     asyncio.run(b.handle_event({
         "type": "message",
@@ -2204,12 +2215,10 @@ def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
         },
     }))
 
+    assert resolved_targets == [(expected_uid, "Quimera")]
     assert len(b.platform.sent) == 1
     assert "Uso:" not in b.platform.sent[0][1]
-    session = b._social_interactions[("mention-contract-room", "sent-1")]
-    assert session["target_uid"] == expected_uid
-    assert session["target_uid"] != "sender-uid"
-    assert session["target_uid"] != "stella-account"
+    assert "@Quimera" in b.platform.sent[0][1]
 
 
 def test_message_and_reply_ids_never_become_social_command_recipient_uids():
