@@ -263,3 +263,17 @@ def test_bang_wrapped_uid_mention_is_supported():
         store,
         sender_uid="sender-uid",
     ) == {"uid": "known-uid", "name": "Known User"}
+
+
+def test_nested_user_uid_wins_over_generic_wrapper_id():
+    message = {
+        "mentions": [{
+            "id": "mention-record-id",
+            "nickname": "Wrapper",
+            "user": {"uid": "actual-user-uid", "nickname": "Actual User"},
+        }]
+    }
+
+    assert mentions.structured_targets(message) == [
+        {"uid": "actual-user-uid", "name": "Actual User"}
+    ]
