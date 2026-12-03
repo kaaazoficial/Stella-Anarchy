@@ -1689,6 +1689,21 @@ class StellaBot:
             or message_data.get("messageId")
             or message_data.get("message_id")
             or message_data.get("id")
+            # Anarchy has webhook variants that put the message ID in a deeper
+            # data/payload/result envelope while keeping author/content under
+            # its nested "message" object. Scan every parsed envelope for the
+            # explicit message-ID fields so the author cache uses the same ID
+            # that later arrives as replyMessageId.
+            or next(
+                (
+                    container.get(key)
+                    for container in event_containers
+                    for key in ("messageId", "message_id")
+                    if container.get(key) is not None
+                    and str(container.get(key)).strip()
+                ),
+                None,
+            )
         )
         archive_reply_id = (
             message_data.get("replyMessageId")
