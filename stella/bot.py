@@ -2800,66 +2800,13 @@ class StellaBot:
         self, value: Any, sender_uid: str = "", *, allow_sender: bool = False,
         allow_cached_fallback: bool = True,
     ) -> dict[str, str] | None:
-        """Resolve an explicit @label only when it maps to one exact room account.
-
-        This is a compatibility fallback for clients that render @mentions in
-        message text but omit the structured mentions array. It never performs
-        substring, fuzzy, or display-name similarity matching.
-        """
-        raw = "".join(
-            char for char in str(value or "")
-            if unicodedata.category(char) not in {"Cf", "Cc"}
-        ).strip()
-        id_match = re.fullmatch(r"<@!?([A-Za-z0-9_.:-]{1,160})>", raw)
-        if id_match:
-            target_uid = id_match.group(1)
-            if target_uid in self._stella_identity_ids():
-                return None
-            if not allow_sender and target_uid == str(sender_uid or "").strip():
-                return None
-            getter = getattr(getattr(self, "store", None), "get_profile", None)
-            profile = None
-            if callable(getter):
-                try:
-                    profile = getter(target_uid)
-                except Exception:
-                    profile = None
-            target_name = (
-                profile.get("nickname") or profile.get("displayName") or profile.get("name")
-                if isinstance(profile, dict) else ""
-            )
-            return {"uid": target_uid, "name": str(target_name or target_uid)[:80]}
-
-        if not raw.startswith("@") or not allow_cached_fallback:
-            return None
-        visible = raw[1:].strip().strip(".,;:!?¡¿()[]{}")
-        if not visible:
-            return None
-        finder = getattr(getattr(self, "store", None), "find_user_by_normalized_nickname", None)
-        if not callable(finder):
-            return None
-        try:
-            matches = finder(visible)
-        except Exception as exc:
-            log.debug("Exact @mention lookup failed (%s).", type(exc).__name__)
-            return None
-        unique: dict[str, dict[str, str]] = {}
-        for candidate in matches or []:
-            if not isinstance(candidate, dict):
-                continue
-            target_uid = str(candidate.get("uid") or "").strip()
-            if (
-                not target_uid
-                or target_uid in self._stella_identity_ids()
-                or (not allow_sender and target_uid == str(sender_uid or "").strip())
-            ):
-                continue
-            target_name = str(
-                candidate.get("nickname") or candidate.get("displayName")
-                or candidate.get("name") or visible
-            ).strip()[:80]
-            unique[target_uid] = {"uid": target_uid, "name": target_name or visible[:80]}
-        return next(iter(unique.values())) if len(unique) == 1 else None
+        """Compatibility wrapper around the shared exact @label resolver."""
+        return self._mention_resolver()._resolve_visible_mention(
+            value,
+            sender_uid,
+            allow_sender=allow_sender,
+            allow_cached_fallback=allow_cached_fallback,
+        )
 
     def _resolve_visible_mentions_in_text(
         self,
@@ -2868,104 +2815,18 @@ class StellaBot:
         *,
         allow_sender: bool = False,
         structured_targets: list[dict[str, str]] | None = None,
+        native_labels: list[str] | None = None,
         allow_cached_fallback: bool = True,
     ) -> list[dict[str, str]]:
-        """Resolve visible @labels against the event's UIDs or exact known profiles.
-
-        Structured Anarchy mention identities always take priority. A visible label
-        can select one item from a multi-mention event, but can never redirect it to
-        a different cached account. Without structured metadata, only a complete,
-        unique nickname match from an account already known to Stella is accepted.
-        """
-        text = "".join(
-            char for char in str(content or "")
-            if unicodedata.category(char) not in {"Cf", "Cc"} or char.isspace()
+        """Resolve every visible target through the shared Anarchy mention resolver."""
+        return self._mention_resolver().resolve_visible_mentions(
+            content,
+            sender_uid,
+            allow_sender=allow_sender,
+            structured_targets=structured_targets,
+            native_labels=native_labels,
+            allow_cached_fallback=allow_cached_fallback,
         )
-        starts: list[int] = []
-        for index, char in enumerate(text):
-            if char != "@":
-                continue
-            if index and (text[index - 1].isalnum() or text[index - 1] in {"_", "@"}):
-                continue
-            starts.append(index)
-
-        structured = [
-            target for target in (structured_targets or [])
-            if isinstance(target, dict) and str(target.get("uid") or "").strip()
-        ]
-        resolved: dict[str, dict[str, str]] = {}
-        finder = getattr(
-            getattr(self, "store", None),
-            "find_user_by_normalized_nickname",
-            None,
-        )
-        for position, start in enumerate(starts):
-            end = starts[position + 1] if position + 1 < len(starts) else len(text)
-            segment = text[start + 1:end]
-            for delimiter in ("+", "|", ",", ";", "\\n", "<", ">"):
-                if delimiter in segment:
-                    segment = segment.split(delimiter, 1)[0]
-            words = segment.split()
-            if not words:
-                continue
-
-            for count in range(len(words), 0, -1):
-                label = " ".join(words[:count]).strip(" \\t.,;:!?¡¿()[]{}")
-                if not label:
-                    continue
-                normalized = self._normalize_member_label(label)
-                if not normalized:
-                    continue
-
-                if structured:
-                    matches = [
-                        target for target in structured
-                        if normalized in {
-                            self._normalize_member_label(target.get("name")),
-                            self._normalize_member_label(target.get("uid")),
-                        }
-                        and (
-                            allow_sender
-                            or str(target.get("uid") or "").strip() != str(sender_uid or "").strip()
-                        )
-                        and str(target.get("uid") or "").strip() not in self._stella_identity_ids()
-                    ]
-                    if len(matches) == 1:
-                        target = matches[0]
-                        resolved[str(target["uid"])] = {
-                            "uid": str(target["uid"]),
-                            "name": str(target.get("name") or label)[:80],
-                        }
-                        break
-                    if len(matches) > 1:
-                        break
-                    # Keep trying shorter prefixes so "@Jose Antonio 1000"
-                    # can match the structured nickname "Jose Antonio".
-                    # Do not query the local profile cache when event metadata
-                    # exists but the label did not match any structured UID.
-                    continue
-
-                target = self._resolve_visible_mention(
-                    "@" + label,
-                    sender_uid,
-                    allow_sender=allow_sender,
-                    allow_cached_fallback=allow_cached_fallback,
-                )
-                if target:
-                    resolved[target["uid"]] = target
-                    break
-
-                # Ambiguous exact nicknames must not fall back to a shorter
-                # member name that is merely a prefix of the intended label.
-                if callable(finder):
-                    try:
-                        matches = finder(label)
-                    except Exception:
-                        matches = []
-                    if len(matches or []) > 1:
-                        break
-
-        return list(resolved.values())[:20]
 
     def _mentioned_user(
         self,
@@ -2973,7 +2834,7 @@ class StellaBot:
         *,
         content: Any | None = None,
     ) -> tuple[str, str] | None:
-        """Resolve one recipient from explicit args, a verified reply, or one UID."""
+        """Return one resolved recipient; all commands share the same precedence chain."""
         author = next(
             (
                 message.get(key) for key in ("author", "sender", "user", "member")
@@ -2981,113 +2842,95 @@ class StellaBot:
             ),
             {},
         )
-        sender_uid = str(author.get("uid") or "").strip()
+        author_identity = normalize_mention_object(author) or {}
+        sender_uid = str(
+            author_identity.get("uid")
+            or message.get("uid") or message.get("userId") or message.get("user_id") or ""
+        ).strip()
 
         reply_target = message.get("_stella_reply_target")
         if message.get("_stella_reply_only_target") and isinstance(reply_target, dict):
-            target_uid = str(reply_target.get("uid") or "").strip()
-            target_name = str(reply_target.get("name") or target_uid).strip()
-            if target_uid and target_uid not in self._stella_identity_ids():
-                return target_uid, target_name[:80]
+            verified = normalize_mention_object(reply_target)
+            if verified and verified.get("uid") and verified["uid"] not in self._stella_identity_ids():
+                target = (verified["uid"], verified.get("name") or verified["uid"])
+                audit_event(
+                    "chat.recipient.resolution",
+                    command=str(message.get("_stella_resolving_command") or message.get("_stella_command") or "unknown")[:40],
+                    mention_field_present="mentions" in message,
+                    mention_payload_type=type(message.get("mentions")).__name__,
+                    mention_item_count=len(self._mention_payload_items(message.get("mentions"))),
+                    structured_target_count=len(self._structured_mention_targets(message, sender_uid)),
+                    visible_at_count=str(content if content is not None else message.get("content") or "").count("@"),
+                    visible_target_count=0,
+                    strict_uid_required=True,
+                    outcome="resolved",
+                    source="reply_only_target",
+                )
+                return target
 
-        structured_targets = self._structured_mention_targets(message, sender_uid)
+        command_name = str(
+            message.get("_stella_resolving_command")
+            or message.get("_stella_command")
+            or message.get("_stella_social_action")
+            or ""
+        ).casefold().strip()
+        uid_required_commands = {
+            "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
+            "quitarpuntos", "quitarbanco", "apostar", "advertir", "warn",
+        }
+        strict_uid = command_name in uid_required_commands
         source_text = (
-            str(content)
-            if content is not None
-            else str(message.get("content") or message.get("text") or "")
+            str(content) if content is not None
+            else str(message.get("content") or message.get("text") or message.get("body") or "")
         )
-        explicit_address = "@" in source_text
-        visible_targets = self._resolve_visible_mentions_in_text(
-            source_text,
+        resolver = self._mention_resolver()
+        structured_targets = resolver.structured_targets(message, sender_uid)
+        native_labels = resolver.native_labels(message) if not strict_uid else []
+        allow_cached = (
+            not strict_uid
+            and "mentions" not in message
+        )
+        targets, resolution_source = resolver.resolve_recipients(
+            message,
             sender_uid,
-            structured_targets=structured_targets,
-            allow_cached_fallback=not structured_targets,
+            content=source_text,
+            reply_target=reply_target if isinstance(reply_target, dict) else None,
+            reply_references=self._reply_reference_objects(message),
+            allow_cached_fallback=allow_cached,
+            allow_native_name_fallback=not strict_uid,
+            multiple=False,
         )
-
-        def finish(
-            target: tuple[str, str] | None, resolution_source: str
-        ) -> tuple[str, str] | None:
-            raw_mentions = message.get("mentions")
-            mention_items = self._mention_payload_items(raw_mentions)
-            uid_types = sorted({
-                type(item.get("uid")).__name__
-                for item in mention_items
-                if item.get("uid") is not None
-            })
-            command_name = (
-                message.get("_stella_resolving_command")
-                or message.get("_stella_social_action")
-                or message.get("_stella_command")
-                or "unknown"
-            )
-            # Never log a member UID, nickname, or message content here. These
-            # aggregate fields let production logs distinguish missing metadata
-            # from an unmatchable display label for every recipient command.
-            audit_event(
-                "chat.recipient.resolution",
-                command=str(command_name).casefold()[:40],
-                mention_field_present="mentions" in message,
-                mention_payload_type=type(raw_mentions).__name__,
-                mention_item_count=len(mention_items),
-                mention_uid_types=",".join(uid_types),
-                structured_target_count=len(structured_targets),
-                visible_at_count=source_text.count("@"),
-                visible_target_count=len(visible_targets),
-                outcome="resolved" if target else "unresolved",
-                source=resolution_source,
-            )
-            return target
-        if len(visible_targets) == 1:
-            target = visible_targets[0]
-            return finish((target["uid"], target["name"][:80]), "visible_label")
-        # Trust Anarchy's sole real UID when one visible @label is present,
-        # even if the nickname contains decorative Unicode the text matcher cannot parse.
-        if (
-            len(structured_targets) == 1
-            and source_text.count("@") == 1
-            and self._normalize_member_label(structured_targets[0].get("name")) == "usuario"
-        ):
-            # Some Anarchy payloads include the UID but omit nickname. Only in
-            # that case may the sole structured UID fill the missing display name.
-            target = structured_targets[0]
-            return finish((target["uid"], target["name"][:80]), "single_uid_without_nickname")
-        if len(visible_targets) > 1:
-            return finish(None, "ambiguous_visible_targets")
-        # A verified reply author can resolve an unverified typed @label:
-        # the quote is an explicit account reference, while the display text
-        # alone is not. Without a verified reply, keep the command fail-closed.
-        if isinstance(reply_target, dict):
-            target_uid = str(reply_target.get("uid") or "").strip()
-            target_name = str(reply_target.get("name") or target_uid).strip()
-            if target_uid and target_uid not in self._stella_identity_ids():
-                return finish((target_uid, target_name[:80]), "verified_reply")
-        if explicit_address:
-            return finish(None, "explicit_mention_unmatched")
-
-        for reference in self._reply_reference_objects(message):
-            reference_author = (
-                reference.get("author") or reference.get("sender")
-                or reference.get("user") or reference.get("member")
-            )
-            target = self._mention_target_from_object(reference_author or reference)
-            if target and target["uid"] not in self._stella_identity_ids():
-                return finish((target["uid"], target["name"][:80]), "reply_reference")
-
-        if len(structured_targets) == 1:
-            target = structured_targets[0]
-            return finish((target["uid"], target["name"][:80]), "single_structured_target")
-        # A single target is required by all commands that call this helper.
-        # More than one UID without an explicit selection is ambiguous.
-        return finish(None, "no_unambiguous_target")
+        target = targets[0] if len(targets) == 1 else None
+        raw_mentions = message.get("mentions")
+        mention_items = self._mention_payload_items(raw_mentions)
+        uid_types = sorted({
+            "string" if isinstance(item.get("uid"), str)
+            else "integer" if isinstance(item.get("uid"), int)
+            else "missing"
+            for item in mention_items
+        })
+        audit_event(
+            "chat.recipient.resolution",
+            command=command_name or "unknown",
+            mention_field_present="mentions" in message,
+            mention_payload_type=type(raw_mentions).__name__,
+            mention_item_count=len(mention_items),
+            mention_uid_types=",".join(uid_types),
+            structured_target_count=len(structured_targets),
+            native_name_count=len(native_labels),
+            visible_at_count=source_text.count("@"),
+            visible_target_count=len(targets),
+            strict_uid_required=strict_uid,
+            outcome="resolved" if target else "unresolved",
+            source=resolution_source,
+        )
+        if not target:
+            return None
+        return target["uid"], target["name"][:80]
 
     @staticmethod
     def _normalize_member_label(value: Any) -> str:
-        normalized = unicodedata.normalize("NFKD", str(value or "")).casefold()
-        normalized = "".join(
-            char for char in normalized
-            if unicodedata.category(char) not in {"Mn", "Cf", "Cc"}
-        )
-        return "".join(char for char in normalized if char.isalnum())
+        return normalize_member_label(value)
 
     async def _playlist(self, room_id, uid, name, args, message):
         action, _, rest = args.partition(" ")
