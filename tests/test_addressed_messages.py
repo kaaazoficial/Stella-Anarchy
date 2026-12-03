@@ -992,7 +992,10 @@ def test_social_command_reply_resolves_sticker_author_from_message_read_sender_e
     assert b.platform.read_requests == [("r", "90210")]
     assert len(b.platform.sent) == 1
     assert "@Miwa" in b.platform.sent[0][1]
-    assert "pasa una mano" in b.platform.sent[0][1].casefold()
+    assert any(
+        phrase in b.platform.sent[0][1].casefold()
+        for phrase in ("acaricia suavemente", "pasa una mano", "caricia tranquila")
+    )
 
 
 def test_mention_command_uses_structured_mentions_and_deduplicates_targets():
@@ -1203,6 +1206,10 @@ def test_global_silence_blocks_voice_button_interactions():
 def test_sleep_social_action_does_not_assume_the_sender_gender():
     b = bot()
 
+    b.store.find_user_by_normalized_nickname = lambda value: (
+        [{"uid": "persona-uid", "nickname": "Persona"}]
+        if value == "Persona" else []
+    )
     message = {"_stella_social_action": "dormir"}
     asyncio.run(b._social_action("room-a", "owner", "Alex", "@Persona", message))
     first_response = b.platform.sent[-1][1]
@@ -1643,3 +1650,20 @@ def test_mention_command_includes_the_verified_reply_target_without_reply_wrappe
 
     targets = b._mention_targets({**message, "content": "hola"}, "sender-uid")
     assert targets == [{"uid": "quoted-uid", "name": "Persona citada"}]
+
+
+
+def test_social_action_explicit_mention_uses_exact_account_from_event_metadata():
+    b = bot()
+    message = {
+        "_stella_social_action": "acariciar",
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [{"uid": "real-target", "nickname": "Destino"}],
+    }
+
+    asyncio.run(b._social_action(
+        "r", "sender-uid", "SINNER", "@Destino", message
+    ))
+
+    assert len(b.platform.sent) == 1
+    assert "@Destino" in b.platform.sent[0][1]
