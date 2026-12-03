@@ -1677,11 +1677,11 @@ def test_real_anarchy_mention_targets_decorated_account_for_recipient_commands(
     command,
 ):
     b = bot()
-    decorated_name = "𐙚 ! 𝟐𝟐𝟐 ⋅ ( 𝐂𝐇𝐀𝐎-𝐘𝐈 )"
+    decorated_name = "𓆩 ! 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦"
     message = {
         "messageId": "command-message",
         "content": f"!{command} @{decorated_name}",
-        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
     }
     event = {
         "type": "message",
@@ -1712,11 +1712,11 @@ def test_reply_target_is_resolved_from_a_recent_message_without_render_read_api(
         "message": {
             "messageId": "90210",
             "content": "Hola, ¿cómo estás?",
-            "author": {"uid": "quoted-uid", "nickname": "Miwa"},
+            "author": {"uid": "quoted-uid", "nickname": "Persona citada"},
         },
     }))
 
-    assert b._reply_author_cache[("room-1", "90210")][1:] == ("quoted-uid", "Miwa")
+    assert b._reply_author_cache[("room-1", "90210")][1:] == ("quoted-uid", "Persona citada")
 
     asyncio.run(b.handle_event({
         "type": "message",
@@ -1725,11 +1725,11 @@ def test_reply_target_is_resolved_from_a_recent_message_without_render_read_api(
             "messageId": "90211",
             "replyMessageId": "90210",
             "content": "!acariciar",
-            "author": {"uid": "sender-uid", "nickname": "SINNER"},
+            "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         },
     }))
 
-    assert any("@Miwa" in sent[1] for sent in b.platform.sent)
+    assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
 
 
@@ -1754,7 +1754,7 @@ def test_single_structured_mention_uid_can_fill_an_omitted_anarchy_nickname():
     b = bot()
     b.store.get_profile = lambda _uid: None
     message = {
-        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         "mentions": [{"uid": "actual-uid"}],
     }
 
@@ -1767,7 +1767,7 @@ def test_single_structured_mention_uid_can_fill_an_omitted_anarchy_nickname():
 def test_structured_mention_with_a_different_known_nickname_is_not_selected():
     b = bot()
     message = {
-        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         "mentions": [{"uid": "actual-uid", "nickname": "OtraPersona"}],
     }
 
