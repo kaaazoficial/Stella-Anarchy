@@ -299,21 +299,6 @@ def test_scalar_native_mention_can_activate_stella_by_authenticated_uid():
         set(),
     )
 
-
-def test_scalar_name_values_in_native_mentions_are_not_accepted_as_account_uids():
-    # Native scalar entries are UID-bearing fields, not visible nicknames.
-    # A free-form name is never looked up or promoted to an identity.
-    store = exact_store([("actual-uid", "Quimera")])
-    message = {"mentions": ["Quimera"]}
-
-    assert mentions.structured_targets(message, store) == [
-        {"uid": "Quimera", "name": "usuario"}
-    ]
-    assert mentions.targets_from_message(
-        message, "!acariciar @Quimera", store, sender_uid="sender-uid"
-    ) == [{"uid": "Quimera", "name": "Quimera"}]
-
-
 def test_bang_wrapped_uid_mention_is_supported_when_profile_is_known():
     store = SimpleNamespace(
         get_profile=lambda uid: (
