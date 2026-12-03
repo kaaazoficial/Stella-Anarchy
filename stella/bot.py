@@ -55,9 +55,13 @@ def _normalized_payload_key(value: Any) -> str:
 
 _MENTION_FIELD_KEYS = frozenset({"mentions"})
 _REPLY_METADATA_KEYS = frozenset({
-    "replymessage", "replyto", "replytomessage", "replymessageid",
+    # Reply references can be attached either to the message object or to an
+    # outer webhook envelope. Keep every known wrapper name so its embedded
+    # author UID is not discarded before command dispatch.
+    "reply", "replymessage", "replyto", "replytomessage", "replymessageid",
     "replytomessageid", "referencedmessageid", "referencedmessage",
-    "quotedmessageid", "quotedmessage", "parentmessageid",
+    "quotedmessageid", "quotedmessage", "parentmessage", "parentmessageid",
+    "replycontext", "messagereply", "referencemessage",
     "replytoid", "replyid", "replyauthor", "replyuser", "replysender",
     "replytouser", "replytoauthor", "quotedauthor", "quoteduser",
     "parentauthor", "parentuser", "reference", "messagereference",
@@ -2552,6 +2556,11 @@ class StellaBot:
             return target
 
         if has_reference:
+            reply_fields = sorted({
+                _normalized_payload_key(key)
+                for key in message
+                if _normalized_payload_key(key) in _REPLY_METADATA_KEYS
+            })[:24]
             audit_event(
                 "chat.reply_target.resolution",
                 room_id=str(room_id),
@@ -2560,6 +2569,7 @@ class StellaBot:
                 source="reply_author_not_in_event",
                 lookup_attempted=False,
                 embedded_author_present=bool(embedded),
+                reply_context_fields=reply_fields,
             )
         return None
     def _resolve_visible_mention(
