@@ -369,8 +369,6 @@ def resolve_visible_mentions(
             ):
                 target = native[index]
                 resolved[str(target["uid"])] = dict(target)
-            elif len(labels) == 1 and len(native) == 1:
-                resolved[str(native[0]["uid"])] = dict(native[0])
             # Never redirect a structured Anarchy mention to a different cached profile.
             continue
 
