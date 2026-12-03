@@ -121,36 +121,36 @@ def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monk
         fields for event, fields in events if event == "chat.reply_target.resolution"
     )
     assert diagnostic["outcome"] == "unresolved"
-    assert diagnostic["source"] == "opaque_reply_id"
+    assert diagnostic["source"] == "reply_author_not_in_event"
+    assert diagnostic["lookup_attempted"] is False
     rendered = repr(diagnostic)
     assert "opaque-message-ref-12345" not in rendered
     assert "requester-7" not in rendered
     assert "stella-bot" not in rendered
 
 
-def test_reply_target_reads_numeric_message_id_and_anarchy_author_shape():
+def test_reply_target_does_not_read_anarchy_when_event_has_only_message_id():
     bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    calls = []
 
-    async def get_message(_room, message_id):
-        assert message_id == "12345"
-        return {
-            "message": {
-                "author": {"uid": "member-api", "nickname": "API Sender"}
-            }
-        }
+    async def forbidden_read(*args):
+        calls.append(args)
+        raise AssertionError("reply recipient resolution must not call Anarchy")
 
-    bot.platform.get_message = get_message
+    bot.platform = SimpleNamespace(
+        identity={"uid": "stella-bot"},
+        get_message=forbidden_read,
+        get_message_result=forbidden_read,
+    )
 
     async def scenario():
         target = await bot._resolve_reply_target(
-            "room-1",
-            {"replyMessageId": "12345"},
-            "requester-7",
+            "room-1", {"replyMessageId": "12345"}, "requester-7"
         )
-        assert target == {"uid": "member-api", "name": "API Sender"}
+        assert target is None
 
     asyncio.run(scenario())
+    assert calls == []
 
 
 def test_reply_wrapper_numeric_message_id_is_lookup_only_not_a_user_uid():
@@ -173,7 +173,7 @@ def test_reply_wrapper_numeric_message_id_is_lookup_only_not_a_user_uid():
         assert target is None
 
     asyncio.run(scenario())
-    assert calls == [("room-1", "12345")]
+    assert calls == []
 
 
 def test_reply_wrapper_opaque_message_id_is_not_treated_as_author_uid():
