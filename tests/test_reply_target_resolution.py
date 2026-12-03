@@ -136,7 +136,7 @@ def test_reply_target_reads_numeric_message_id_and_anarchy_author_shape():
         assert message_id == "12345"
         return {
             "message": {
-                "sender": {"userID": "member-api", "displayName": "API Sender"}
+                "author": {"uid": "member-api", "nickname": "API Sender"}
             }
         }
 
