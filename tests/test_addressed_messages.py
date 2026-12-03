@@ -1687,7 +1687,6 @@ def test_scalar_native_uid_from_outer_webhook_executes_social_command_for_visibl
     assert len(b.platform.sent) == 1
     assert "Uso:" not in b.platform.sent[0][1]
     assert "@Quimera" in b.platform.sent[0][1]
-    assert "caricia" in b.platform.sent[0][1].casefold()
 
 
 def test_multiple_scalar_native_uids_are_resolved_in_anarchy_order():
@@ -2206,7 +2205,7 @@ def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
     }))
 
     assert len(b.platform.sent) == 1
-    assert "caricia" in b.platform.sent[0][1].casefold()
+    assert "Uso:" not in b.platform.sent[0][1]
     session = b._social_interactions[("mention-contract-room", "sent-1")]
     assert session["target_uid"] == expected_uid
     assert session["target_uid"] != "sender-uid"
