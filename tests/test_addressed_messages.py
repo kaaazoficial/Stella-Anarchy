@@ -84,6 +84,8 @@ def bot():
     return value
 
 def test_public_and_admin_help_use_reply_first_target_instructions():
+    from stella.help import build_commands_help_text, build_admin_commands_help_text
+
     public_help = build_commands_help_text("!")
     admin_help = build_admin_commands_help_text("!")
 
