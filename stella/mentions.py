@@ -1,11 +1,8 @@
-"""Canonical Anarchy mention and recipient resolution.
+"""Single UID-first mention and recipient resolver for Anarchy.
 
-The flow intentionally mirrors Katheryne:
-1. Use the UID supplied by Anarchy's structured mentions field.
-2. If it is absent, resolve a visible @nickname by exact profile match.
-3. For replies, resolve the quoted message's author UID separately.
-
-A message ID is never treated as a user UID.
+Structured account mentions take priority, exact visible profile matches form
+the compatibility path, and replies resolve the quoted author's UID separately.
+A message ID is only a lookup key and is never a recipient identity.
 """
 from __future__ import annotations
 
@@ -398,6 +395,17 @@ def resolve_visible_mentions(
         ):
             target = structured_targets[0]
             resolved[str(target["uid"])] = dict(target)
+
+    # When Anarchy omits every nickname but provides one verified UID per
+    # visible @ slot, preserve the platform's mention order as the mapping.
+    # Do not do this for partial lists or for mismatched named identities.
+    if (
+        not resolved
+        and len(labels) > 1
+        and len(labels) == len(structured_targets)
+        and all(normalize_member_label(item.get("name")) == "usuario" for item in structured_targets)
+    ):
+        return [dict(item) for item in structured_targets[:MAX_MENTION_TARGETS]]
 
     return list(resolved.values())[:MAX_MENTION_TARGETS]
 
