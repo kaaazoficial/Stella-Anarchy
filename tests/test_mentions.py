@@ -227,3 +227,23 @@ def test_message_read_response_returns_author_uid_not_message_id():
     assert mentions.author_from_message_record(record) == {
         "uid": "target-uid", "name": "Target"
     }
+
+
+def test_multiple_uid_only_structured_mentions_keep_anarchy_order():
+    store = exact_store()
+    message = {
+        "mentions": [
+            {"uid": "first-uid"},
+            {"uid": "second-uid"},
+        ]
+    }
+
+    assert mentions.targets_from_message(
+        message,
+        "!ship @Decorated One + @Decorated Two",
+        store,
+        sender_uid="sender-uid",
+    ) == [
+        {"uid": "first-uid", "name": "usuario"},
+        {"uid": "second-uid", "name": "usuario"},
+    ]
