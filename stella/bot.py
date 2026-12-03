@@ -1381,7 +1381,6 @@ class StellaBot:
     def _mention_payload_items(raw: Any) -> list[dict[str, Any]]:
         """Unwrap bounded Anarchy mention payloads without treating labels as IDs."""
         items: list[dict[str, Any]] = []
-        uid_keys = ("uid", "userId", "user_id", "id")
         nested_keys = (
             "users", "mentions", "items", "user", "member",
             "account", "participant", "data",
@@ -2514,6 +2513,7 @@ class StellaBot:
             if not remainder or remainder[0].isspace():
                 command = "regalarpuntos"
                 args = remainder.strip()
+        message["_stella_command"] = command
 
         # Restrict the complete economy command family to every room except 191.
         # This runs before reply-target resolution or any balance/store operation.
