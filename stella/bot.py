@@ -1407,7 +1407,11 @@ class StellaBot:
         )
         if visible:
             return visible
-        if len(structured) == 1 and content.count("@") == 1:
+        if (
+            len(structured) == 1
+            and content.count("@") == 1
+            and self._normalize_member_label(structured[0].get("name")) == "usuario"
+        ):
             return structured
         if structured and content.count("@") == len(structured):
             return structured[:20]
@@ -3056,7 +3060,13 @@ class StellaBot:
             return target["uid"], target["name"][:80]
         # Trust Anarchy's sole real UID when one visible @label is present,
         # even if the nickname contains decorative Unicode the text matcher cannot parse.
-        if len(structured_targets) == 1 and source_text.count("@") == 1:
+        if (
+            len(structured_targets) == 1
+            and source_text.count("@") == 1
+            and self._normalize_member_label(structured_targets[0].get("name")) == "usuario"
+        ):
+            # Some Anarchy payloads include the UID but omit nickname. Only in
+            # that case may the sole structured UID fill the missing display name.
             target = structured_targets[0]
             return target["uid"], target["name"][:80]
         if len(visible_targets) > 1:
@@ -4748,7 +4758,11 @@ class StellaBot:
                 ]
                 if len(matches) == 1:
                     return {"uid": str(matches[0]["uid"]), "name": visible}
-                if len(explicit_mentions) == 1 and clean_args.count("@") == 1:
+                if (
+                    len(explicit_mentions) == 1
+                    and clean_args.count("@") == 1
+                    and self._normalize_member_label(explicit_mentions[0].get("name")) == "usuario"
+                ):
                     target = explicit_mentions[0]
                     return {"uid": str(target["uid"]), "name": str(target["name"])}
                 # Some Anarchy clients send a visible @nickname without the
