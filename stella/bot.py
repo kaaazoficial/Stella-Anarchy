@@ -2895,10 +2895,13 @@ class StellaBot:
                             "name": str(target.get("name") or label)[:80],
                         }
                         break
-                    if len(matches) > 1 or structured:
-                        # Do not let a stale cached nickname override an
-                        # authoritative but non-matching Anarchy mention.
+                    if len(matches) > 1:
                         break
+                    # Keep trying shorter prefixes so "@Jose Antonio 1000"
+                    # can match the structured nickname "Jose Antonio".
+                    # Do not query the local profile cache when event metadata
+                    # exists but the label did not match any structured UID.
+                    continue
 
                 target = self._resolve_visible_mention(
                     "@" + label,
@@ -2961,19 +2964,16 @@ class StellaBot:
             return target["uid"], target["name"][:80]
         if len(visible_targets) > 1:
             return None
-        # An explicit but unresolvable @label is not permission to pick a
-        # different mention or the author of a replied-to message.
-        if explicit_address:
-            return None
-
-        # When the command is a reply without an explicit @label, the quoted
-        # author is the intended recipient. Do not let incidental mentions
-        # in the same webhook override that choice.
+        # A verified reply author can resolve an unverified typed @label:
+        # the quote is an explicit account reference, while the display text
+        # alone is not. Without a verified reply, keep the command fail-closed.
         if isinstance(reply_target, dict):
             target_uid = str(reply_target.get("uid") or "").strip()
             target_name = str(reply_target.get("name") or target_uid).strip()
             if target_uid and target_uid not in self._stella_identity_ids():
                 return target_uid, target_name[:80]
+        if explicit_address:
+            return None
 
         for reference in self._reply_reference_objects(message):
             reference_author = (
@@ -3708,7 +3708,7 @@ class StellaBot:
                     str(internal_target[1] or internal_target[0]).strip()[:80],
                 )
             else:
-                target = self._mentioned_user(message, content=clean_args)
+                target = self._mentioned_user({**message, "content": clean_args})
         amount_match = re.search(
             r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean_args,
@@ -3984,7 +3984,19 @@ class StellaBot:
         if target[0] == uid:
             await self._reply(room_id, "No puedes enviarte un regalo a ti mismo.", message)
             return
-        message_text = re.sub(r"@[^ ]+", "", args).strip()[:160]
+        message_text = str(args or "").strip()
+        if message_text.startswith("@"):
+            prefix_words = message_text[1:].split()
+            for count in range(len(prefix_words), 0, -1):
+                label = " ".join(prefix_words[:count])
+                matched = self._mentioned_user({
+                    **message,
+                    "content": "@" + label,
+                })
+                if matched and matched[0] == target[0]:
+                    message_text = " ".join(prefix_words[count:]).strip()
+                    break
+        message_text = message_text[:160]
         operation_id = str(message.get("_stella_event_id") or "").strip() or None
         status, balance = await asyncio.to_thread(
             self.store.send_gift,
@@ -4057,19 +4069,21 @@ class StellaBot:
         await self._reply(room_id, chr(10).join(lines), message)
 
     async def _social_action(self, room_id, uid, name, args, message):
-        mentioned = self._mentioned_user({**message, "content": str(args or "")})
-        if not mentioned or mentioned[0] == uid:
-            await self._reply(
-                room_id,
-                f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario. "
-                "Usa una mención real de Anarchy o responde al mensaje de esa persona.",
-                message,
-            )
-            return
-        target = "@" + mentioned[1]
-
         action = str(message.get("_stella_social_action") or "").casefold()
         action = SOCIAL_ACTION_COMMANDS.get(action, action)
+        mentioned = self._mentioned_user({**message, "content": str(args or "")})
+        if not mentioned or mentioned[0] == uid:
+            # Intimate/counter interactions must not publish a prompt, public
+            # response or target hint unless Anarchy supplied a verified UID.
+            if action not in CONSENT_REQUIRED_SOCIAL_ACTIONS and action not in SOCIAL_COUNTER_ACTIONS:
+                await self._reply(
+                    room_id,
+                    f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario. "
+                    "Usa una mención real de Anarchy o responde al mensaje de esa persona.",
+                    message,
+                )
+            return
+        target = "@" + mentioned[1]
         responses = {
             "abrazo": (
                 "✨ {name} rodea a {target} con un abrazo cálido.",
@@ -5001,7 +5015,13 @@ class StellaBot:
             await self._reply(room_id, "Solo el equipo administrativo puede consultar advertencias.", message)
             return
         target = self._mentioned_user({**message, "content": str(args or "")})
-        target_uid = target[0] if target else args.strip().lstrip("@")
+        target_uid = target[0] if target else ""
+        if not target_uid and str(args or "").strip():
+            candidate_uid = str(args).strip()
+            getter = getattr(self.store, "get_profile", None)
+            profile = getter(candidate_uid) if callable(getter) else None
+            if isinstance(profile, dict) and str(profile.get("uid") or "") == candidate_uid:
+                target_uid = candidate_uid
         records = self.store.warnings(room_id, target_uid or None)
         if not records:
             await self._reply(room_id, "No hay advertencias registradas para esa consulta.", message)
