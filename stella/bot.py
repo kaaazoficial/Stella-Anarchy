@@ -2956,10 +2956,31 @@ class StellaBot:
             audit_resolution("unresolved", "read_endpoint_unavailable")
             return None
 
+        detailed_reader = getattr(self.platform, "get_message_result", None)
+        last_read_reason = "author_missing"
+        last_read_status: int | None = None
+        last_read_error_code: str | None = None
+        last_response_keys: list[str] = []
         for reply_id in numeric_ids:
             try:
-                quoted = await reader(room_id, reply_id)
+                if callable(detailed_reader):
+                    read_result = await detailed_reader(room_id, reply_id)
+                    quoted = (
+                        read_result.get("message")
+                        if isinstance(read_result, dict) else None
+                    )
+                    if isinstance(read_result, dict):
+                        last_read_reason = str(read_result.get("reason") or "unknown")
+                        last_read_status = read_result.get("status")
+                        last_read_error_code = read_result.get("error_code")
+                        last_response_keys = [
+                            str(key) for key in read_result.get("response_keys", [])[:24]
+                        ]
+                else:
+                    quoted = await reader(room_id, reply_id)
+                    last_read_reason = "legacy_reader"
             except Exception as exc:
+                last_read_reason = "reader_exception"
                 log.debug("Could not resolve replied-to author (%s).", type(exc).__name__)
                 continue
             if not isinstance(quoted, dict):
@@ -2981,6 +3002,15 @@ class StellaBot:
                         audit_resolution("resolved", "message_read_api", lookup_attempted=True)
                         return target
 
+        audit_event(
+            "chat.reply_target.read_diagnostic",
+            room_id=str(room_id),
+            command=command,
+            outcome=last_read_reason,
+            http_status=last_read_status if isinstance(last_read_status, int) else None,
+            api_code=last_read_error_code,
+            response_keys=last_response_keys,
+        )
         audit_resolution("unresolved", "message_read_api", lookup_attempted=True)
         return None
 

@@ -535,3 +535,78 @@ def test_send_message_refuses_empty_content_without_calling_anarchy():
         assert calls == []
 
     asyncio.run(scenario())
+
+
+def test_send_message_retries_invalid_reply_reference_without_reply_link(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": False, "status": 400, "error_code": "invalid_content", "data": {}},
+            {"ok": True, "status": 200, "data": {}},
+        ])
+
+        result = await client.send_message("room", "Mismo contenido", reply_id="90210")
+
+        assert result is True
+        assert calls == [
+            ("POST", "/threads/room/messages",
+             {"content": "Mismo contenido", "replyMessageId": "90210"}),
+            ("POST", "/threads/room/messages", {"content": "Mismo contenido"}),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_send_message_does_not_retry_other_http_400_errors(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": False, "status": 400, "error_code": "invalid_room", "data": {}},
+        ])
+
+        result = await client.send_message("room", "Contenido", reply_id="90210")
+
+        assert result is False
+        assert len(calls) == 1
+        assert calls[0][2] == {
+            "content": "Contenido", "replyMessageId": "90210"
+        }
+
+    asyncio.run(scenario())
+
+
+def test_get_message_result_distinguishes_http_error_from_missing_author():
+    async def scenario():
+        client = AnarchyClient("https://api.anarchyapps.org/bot-api/v1", "test-token")
+        responses = [
+            {"ok": False, "status": 403, "error_code": "forbidden", "data": {"error": "hidden"}},
+            {"ok": True, "status": 200, "data": {"message": {"messageId": "90210", "content": "private text"}}},
+            {"ok": True, "status": 200, "data": {"message": {"sender": {"uid": "target-uid"}}}},
+        ]
+
+        async def fake_request(method, path, *, json_body=None):
+            return responses.pop(0)
+
+        client.request = fake_request
+        forbidden = await client.get_message_result("room", "90210")
+        missing = await client.get_message_result("room", "90210")
+        found = await client.get_message_result("room", "90210")
+
+        assert forbidden["reason"] == "http_error"
+        assert forbidden["status"] == 403
+        assert forbidden["error_code"] == "forbidden"
+        assert missing["reason"] == "author_missing"
+        assert "content" in missing["response_keys"]
+        assert "private text" not in str(missing)
+        assert found["reason"] == "author_found"
+        assert found["author_field"] == "sender"
+        assert found["message"]["sender"]["uid"] == "target-uid"
+        await client.close()
+
+    asyncio.run(scenario())
