@@ -615,6 +615,8 @@ class StellaBot:
         self.ai_memory = QdrantConversationMemory()
         self.consciousness = StellaConsciousness()
         self._global_chat_silence_cache: tuple[float, bool] | None = None
+        # Short-lived, process-local author index for message replies.
+        self._reply_author_cache: dict[tuple[str, str], tuple[float, str, str]] = {}
         community_token = settings.community_bot_token or settings.bot_token
         self.voice_platform = (
             AnarchyClient(settings.api_base, community_token)
@@ -1405,6 +1407,14 @@ class StellaBot:
         )
         if visible:
             return visible
+        if (
+            len(structured) == 1
+            and content.count("@") == 1
+            and self._normalize_member_label(structured[0].get("name")) == "usuario"
+        ):
+            return structured
+        if structured and content.count("@") == len(structured):
+            return structured[:20]
         if "@" in content:
             return []
 
@@ -1457,6 +1467,9 @@ class StellaBot:
             structured_targets=self._structured_mention_targets(message, uid),
         )
         visible_arg_uids = {target["uid"] for target in visible_arg_targets}
+        argument_mentions = self._structured_mention_targets(message, uid)
+        if argument_mentions and args.count("@") == len(argument_mentions):
+            visible_arg_uids.update(target["uid"] for target in argument_mentions)
         missing_labels = [
             target for target in targets if target["uid"] not in visible_arg_uids
         ]
@@ -1526,6 +1539,27 @@ class StellaBot:
                 {},
             )
         message_data = dict(message_source) if isinstance(message_source, dict) else {}
+
+        # Anarchy may put mentions on the webhook envelope instead of the
+        # selected message object. Merge only the documented mentions property.
+        mention_sources = [message_data, *event_containers]
+        mention_field_present = any(
+            "mentions" in source for source in mention_sources
+            if isinstance(source, dict)
+        )
+        merged_mentions: list[dict[str, Any]] = []
+        seen_mention_uids: set[str] = set()
+        for source in mention_sources:
+            for _, raw_mentions in _mention_field_entries(source):
+                for item in self._mention_payload_items(raw_mentions):
+                    target = self._mention_target_from_object(item)
+                    if not target or target["uid"] in seen_mention_uids:
+                        continue
+                    seen_mention_uids.add(target["uid"])
+                    merged_mentions.append(item)
+        if mention_field_present:
+            message_data["mentions"] = merged_mentions[:20]
+
         room_id = str(next(
             (
                 container.get("threadId") or container.get("thread_id")
@@ -1786,6 +1820,16 @@ class StellaBot:
             edited_time=message.get("editedTime"),
             is_bot=self._is_bot_message(message),
         )
+        # Keep a bounded, short-lived room/message -> author index in RAM only.
+        if event_type != "message.edited" and uid and not self._is_bot_message(message):
+            current_message_id = (
+                message_data.get("messageId")
+                or message_data.get("message_id")
+                or message_data.get("id")
+                or archive_message_id
+            )
+            self._remember_reply_author(room_id, current_message_id, uid, name)
+
         # Edited messages are logged for visibility but never execute commands again.
         if event_type == "message.edited":
             return
@@ -2612,6 +2656,36 @@ class StellaBot:
         )
         await self._reply(room_id, answer, message)
 
+    def _remember_reply_author(
+        self,
+        room_id: Any,
+        message_id: Any,
+        uid: Any,
+        name: Any,
+    ) -> None:
+        """Remember a message author briefly so replies survive read-API limits."""
+        room = str(room_id or "").strip()
+        message = str(message_id or "").strip()
+        author_uid = str(uid or "").strip()
+        if not room or not message or not author_uid:
+            return
+        cache = getattr(self, "_reply_author_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._reply_author_cache = cache
+        now = time.monotonic()
+        cache[(room, message)] = (now, author_uid, str(name or author_uid)[:80])
+        expiry = now - 6 * 60 * 60
+        while cache:
+            oldest_key = next(iter(cache))
+            record = cache.get(oldest_key)
+            if not isinstance(record, tuple) or len(record) != 3 or record[0] < expiry:
+                cache.pop(oldest_key, None)
+                continue
+            break
+        while len(cache) > 5000:
+            cache.pop(next(iter(cache)), None)
+
     async def _resolve_reply_target(
         self, room_id: str, message: dict[str, Any], sender_uid: str
     ) -> dict[str, str] | None:
@@ -2717,6 +2791,23 @@ class StellaBot:
 
         if not has_reply_reference:
             return None
+
+        recent_authors = getattr(self, "_reply_author_cache", None)
+        if isinstance(recent_authors, dict):
+            now = time.monotonic()
+            for reply_id in all_ids:
+                record = recent_authors.get((str(room_id), str(reply_id)))
+                if not isinstance(record, tuple) or len(record) != 3:
+                    continue
+                observed_at, cached_uid, cached_name = record
+                if now - float(observed_at) > 6 * 60 * 60:
+                    recent_authors.pop((str(room_id), str(reply_id)), None)
+                    continue
+                target = normalize_author({"uid": cached_uid, "nickname": cached_name})
+                if target:
+                    audit_resolution("resolved", "recent_message_cache")
+                    return target
+
         if not numeric_ids:
             audit_resolution(
                 "unresolved",
@@ -2966,6 +3057,17 @@ class StellaBot:
         )
         if len(visible_targets) == 1:
             target = visible_targets[0]
+            return target["uid"], target["name"][:80]
+        # Trust Anarchy's sole real UID when one visible @label is present,
+        # even if the nickname contains decorative Unicode the text matcher cannot parse.
+        if (
+            len(structured_targets) == 1
+            and source_text.count("@") == 1
+            and self._normalize_member_label(structured_targets[0].get("name")) == "usuario"
+        ):
+            # Some Anarchy payloads include the UID but omit nickname. Only in
+            # that case may the sole structured UID fill the missing display name.
+            target = structured_targets[0]
             return target["uid"], target["name"][:80]
         if len(visible_targets) > 1:
             return None
@@ -4656,6 +4758,13 @@ class StellaBot:
                 ]
                 if len(matches) == 1:
                     return {"uid": str(matches[0]["uid"]), "name": visible}
+                if (
+                    len(explicit_mentions) == 1
+                    and clean_args.count("@") == 1
+                    and self._normalize_member_label(explicit_mentions[0].get("name")) == "usuario"
+                ):
+                    target = explicit_mentions[0]
+                    return {"uid": str(target["uid"]), "name": str(target["name"])}
                 # Some Anarchy clients send a visible @nickname without the
                 # structured mentions array. Resolve only an exact, unique
                 # nickname stored from an authenticated room message.
@@ -4710,6 +4819,15 @@ class StellaBot:
             ]
         elif len(parts) == 2:
             resolved = [resolve_label(part) for part in parts]
+            if (
+                any(item is None for item in resolved)
+                and len(explicit_mentions) == 2
+                and clean_args.count("@") == 2
+            ):
+                resolved = [
+                    {"uid": str(target["uid"]), "name": str(target["name"])}
+                    for target in explicit_mentions
+                ]
             if any(item is None for item in resolved):
                 await self._reply(
                     room_id,
