@@ -1392,10 +1392,16 @@ class StellaBot:
                 message,
             )
             return
-        visible_arg_targets = self._mention_targets(
-            {**message, "content": str(args or "")},
-            uid,
-        )
+        visible_arg_targets = []
+        if "@" in str(args or ""):
+            resolver = self._mention_resolver()
+            visible_arg_targets = resolver.resolve_visible_mentions(
+                args,
+                uid,
+                structured_targets=resolver.structured_targets(message, uid),
+                native_labels=resolver.native_labels(message),
+                allow_cached_fallback="mentions" not in message,
+            )
         visible_arg_uids = {target["uid"] for target in visible_arg_targets}
         missing_labels = [
             target for target in targets if target["uid"] not in visible_arg_uids
