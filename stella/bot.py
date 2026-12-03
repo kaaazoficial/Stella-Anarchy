@@ -1401,20 +1401,35 @@ class StellaBot:
         content: Any | None = None,
         allow_name_fallback: bool = False,
     ) -> tuple[list[dict[str, str]], str, list[dict[str, str]]]:
+        """Use the PR #137 resolution order: native UID first, exact @label second."""
         source_text = mention_system.recipient_input_text(message, content)
-        # The webhook already carries the target UID in its native mention
-        # entry. Consume that in-memory event data; never call Anarchy to
-        # resolve a visible @name into an account ID.
         structured = self._structured_mention_targets(message, sender_uid)
-        targets = mention_system.resolve_visible_mentions(
+        targets = self._resolve_visible_mentions_in_text(
             source_text,
-            getattr(self, "store", None),
-            sender_uid=sender_uid,
-            excluded_uids=self._stella_identity_ids(),
-            structured=structured,
-            allow_name_lookup=allow_name_fallback,
+            sender_uid,
+            structured_targets=structured,
+            allow_cached_fallback=allow_name_fallback,
         )
+        if not targets and structured:
+            visible_count = source_text.count("@")
+            missing_native_names = all(
+                self._normalize_member_label(item.get("name")) == "usuario"
+                for item in structured
+            )
+            command_name = self._recipient_command_name(message)
+            # PR #137's verified fallback: one UID can fill one omitted native
+            # nickname, and !ship can use the ordered native pair when Anarchy
+            # supplies exactly two UIDs for exactly two visible @labels.
+            if (
+                visible_count == len(structured)
+                and (
+                    (len(structured) == 1 and missing_native_names)
+                    or command_name == "ship"
+                )
+            ):
+                targets = structured[:20]
         return targets, source_text, structured
+
     def _mention_targets(
         self, message: dict[str, Any], sender_uid: str
     ) -> list[dict[str, str]]:
@@ -2667,15 +2682,103 @@ class StellaBot:
         structured_targets: list[dict[str, str]] | None = None,
         allow_cached_fallback: bool = True,
     ) -> list[dict[str, str]]:
-        return mention_system.resolve_visible_mentions(
-            content,
-            getattr(self, "store", None),
-            sender_uid=sender_uid,
-            excluded_uids=self._stella_identity_ids(),
-            structured=structured_targets,
-            allow_name_lookup=allow_cached_fallback,
-            allow_sender=allow_sender,
+        """Resolve visible @labels against the event's UIDs or exact known profiles.
+
+        Structured Anarchy mention identities always take priority. A visible label
+        can select one item from a multi-mention event, but can never redirect it to
+        a different cached account. Without structured metadata, only a complete,
+        unique nickname match from an account already known to Stella is accepted.
+        """
+        text = "".join(
+            char for char in str(content or "")
+            if unicodedata.category(char) not in {"Cf", "Cc"} or char.isspace()
         )
+        starts: list[int] = []
+        for index, char in enumerate(text):
+            if char != "@":
+                continue
+            if index and (text[index - 1].isalnum() or text[index - 1] in {"_", "@"}):
+                continue
+            starts.append(index)
+
+        structured = [
+            target for target in (structured_targets or [])
+            if isinstance(target, dict) and str(target.get("uid") or "").strip()
+        ]
+        resolved: dict[str, dict[str, str]] = {}
+        finder = getattr(
+            getattr(self, "store", None),
+            "find_user_by_normalized_nickname",
+            None,
+        )
+        for position, start in enumerate(starts):
+            end = starts[position + 1] if position + 1 < len(starts) else len(text)
+            segment = text[start + 1:end]
+            for delimiter in ("+", "|", ",", ";", "\\n", "<", ">"):
+                if delimiter in segment:
+                    segment = segment.split(delimiter, 1)[0]
+            words = segment.split()
+            if not words:
+                continue
+
+            for count in range(len(words), 0, -1):
+                label = " ".join(words[:count]).strip(" \\t.,;:!?¡¿()[]{}")
+                if not label:
+                    continue
+                normalized = self._normalize_member_label(label)
+                if not normalized:
+                    continue
+
+                if structured:
+                    matches = [
+                        target for target in structured
+                        if normalized in {
+                            self._normalize_member_label(target.get("name")),
+                            self._normalize_member_label(target.get("uid")),
+                        }
+                        and (
+                            allow_sender
+                            or str(target.get("uid") or "").strip() != str(sender_uid or "").strip()
+                        )
+                        and str(target.get("uid") or "").strip() not in self._stella_identity_ids()
+                    ]
+                    if len(matches) == 1:
+                        target = matches[0]
+                        resolved[str(target["uid"])] = {
+                            "uid": str(target["uid"]),
+                            "name": str(target.get("name") or label)[:80],
+                        }
+                        break
+                    if len(matches) > 1:
+                        break
+                    # Keep trying shorter prefixes so "@Jose Antonio 1000"
+                    # can match the structured nickname "Jose Antonio".
+                    # Do not query the local profile cache when event metadata
+                    # exists but the label did not match any structured UID.
+                    continue
+
+                target = self._resolve_visible_mention(
+                    "@" + label,
+                    sender_uid,
+                    allow_sender=allow_sender,
+                    allow_cached_fallback=allow_cached_fallback,
+                )
+                if target:
+                    resolved[target["uid"]] = target
+                    break
+
+                # Ambiguous exact nicknames must not fall back to a shorter
+                # member name that is merely a prefix of the intended label.
+                if callable(finder):
+                    try:
+                        matches = finder(label)
+                    except Exception:
+                        matches = []
+                    if len(matches or []) > 1:
+                        break
+
+        return list(resolved.values())[:20]
+
     def _mentioned_user(
         self,
         message: dict[str, Any],
