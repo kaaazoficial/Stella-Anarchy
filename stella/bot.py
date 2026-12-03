@@ -1445,7 +1445,17 @@ class StellaBot:
         for key in ("_stella_resolving_command", "_stella_command", "_stella_social_action"):
             value = str(message.get(key) or "").strip().casefold()
             if value:
-                return value
+                return normalize_command_name(value)
+
+        # Direct handler calls and some event adapters do not carry the
+        # internal command marker. Recover it from the original prefixed text.
+        for key in ("_stella_original_content", "content", "text", "body"):
+            raw = str(message.get(key) or "").strip()
+            if not raw:
+                continue
+            token = raw.split(maxsplit=1)[0]
+            if token[:1] in {"!", "-", "/"}:
+                return normalize_command_name(token)
         return "unknown"
 
     @staticmethod
@@ -1509,8 +1519,6 @@ class StellaBot:
         if structured:
             if not source_text.count("@"):
                 return structured, source_text, structured
-            if source_text.count("@") == len(structured):
-                return structured, source_text, structured
             if (
                 len(structured) == 1
                 and source_text.count("@") == 1
@@ -1567,10 +1575,12 @@ class StellaBot:
     async def _mention_users(
         self, room_id: str, uid: str, name: str, args: str, message: dict[str, Any]
     ) -> None:
-        targets = self._mention_targets(
-            {**message, "content": str(args or message.get("content") or "")},
-            uid,
-        )
+        recipient_message = {
+            **message,
+            "content": str(args or message.get("content") or ""),
+            "_stella_command": str(message.get("_stella_command") or "mencionar"),
+        }
+        targets = self._mention_targets(recipient_message, uid)
         if not targets:
             await self._reply(
                 room_id,
@@ -3966,7 +3976,32 @@ class StellaBot:
                     str(internal_target[1] or internal_target[0]).strip()[:80],
                 )
             else:
-                target = self._mentioned_user({**message, "content": clean_args})
+                structured_targets = self._structured_mention_targets(message, uid)
+                target_message = {
+                    **message,
+                    "_stella_command": "regalarpuntos",
+                    "content": clean_args,
+                }
+                target = self._mentioned_user(target_message)
+                # Owner grant compatibility: allow an exact, unique multi-word
+                # profile name only when Anarchy supplied no structured UID.
+                # Single-token manual @labels stay fail-closed, preventing the
+                # previous accidental grant to an unrelated cached account.
+                if target is None and not structured_targets and "@" in clean_args:
+                    exact_targets = self._resolve_visible_mentions_in_text(
+                        clean_args,
+                        uid,
+                        structured_targets=[],
+                        allow_cached_fallback=True,
+                    )
+                    if (
+                        len(exact_targets) == 1
+                        and len(str(exact_targets[0].get("name") or "").split()) >= 2
+                    ):
+                        target = (
+                            str(exact_targets[0]["uid"]),
+                            str(exact_targets[0]["name"])[:80],
+                        )
         amount_match = re.search(
             r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean_args,
