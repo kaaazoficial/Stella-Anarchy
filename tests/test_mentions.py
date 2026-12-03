@@ -252,7 +252,7 @@ def test_nested_mention_user_uid_wins_over_generic_wrapper_id():
 
 
 
-def test_native_mentions_accept_scalar_uid_entries_without_treating_names_as_uids():
+def test_native_mentions_accept_scalar_uid_entries_and_reject_invalid_values():
     store = exact_store()
     message = {"mentions": ["target-uid", 123456789, True, 0, ""]}
 
