@@ -1400,10 +1400,23 @@ class StellaBot:
         for target in self._resolve_visible_mentions_in_text(
             str(message.get("content") or message.get("text") or ""),
             sender_uid,
+            structured_targets=targets,
         ):
             if target["uid"] not in seen:
                 seen.add(target["uid"])
                 targets.append(target)
+        reply_target = message.get("_stella_reply_target")
+        if isinstance(reply_target, dict):
+            target_uid = str(reply_target.get("uid") or "").strip()
+            target_name = str(reply_target.get("name") or target_uid).strip()
+            if (
+                target_uid and target_uid not in seen
+                and target_uid != str(sender_uid or "").strip()
+                and target_uid not in self._stella_identity_ids()
+            ):
+                seen.add(target_uid)
+                targets.append({"uid": target_uid, "name": target_name[:80]})
+
         for reference in self._reply_reference_objects(message):
             author = (
                 reference.get("author") or reference.get("sender")
@@ -1436,7 +1449,11 @@ class StellaBot:
                 message,
             )
             return
-        visible_arg_targets = self._resolve_visible_mentions_in_text(args, uid)
+        visible_arg_targets = self._resolve_visible_mentions_in_text(
+            args,
+            uid,
+            structured_targets=self._structured_mention_targets(message, uid),
+        )
         visible_arg_uids = {target["uid"] for target in visible_arg_targets}
         missing_labels = [
             target for target in targets if target["uid"] not in visible_arg_uids
@@ -2417,7 +2434,8 @@ class StellaBot:
         target_commands = social_actions | {
             "roast", "afinidad", "amistad", "reputacion", "duelo",
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
-            "quitarbanco", "mencionar", "mention",
+            "quitarbanco", "quitarpuntos", "apostar", "advertir",
+            "mencionar", "mention",
         }
         # For owner grants written as "!regalarpuntos 10.000" while replying
         # to a member, the quoted author is the recipient. Anarchy may also attach
@@ -2456,12 +2474,20 @@ class StellaBot:
         needs_reply_target = (
             not args
             or (
-                command in {"pagar", "transferir", "regalarpuntos", "darpuntos"}
-                and not self._mentioned_user(message)
+                command in {
+                    "pagar", "transferir", "regalo", "regalarpuntos",
+                    "darpuntos", "quitarpuntos", "apostar",
+                }
+                and not self._mentioned_user(message, content=args)
             ) or (
                 command == "quitarbanco"
-                and not self._mentioned_user(message)
-                and not str(args or "").lstrip().startswith("@")
+                and not self._mentioned_user(message, content=args)
+            ) or (
+                command == "advertir"
+                and not self._mentioned_user(
+                    message,
+                    content=str(args or "").partition("|")[0],
+                )
             ) or (
                 command in {"mencionar", "mention"}
                 and not (message.get("mentions") or self._reply_reference_objects(message))
@@ -2778,14 +2804,19 @@ class StellaBot:
         return next(iter(unique.values())) if len(unique) == 1 else None
 
     def _resolve_visible_mentions_in_text(
-        self, content: Any, sender_uid: str = "", *, allow_sender: bool = False
+        self,
+        content: Any,
+        sender_uid: str = "",
+        *,
+        allow_sender: bool = False,
+        structured_targets: list[dict[str, str]] | None = None,
     ) -> list[dict[str, str]]:
-        """Resolve visible @labels against exact unique member nicknames.
+        """Resolve visible @labels against the event's UIDs or exact known profiles.
 
-        Nicknames may contain spaces, decorative Unicode and zero-width formatting
-        characters. For each @label, try the longest candidate first and shorten
-        only when trailing command text follows the actual nickname. No fuzzy or
-        substring matching is performed.
+        Structured Anarchy mention identities always take priority. A visible label
+        can select one item from a multi-mention event, but can never redirect it to
+        a different cached account. Without structured metadata, only a complete,
+        unique nickname match from an account already known to Stella is accepted.
         """
         text = "".join(
             char for char in str(content or "")
@@ -2799,12 +2830,20 @@ class StellaBot:
                 continue
             starts.append(index)
 
+        structured = [
+            target for target in (structured_targets or [])
+            if isinstance(target, dict) and str(target.get("uid") or "").strip()
+        ]
         resolved: dict[str, dict[str, str]] = {}
-        finder = getattr(getattr(self, "store", None), "find_user_by_normalized_nickname", None)
+        finder = getattr(
+            getattr(self, "store", None),
+            "find_user_by_normalized_nickname",
+            None,
+        )
         for position, start in enumerate(starts):
             end = starts[position + 1] if position + 1 < len(starts) else len(text)
             segment = text[start + 1:end]
-            for delimiter in ("+", "|", ",", ";", "\n", "<", ">"):
+            for delimiter in ("+", "|", ",", ";", "\\n", "<", ">"):
                 if delimiter in segment:
                     segment = segment.split(delimiter, 1)[0]
             words = segment.split()
@@ -2812,9 +2851,38 @@ class StellaBot:
                 continue
 
             for count in range(len(words), 0, -1):
-                label = " ".join(words[:count]).strip(" \t.,;:!?¡¿()[]{}")
+                label = " ".join(words[:count]).strip(" \\t.,;:!?¡¿()[]{}")
                 if not label:
                     continue
+                normalized = self._normalize_member_label(label)
+                if not normalized:
+                    continue
+
+                if structured:
+                    matches = [
+                        target for target in structured
+                        if normalized in {
+                            self._normalize_member_label(target.get("name")),
+                            self._normalize_member_label(target.get("uid")),
+                        }
+                        and (
+                            allow_sender
+                            or str(target.get("uid") or "").strip() != str(sender_uid or "").strip()
+                        )
+                        and str(target.get("uid") or "").strip() not in self._stella_identity_ids()
+                    ]
+                    if len(matches) == 1:
+                        target = matches[0]
+                        resolved[str(target["uid"])] = {
+                            "uid": str(target["uid"]),
+                            "name": str(target.get("name") or label)[:80],
+                        }
+                        break
+                    if len(matches) > 1 or structured:
+                        # Do not let a stale cached nickname override an
+                        # authoritative but non-matching Anarchy mention.
+                        break
+
                 target = self._resolve_visible_mention(
                     "@" + label,
                     sender_uid,
@@ -2824,8 +2892,8 @@ class StellaBot:
                     resolved[target["uid"]] = target
                     break
 
-                # Ambiguous exact nicknames must not fall back to another
-                # member whose shorter nickname is only a prefix.
+                # Ambiguous exact nicknames must not fall back to a shorter
+                # member name that is merely a prefix of the intended label.
                 if callable(finder):
                     try:
                         matches = finder(label)
@@ -2836,8 +2904,13 @@ class StellaBot:
 
         return list(resolved.values())[:20]
 
-    def _mentioned_user(self, message: dict[str, Any]) -> tuple[str, str] | None:
-        """Resolve a structured mention, an exact visible @label, or a verified reply."""
+    def _mentioned_user(
+        self,
+        message: dict[str, Any],
+        *,
+        content: Any | None = None,
+    ) -> tuple[str, str] | None:
+        """Resolve one recipient consistently from Anarchy metadata, @args or reply."""
         author = next(
             (
                 message.get(key) for key in ("author", "sender", "user", "member")
@@ -2845,10 +2918,7 @@ class StellaBot:
             ),
             {},
         )
-        sender_uid = str(
-            author.get("uid") or author.get("userId") or author.get("user_id")
-            or author.get("userID") or author.get("id") or ""
-        ).strip()
+        sender_uid = str(author.get("uid") or "").strip()
 
         reply_target = message.get("_stella_reply_target")
         if message.get("_stella_reply_only_target") and isinstance(reply_target, dict):
@@ -2857,18 +2927,29 @@ class StellaBot:
             if target_uid and target_uid not in self._stella_identity_ids():
                 return target_uid, target_name[:80]
 
-        targets = self._structured_mention_targets(message, sender_uid)
-        if len(targets) == 1:
-            return targets[0]["uid"], targets[0]["name"][:80]
-        if len(targets) > 1:
-            return None
-
-        content = str(message.get("content") or message.get("text") or "")
-        visible_targets = self._resolve_visible_mentions_in_text(content, sender_uid)
+        structured_targets = self._structured_mention_targets(message, sender_uid)
+        source_text = (
+            str(content)
+            if content is not None
+            else str(message.get("content") or message.get("text") or "")
+        )
+        visible_targets = self._resolve_visible_mentions_in_text(
+            source_text,
+            sender_uid,
+            structured_targets=structured_targets,
+        )
         if len(visible_targets) == 1:
             target = visible_targets[0]
             return target["uid"], target["name"][:80]
         if len(visible_targets) > 1:
+            return None
+
+        if len(structured_targets) == 1:
+            target = structured_targets[0]
+            return target["uid"], target["name"][:80]
+        if len(structured_targets) > 1:
+            # Multiple real mentions without a uniquely matching @label are
+            # ambiguous for commands that accept exactly one recipient.
             return None
 
         if isinstance(reply_target, dict):
@@ -3232,7 +3313,7 @@ class StellaBot:
         await self._reply(room_id, f"✍️ Corrección sugerida:\n{correction.corrected_text}\nCambios: {changes}", message)
 
     async def _profile(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         target_uid, target_name = target if target else (uid, name)
         profile = self.store.get_profile(target_uid)
         if not profile:
@@ -3427,7 +3508,7 @@ class StellaBot:
         )
 
     async def _bet_challenge(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         clean_args = "".join(
             char for char in str(args or "")
             if unicodedata.category(char) not in {"Cf", "Cc"}
@@ -3683,7 +3764,7 @@ class StellaBot:
             else:
                 await self._reply(room_id, "No pude reiniciar los puntos.", message)
             return
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         amount_match = re.search(r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$", clean)
         if not target:
             await self._reply(room_id, f"Uso: {prefix}quitarpuntos @usuario <cantidad> · {prefix}quitarpuntos @usuario todo · {prefix}quitarpuntos todos CONFIRMAR.", message)
@@ -3717,7 +3798,7 @@ class StellaBot:
             if unicodedata.category(char) not in {"Cf", "Cc"}
         ).strip()
         prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         amount_match = re.search(
             r"(?:^|\s)(todo|\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean,
@@ -3765,7 +3846,7 @@ class StellaBot:
             )
 
     async def _pay(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         if not target:
             reply_target = message.get("_stella_reply_target")
             if isinstance(reply_target, dict):
@@ -3877,7 +3958,7 @@ class StellaBot:
             await self._reply(room_id, "La cantidad debe ser un número positivo.", message)
 
     async def _gift(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         if not target:
             await self._reply(room_id, "Uso: !regalo @usuario [mensaje].", message)
             return
@@ -3914,7 +3995,7 @@ class StellaBot:
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _affinity(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         if not target:
             await self._reply(room_id, "Uso: !afinidad @usuario.", message)
             return
@@ -3922,7 +4003,7 @@ class StellaBot:
         await self._reply(room_id, f"💞 Afinidad con {target[1]}: {score}/100.", message)
 
     async def _duel(self, room_id, uid, name, args, message):
-        target = self._mentioned_user(message)
+        target = self._mentioned_user(message, content=args)
         if not target or target[0] == uid:
             await self._reply(room_id, "Uso: !duelo @usuario.", message)
             return
@@ -3957,14 +4038,16 @@ class StellaBot:
         await self._reply(room_id, chr(10).join(lines), message)
 
     async def _social_action(self, room_id, uid, name, args, message):
-        target = args.strip()
-        if not target:
-            reply_target = message.get("_stella_reply_target")
-            if isinstance(reply_target, dict) and reply_target.get("name"):
-                target = "@" + str(reply_target["name"])
-        if not target:
-            await self._reply(room_id, f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario (o responde al mensaje de esa persona).", message)
+        mentioned = self._mentioned_user(message, content=args)
+        if not mentioned or mentioned[0] == uid:
+            await self._reply(
+                room_id,
+                f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario. "
+                "Usa una mención real de Anarchy o responde al mensaje de esa persona.",
+                message,
+            )
             return
+        target = "@" + mentioned[1]
 
         action = str(message.get("_stella_social_action") or "").casefold()
         action = SOCIAL_ACTION_COMMANDS.get(action, action)
@@ -4256,9 +4339,8 @@ class StellaBot:
         if len(recent) > 500:
             recent.pop(next(iter(recent)))
 
-        # Social interactions require identity supplied by Anarchy metadata
-        # or a resolved reply. A visible nickname is never sufficient.
-        mentioned = self._mentioned_user(message)
+        # The recipient was resolved once from Anarchy's UID metadata or a
+        # verified reply; all social variants use that same account identity.
         rendered = selected.format(name=name, target=target)
 
         if action in CONSENT_REQUIRED_SOCIAL_ACTIONS:
@@ -4471,10 +4553,16 @@ class StellaBot:
         return True
 
     async def _roast(self, room_id, uid, name, args, message):
-        target = args.strip()
-        if not target:
-            await self._reply(room_id, f"Uso: {self.settings.command_prefix}roast @usuario (o responde al mensaje de esa persona).", message)
+        resolved = self._mentioned_user(message, content=args)
+        if not resolved or resolved[0] == uid:
+            await self._reply(
+                room_id,
+                f"Uso: {self.settings.command_prefix}roast @usuario. "
+                "Menciona a una cuenta de Anarchy o responde a su mensaje.",
+                message,
+            )
             return
+        target = "@" + resolved[1]
         lines = [
             "tienes tanta suerte que hasta el azar te deja en visto.",
             "tu sentido de orientación necesita un mapa para encontrar el botón de salir.",
@@ -4852,22 +4940,47 @@ class StellaBot:
         if not self._is_admin(moderator_uid):
             await self._reply(room_id, "Solo el equipo administrativo puede registrar advertencias.", message)
             return
-        target, separator, reason = args.partition("|")
-        target_uid = target.strip().lstrip("@")
-        if not target_uid or target_uid == moderator_uid:
-            await self._reply(room_id, f"Uso: {self.settings.command_prefix}advertir <UID> | <motivo>", message)
+        target_text, separator, reason = args.partition("|")
+        target = self._mentioned_user(message, content=target_text)
+        if not target:
+            typed_uid = target_text.strip()
+            getter = getattr(self.store, "get_profile", None)
+            profile = None
+            if typed_uid and callable(getter):
+                try:
+                    profile = getter(typed_uid)
+                except Exception:
+                    profile = None
+            if isinstance(profile, dict) and str(profile.get("uid") or "").strip() == typed_uid:
+                target = (
+                    typed_uid,
+                    str(profile.get("nickname") or typed_uid)[:80],
+                )
+        if not target or target[0] == moderator_uid:
+            await self._reply(
+                room_id,
+                f"Uso: {self.settings.command_prefix}advertir @usuario | <motivo>. "
+                "También puedes responder al mensaje de esa persona.",
+                message,
+            )
             return
         warning_id = self.store.add_warning(
-            room_id, target_uid, target_uid, moderator_uid, moderator_name,
+            room_id, target[0], target[1], moderator_uid, moderator_name,
             sanitize_reason(reason if separator else ""),
         )
-        await self._reply(room_id, f"Advertencia #{warning_id} registrada para UID {target_uid}. Es un registro interno: no elimina ni silencia mensajes en Anarchy.", message)
+        await self._reply(
+            room_id,
+            f"Advertencia #{warning_id} registrada para {target[1]}. "
+            "Es un registro interno: no elimina ni silencia mensajes en Anarchy.",
+            message,
+        )
 
     async def _warnings(self, room_id, requester_uid, name, args, message):
         if not self._is_admin(requester_uid):
             await self._reply(room_id, "Solo el equipo administrativo puede consultar advertencias.", message)
             return
-        target_uid = args.strip().lstrip("@")
+        target = self._mentioned_user(message, content=args)
+        target_uid = target[0] if target else args.strip().lstrip("@")
         records = self.store.warnings(room_id, target_uid or None)
         if not records:
             await self._reply(room_id, "No hay advertencias registradas para esa consulta.", message)
