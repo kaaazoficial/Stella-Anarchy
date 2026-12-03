@@ -145,7 +145,7 @@ def test_economy_explicit_unverified_name_does_not_fall_back_to_reply_target():
     ) is None
 
 
-def test_native_mention_metadata_is_ignored_for_recipient_selection():
+def test_native_mention_metadata_supplies_the_recipient_uid_from_event():
     bot = make_bot()
     message = {
         "author": {"uid": "sender-uid"},
@@ -155,4 +155,4 @@ def test_native_mention_metadata_is_ignored_for_recipient_selection():
 
     assert bot._mentioned_user(
         message, content="!acariciar @Explicit Target"
-    ) is None
+    ) == ("explicit-uid", "Explicit Target")
