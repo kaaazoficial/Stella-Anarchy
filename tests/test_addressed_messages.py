@@ -2084,7 +2084,7 @@ def test_pr137_single_native_uid_fills_anarchy_omitted_nickname_for_decorated_at
     assert b._mentioned_user(
         message,
         content="!acariciar @𐙚 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦",
-    ) == ("real-target-uid", "usuario")
+    ) == ("real-target-uid", "𐙚 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦")
 
 
 def test_pr137_ship_uses_ordered_native_uids_when_both_visible_labels_are_decorated():
