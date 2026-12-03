@@ -1669,6 +1669,86 @@ def test_numeric_anarchy_mention_from_outer_webhook_is_a_recipient_uid():
     assert "Uso:" not in b.platform.sent[0][1]
     assert "@Destino" in b.platform.sent[0][1]
 
+def test_scalar_native_uid_from_outer_webhook_executes_social_command_for_visible_target():
+    b = bot()
+    b.store.get_profile = lambda uid: {"uid": uid}
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "mentions": ["native-quimera-uid"],
+        "message": {
+            "messageId": "command-message",
+            "content": "!acariciar @Quimera",
+            "author": {"uid": "owner", "nickname": "SINNER"},
+        },
+    }))
+
+    assert len(b.platform.sent) == 1
+    assert "Uso:" not in b.platform.sent[0][1]
+    assert "@Quimera" in b.platform.sent[0][1]
+    session = b._social_interactions[("room-1", "sent-1")]
+    assert session["target_uid"] == "native-quimera-uid"
+    assert session["target_name"] == "Quimera"
+
+
+def test_multiple_scalar_native_uids_are_resolved_in_anarchy_order():
+    b = bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": ["first-native-uid", "second-native-uid"],
+    }
+
+    targets, _source, structured = b._resolve_recipient_candidates(
+        message,
+        "sender-uid",
+        content="!ship @Primero + @Segundo",
+        allow_name_fallback=False,
+    )
+
+    assert structured == [
+        {"uid": "first-native-uid", "name": "usuario"},
+        {"uid": "second-native-uid", "name": "usuario"},
+    ]
+    assert targets == [
+        {"uid": "first-native-uid", "name": "Primero"},
+        {"uid": "second-native-uid", "name": "Segundo"},
+    ]
+
+
+def test_recipient_audit_includes_safe_raw_mention_shape(monkeypatch):
+    import stella.bot as bot_module
+
+    events = []
+    monkeypatch.setattr(
+        bot_module, "audit_event",
+        lambda event, **fields: events.append((event, fields)),
+    )
+    b = bot()
+    b.store.get_profile = lambda uid: {"uid": uid}
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "command-message",
+            "content": "!acariciar @Quimera",
+            "mentions": [{"account": {"uid": "native-quimera-uid"}}],
+            "author": {"uid": "owner", "nickname": "SINNER"},
+        },
+    }))
+
+    resolutions = [
+        fields for event, fields in events
+        if event == "chat.recipient.resolution"
+    ]
+    assert len(resolutions) == 1
+    assert resolutions[0]["mention_raw_entry_count"] == 1
+    assert "account" in resolutions[0]["mention_raw_entry_keys"]
+    assert resolutions[0]["mention_raw_entry_types"] == "dict"
+    assert "native-quimera-uid" not in str(resolutions[0])
+
+
 def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():
     b = bot()
     assert b._structured_mention_targets(
