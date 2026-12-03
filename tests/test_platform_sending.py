@@ -578,6 +578,8 @@ def test_send_message_does_not_retry_other_http_400_errors(monkeypatch):
             "content": "Contenido", "replyMessageId": "90210"
         }
 
+    asyncio.run(scenario())
+
 
 def test_get_message_result_distinguishes_http_error_from_missing_author():
     async def scenario():
