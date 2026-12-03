@@ -235,3 +235,31 @@ def test_recent_reply_author_index_is_room_scoped():
 
     asyncio.run(scenario())
 
+
+
+def test_reply_target_cache_uses_message_id_from_nested_webhook_envelope():
+    bot = object.__new__(StellaBot)
+    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    bot._reply_author_cache = {}
+
+    asyncio.run(bot.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "data": {
+            "result": {
+                "messageId": "quoted-message-90210",
+                "message": {
+                    "content": "Mensaje original",
+                    "author": {"uid": "quoted-uid", "nickname": "Persona citada"},
+                },
+            }
+        },
+    }))
+
+    target = asyncio.run(bot._resolve_reply_target(
+        "room-1", {"replyMessageId": "quoted-message-90210"}, "sender-uid"
+    ))
+
+    assert target == {"uid": "quoted-uid", "name": "Persona citada"}
+    cached = bot._reply_author_cache[("room-1", "quoted-message-90210")]
+    assert cached[1:] == ("quoted-uid", "Persona citada")
