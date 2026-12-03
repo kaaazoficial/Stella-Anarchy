@@ -714,3 +714,36 @@ def test_owner_grant_does_not_resolve_visible_at_label_without_anarchy_uid(tmp_p
 
     assert store.points_balance("target") == 0
     assert "Uso:" in bot.replies[-1]
+
+
+
+def test_owner_grant_resolves_exact_visible_nickname_from_command_arguments(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0), ("member", "Jose Antonio", 0)))
+    bot = make_bot(store)
+    asyncio.run(
+        bot._give_points(
+            "room",
+            "owner",
+            "Dueño",
+            "@Jose Antonio 1500",
+            {"author": {"uid": "owner", "nickname": "Dueño"}},
+        )
+    )
+    assert store.points_balance("member") == 1500
+    assert "Jose Antonio" in bot.replies[-1]
+
+
+def test_owner_grant_keeps_reply_target_ahead_of_incidental_structured_mentions(tmp_path):
+    store = make_store(
+        tmp_path,
+        (("owner", "Dueño", 0), ("reply-target", "Persona citada", 0), ("incidental", "Incidental", 0)),
+    )
+    bot = make_bot(store)
+    message = {
+        "_stella_reply_only_target": True,
+        "_stella_reply_target": {"uid": "reply-target", "name": "Persona citada"},
+        "mentions": [{"uid": "incidental", "nickname": "Incidental"}],
+    }
+    asyncio.run(bot._give_points("room", "owner", "Dueño", "250", message))
+    assert store.points_balance("reply-target") == 250
+    assert store.points_balance("incidental") == 0
