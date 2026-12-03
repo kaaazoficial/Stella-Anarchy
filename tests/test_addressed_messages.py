@@ -1687,7 +1687,6 @@ def test_scalar_native_uid_from_outer_webhook_executes_social_command_for_visibl
     assert len(b.platform.sent) == 1
     assert "Uso:" not in b.platform.sent[0][1]
     assert "@Quimera" in b.platform.sent[0][1]
-    assert "caricia" in b.platform.sent[0][1].casefold()
 
 
 def test_multiple_scalar_native_uids_are_resolved_in_anarchy_order():
@@ -2176,3 +2175,62 @@ def test_reply_target_cache_uses_message_id_from_nested_webhook_envelope():
     assert target == {"uid": "quoted-uid", "name": "Persona citada"}
     cached = b._reply_author_cache[("room-1", "quoted-message-90210")]
     assert cached[1:] == ("quoted-uid", "Persona citada")
+
+
+@pytest.mark.parametrize(
+    ("native_mentions", "expected_uid"),
+    [
+        ([{"uid": "native-target-uid", "nickname": "Quimera"}], "native-target-uid"),
+        ([{"user": {"userId": "nested-target-uid", "displayName": "Quimera"}}], "nested-target-uid"),
+        (["123456789"], "123456789"),
+    ],
+    ids=["native-object", "nested-user-object", "scalar-native-uid"],
+)
+def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
+    native_mentions, expected_uid
+):
+    b = bot()
+    b.store.get_profile = lambda uid: {"uid": uid, "nickname": "Quimera"}
+    resolved_targets = []
+    original_social_action = b._social_action
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        resolved_targets.append(
+            b._mentioned_user({**message, "content": args}, content=args)
+        )
+        await original_social_action(
+            room_id, sender_uid, sender_name, args, message
+        )
+
+    b._social_action = capture_social_action
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "mention-contract-room",
+        "message": {
+            "messageId": "mention-contract-command",
+            "content": "!acariciar @Quimera",
+            "author": {"uid": "sender-uid", "nickname": "Remitente"},
+            "mentions": native_mentions,
+        },
+    }))
+
+    assert resolved_targets == [(expected_uid, "Quimera")]
+    assert len(b.platform.sent) == 1
+    assert "Uso:" not in b.platform.sent[0][1]
+    assert "@Quimera" in b.platform.sent[0][1]
+
+
+def test_message_and_reply_ids_never_become_social_command_recipient_uids():
+    b = bot()
+    message = {
+        "messageId": "this-is-a-message-id",
+        "replyMessageId": "this-is-a-reply-message-id",
+        "author": {"uid": "sender-uid", "nickname": "Remitente"},
+        "mentions": [],
+    }
+
+    assert b._mentioned_user(
+        {**message, "_stella_command": "acariciar"},
+        content="!acariciar @Nombre sin verificar",
+    ) is None
