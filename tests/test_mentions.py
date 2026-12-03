@@ -251,6 +251,69 @@ def test_nested_mention_user_uid_wins_over_generic_wrapper_id():
     ]
 
 
+
+def test_native_mentions_accept_scalar_uid_entries_without_treating_names_as_uids():
+    store = exact_store()
+    message = {"mentions": ["target-uid", 123456789, True, 0, ""]}
+
+    assert mentions.structured_targets(
+        message, store, sender_uid="sender-uid"
+    ) == [
+        {"uid": "target-uid", "name": "usuario"},
+        {"uid": "123456789", "name": "usuario"},
+    ]
+
+
+def test_scalar_native_uid_is_paired_with_one_visible_mention_label():
+    store = exact_store()
+    message = {
+        "mentions": ["target-uid"],
+        "content": "!acariciar @Quimera",
+    }
+
+    assert mentions.targets_from_message(
+        message, message["content"], store, sender_uid="sender-uid"
+    ) == [{"uid": "target-uid", "name": "Quimera"}]
+
+
+def test_scalar_native_uid_lists_preserve_order_for_multiple_visible_mentions():
+    store = exact_store()
+    message = {
+        "mentions": ["first-uid", "second-uid"],
+        "content": "!ship @Primero + @Segundo",
+    }
+
+    assert mentions.targets_from_message(
+        message, message["content"], store, sender_uid="sender-uid"
+    ) == [
+        {"uid": "first-uid", "name": "Primero"},
+        {"uid": "second-uid", "name": "Segundo"},
+    ]
+
+
+def test_scalar_native_mention_can_activate_stella_by_authenticated_uid():
+    assert mentions.identity_mentioned(
+        {"mentions": ["stella-uid"]},
+        "",
+        {"stella-uid"},
+        set(),
+    )
+
+
+def test_scalar_name_values_in_native_mentions_are_not_accepted_as_account_uids():
+    # Native scalar entries are UID-bearing fields, not visible nicknames.
+    # A free-form name is never looked up or promoted to an identity.
+    store = exact_store([("actual-uid", "Quimera")])
+    message = {"mentions": ["Quimera"]}
+
+    assert mentions.structured_targets(message, store) == [
+        {"uid": "Quimera", "name": "usuario"}
+    ]
+    assert mentions.targets_from_message(
+        message, "!acariciar @Quimera", store, sender_uid="sender-uid"
+    ) == [{"uid": "Quimera", "name": "Quimera"}]
+
+
 def test_bang_wrapped_uid_mention_is_supported_when_profile_is_known():
     store = SimpleNamespace(
         get_profile=lambda uid: (
