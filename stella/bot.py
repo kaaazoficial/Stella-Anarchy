@@ -1468,8 +1468,7 @@ class StellaBot:
         if not targets:
             await self._reply(
                 room_id,
-                "Para mencionar a alguien, responde a su mensaje con !mencionar "
-                "o escribe su @nombre exacto tal como aparece en la cuenta.",
+                "Para mencionar a alguien, responde directamente a su mensaje con !mencionar.",
                 message,
             )
             return
@@ -2555,6 +2554,51 @@ class StellaBot:
             )
             return target
 
+        # Some Anarchy webhook variants include only the replied-to message ID,
+        # not its author. Resolve that ID against the room's persistent archive
+        # instead of asking users to type a visible @name or guessing a profile.
+        archive = getattr(self, "room_archive", None)
+        find_archived_message = getattr(archive, "find_message", None)
+        archived_target = None
+        archive_lookup_attempted = False
+        if has_reference and callable(find_archived_message):
+            for reply_id in mention_system.reply_message_ids(message):
+                archive_lookup_attempted = True
+                try:
+                    archived_message = await asyncio.wait_for(
+                        find_archived_message(str(room_id), reply_id),
+                        timeout=1.5,
+                    )
+                except asyncio.TimeoutError:
+                    log.warning("Reply author archive lookup timed out.")
+                    break
+                except Exception as exc:
+                    log.warning(
+                        "Reply author archive lookup failed (%s).",
+                        type(exc).__name__,
+                    )
+                    break
+                if not isinstance(archived_message, dict):
+                    continue
+                archived_target = mention_system.identity_from_object(
+                    {
+                        "uid": archived_message.get("actor_uid"),
+                        "nickname": archived_message.get("actor_name"),
+                    },
+                    allow_generic_id=False,
+                )
+                if archived_target and archived_target["uid"] not in excluded:
+                    audit_event(
+                        "chat.reply_target.resolution",
+                        room_id=str(room_id),
+                        command=command,
+                        outcome="resolved",
+                        source="room_archive",
+                        lookup_attempted=True,
+                        embedded_author_present=bool(embedded),
+                    )
+                    return archived_target
+
         if has_reference:
             reply_fields = sorted({
                 _normalized_payload_key(key)
@@ -2566,8 +2610,11 @@ class StellaBot:
                 room_id=str(room_id),
                 command=command,
                 outcome="unresolved",
-                source="reply_author_not_in_event",
-                lookup_attempted=False,
+                source=(
+                    "room_archive_miss" if archive_lookup_attempted
+                    else "reply_author_not_in_event"
+                ),
+                lookup_attempted=archive_lookup_attempted,
                 embedded_author_present=bool(embedded),
                 reply_context_fields=reply_fields,
             )
@@ -3801,15 +3848,23 @@ class StellaBot:
         action = SOCIAL_ACTION_COMMANDS.get(action, action)
         mentioned = self._mentioned_user({**message, "content": str(args or "")})
         if not mentioned or mentioned[0] == uid:
-            # Intimate/counter interactions must not publish a prompt, public
-            # response or target hint unless Anarchy supplied a verified UID.
-            if action not in CONSENT_REQUIRED_SOCIAL_ACTIONS and action not in SOCIAL_COUNTER_ACTIONS:
-                await self._reply(
-                    room_id,
-                    f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario. "
-                    "Escribe el @nombre exacto de una cuenta registrada o responde al mensaje de esa persona.",
-                    message,
+            reply_context = bool(
+                message.get("_stella_reply_only_target")
+                or message.get("_stella_reply_target_unresolved")
+                or mention_system.reply_reference_objects(message)
+                or mention_system.reply_message_ids(message)
+            )
+            if reply_context:
+                response = (
+                    "No pude recuperar a quién pertenece el mensaje original. "
+                    "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo."
                 )
+            else:
+                response = (
+                    f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')}. "
+                    "Responde al mensaje de la persona con la que quieres interactuar."
+                )
+            await self._reply(room_id, response, message)
             return
         target = "@" + mentioned[1]
         responses = {
