@@ -442,6 +442,15 @@ class MentionResolver:
         )
         if visible:
             return (visible if multiple else visible[:1]), "visible_mention"
+        if (
+            len(structured) == 1
+            and source_text.count("@") == 1
+            and normalize_member_label(structured[0].get("name")) == "usuario"
+        ):
+            # If Anarchy supplies one authoritative UID but omits the nickname,
+            # the sole visible @ token can still refer to that account.
+            return structured, "single_uid_without_nickname"
+
         if isinstance(reply_target, dict):
             target = normalize_mention_object(reply_target)
             if target and target.get("uid") and target["uid"] not in self.excluded_uids:
