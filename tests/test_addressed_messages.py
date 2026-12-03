@@ -83,6 +83,17 @@ def bot():
     value._check_antispam=lambda *a,**k:(False,None)
     return value
 
+def test_public_and_admin_help_use_reply_first_target_instructions():
+    public_help = build_commands_help_text("!")
+    admin_help = build_admin_commands_help_text("!")
+
+    assert "@usuario" not in public_help.casefold()
+    assert "@persona" not in public_help.casefold()
+    assert "@usuario" not in admin_help.casefold()
+    assert "responde al mensaje" in public_help.casefold()
+    assert "responde al mensaje" in admin_help.casefold()
+
+
 def test_plain_chat_does_not_receive_a_chat_reply():
     b=bot()
     asyncio.run(b.handle_event({"type":"message","threadId":"r","message":{"content":"hola a todos","author":{"uid":"u","nickname":"Persona"}}}))
