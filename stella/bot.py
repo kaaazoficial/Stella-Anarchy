@@ -3371,6 +3371,14 @@ class StellaBot:
             char for char in str(args or "")
             if unicodedata.category(char) not in {"Cf", "Cc"}
         ).strip()
+        amount_match = re.search(
+            r"(?:^|\\s)(\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+)\\s*$",
+            clean_args,
+        )
+        recipient_args = (
+            clean_args[:amount_match.start()].strip()
+            if amount_match else clean_args
+        )
         if message.get("_stella_reply_only_target"):
             reply_target = message.get("_stella_reply_target")
             target_uid = str(reply_target.get("uid") or "").strip() if isinstance(reply_target, dict) else ""
@@ -3412,12 +3420,12 @@ class StellaBot:
                 target_message = {
                     **message,
                     "_stella_command": "regalarpuntos",
-                    "content": clean_args,
+                    "content": recipient_args,
                 }
                 target = self._mentioned_user(target_message)
-                # Point grants may use a unique exact multi-word profile label,
-                # but never Anarchy's native mention metadata or a one-word
-                # nickname. Replies remain the preferred verified UID path.
+                # Parse the recipient from the webhook mention UID first.
+                # If no event UID matches, the compatibility fallback below
+                # remains limited to unique exact multi-word stored profiles.
                 if target is None and "@" in clean_args:
                     exact_targets = self._resolve_visible_mentions_in_text(
                         clean_args,
@@ -3433,10 +3441,6 @@ class StellaBot:
                             str(exact_targets[0]["uid"]),
                             str(exact_targets[0]["name"])[:80],
                         )
-        amount_match = re.search(
-            r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
-            clean_args,
-        )
         if not target or not amount_match:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
