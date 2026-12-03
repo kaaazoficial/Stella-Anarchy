@@ -1414,6 +1414,7 @@ class StellaBot:
         self, message: dict[str, Any], sender_uid: str
     ) -> list[dict[str, str]]:
         command_name = self._recipient_command_name(message)
+        source_text = mention_system.recipient_input_text(message)
         if message.get("_stella_reply_only_target"):
             target = mention_system.identity_from_object(
                 message.get("_stella_reply_target"), allow_generic_id=False
@@ -1426,32 +1427,30 @@ class StellaBot:
                 return [target]
             return []
 
+        if "@" not in source_text:
+            reply_target = mention_system.identity_from_object(
+                message.get("_stella_reply_target"), allow_generic_id=False
+            )
+            if (
+                reply_target
+                and reply_target["uid"] != str(sender_uid or "").strip()
+                and reply_target["uid"] not in self._stella_identity_ids()
+            ):
+                return [reply_target]
+            embedded = mention_system.author_from_reply_objects(message)
+            if (
+                embedded
+                and embedded["uid"] != str(sender_uid or "").strip()
+                and embedded["uid"] not in self._stella_identity_ids()
+            ):
+                return [embedded]
+
         targets, _source_text, _structured = self._resolve_recipient_candidates(
             message,
             sender_uid,
             allow_name_fallback=self._recipient_name_fallback_allowed(command_name),
         )
-        if targets:
-            return targets[:20]
-
-        # A verified reply author is safer than an unverified visible label.
-        reply_target = mention_system.identity_from_object(
-            message.get("_stella_reply_target"), allow_generic_id=False
-        )
-        if (
-            reply_target
-            and reply_target["uid"] != str(sender_uid or "").strip()
-            and reply_target["uid"] not in self._stella_identity_ids()
-        ):
-            return [reply_target]
-        embedded = mention_system.author_from_reply_objects(message)
-        if (
-            embedded
-            and embedded["uid"] != str(sender_uid or "").strip()
-            and embedded["uid"] not in self._stella_identity_ids()
-        ):
-            return [embedded]
-        return []
+        return targets[:20]
     async def _mention_users(
         self, room_id: str, uid: str, name: str, args: str, message: dict[str, Any]
     ) -> None:
@@ -2771,10 +2770,6 @@ class StellaBot:
                 return None
             return target["uid"], target["name"][:80]
 
-        # Reply-only commands must never fall through to incidental mentions.
-        if message.get("_stella_reply_only_target"):
-            return valid_reply_target(reply_target)
-
         sender, _sender_name = self._author(message)
         targets, source_text, structured = self._resolve_recipient_candidates(
             message,
@@ -2817,6 +2812,17 @@ class StellaBot:
             )
             return target
 
+        # A reply with no explicit @ always targets the quoted author, before
+        # considering incidental structured mentions from the webhook.
+        if "@" not in source_text:
+            resolved_reply = valid_reply_target(reply_target)
+            if resolved_reply:
+                return finish(resolved_reply, "verified_reply")
+            embedded = mention_system.author_from_reply_objects(message)
+            resolved_embedded = valid_reply_target(embedded)
+            if resolved_embedded:
+                return finish(resolved_embedded, "reply_reference")
+
         if len(targets) == 1:
             target = targets[0]
             source = "anarchy_uid" if structured else "exact_stored_profile"
@@ -2824,21 +2830,21 @@ class StellaBot:
         if len(targets) > 1:
             return finish(None, "ambiguous_visible_targets")
 
-        # A written @label without a verifiable UID cannot override a verified
-        # reply author. This also covers clients whose structured mentions list
-        # is omitted from the webhook but whose reply metadata is available.
-        resolved_reply = valid_reply_target(reply_target)
-        if resolved_reply:
-            if "@" in source_text and not self._recipient_name_fallback_allowed(command_name):
-                return finish(None, "explicit_target_unverified")
-            return finish(resolved_reply, "verified_reply")
-        embedded = mention_system.author_from_reply_objects(message)
-        resolved_embedded = valid_reply_target(embedded)
-        if resolved_embedded:
-            if "@" in source_text and not self._recipient_name_fallback_allowed(command_name):
-                return finish(None, "explicit_target_unverified")
-            return finish(resolved_embedded, "reply_reference")
+        # An explicitly written @label must resolve to one UID. Social commands
+        # can fall back to a separately verified reply target; sensitive commands
+        # never substitute a different account for an unverified label.
         if "@" in source_text:
+            resolved_reply = valid_reply_target(reply_target)
+            if resolved_reply:
+                if not self._recipient_name_fallback_allowed(command_name):
+                    return finish(None, "explicit_target_unverified")
+                return finish(resolved_reply, "verified_reply")
+            embedded = mention_system.author_from_reply_objects(message)
+            resolved_embedded = valid_reply_target(embedded)
+            if resolved_embedded:
+                if not self._recipient_name_fallback_allowed(command_name):
+                    return finish(None, "explicit_target_unverified")
+                return finish(resolved_embedded, "reply_reference")
             return finish(None, "explicit_mention_unmatched")
         return finish(None, "no_unambiguous_target")
     @staticmethod
