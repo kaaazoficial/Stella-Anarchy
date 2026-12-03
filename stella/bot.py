@@ -1479,16 +1479,33 @@ class StellaBot:
             if isinstance(source, dict)
         )
         merged_mentions: list[dict[str, Any]] = []
-        seen_mention_uids: set[str] = set()
+        seen_mention_keys: set[str] = set()
         for source in mention_sources:
             for _, raw_mentions in _mention_field_entries(source):
                 for item in self._mention_payload_items(raw_mentions):
-                    target = self._mention_target_from_object(item)
-                    if not target or target["uid"] in seen_mention_uids:
+                    target = normalize_mention_object(item)
+                    if not target:
                         continue
-                    seen_mention_uids.add(target["uid"])
-                    merged_mentions.append(item)
+                    target_uid = str(target.get("uid") or "").strip()
+                    target_name = str(target.get("name") or "usuario").strip()[:80]
+                    if target_uid:
+                        dedupe_key = "uid:" + target_uid
+                    else:
+                        normalized_name = normalize_member_label(target_name)
+                        if not normalized_name or target_name == "usuario":
+                            continue
+                        dedupe_key = "name:" + normalized_name
+                    if dedupe_key in seen_mention_keys:
+                        continue
+                    seen_mention_keys.add(dedupe_key)
+                    merged_mentions.append({"uid": target_uid, "name": target_name})
+                    if len(merged_mentions) >= 20:
+                        break
+                if len(merged_mentions) >= 20:
+                    break
         if mention_field_present:
+            # Canonical data is kept on message so every command sees the same
+            # merged mentions whether Anarchy placed them on message or envelope.
             message_data["mentions"] = merged_mentions[:20]
 
         room_id = str(next(
