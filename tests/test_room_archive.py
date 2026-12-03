@@ -224,8 +224,9 @@ def test_archive_is_scoped_and_read_in_chronological_order(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_find_message_resolves_contentless_message_from_local_archive_cache(monkeypatch):
+def test_find_message_resolves_contentless_message_from_local_archive_cache(monkeypatch, tmp_path):
     async def scenario():
+        monkeypatch.setenv("ROOM_ARCHIVE_OUTBOX_PATH", str(tmp_path / "outbox.sqlite3"))
         archive, fake = _archive(monkeypatch)
         assert await archive.enqueue_event(
             "room-1", "chat.message.in",
@@ -253,6 +254,11 @@ def test_find_message_uses_exact_room_scoped_qdrant_lookup_after_restart(monkeyp
             "room-1", "chat.message.in",
             actor_uid="target-uid", actor_name="Persona citada",
             message_id="quoted-123", content=None,
+        )
+        await archive.record_event(
+            "room-2", "chat.message.in",
+            actor_uid="other-room-uid", actor_name="Otra sala",
+            message_id="quoted-123", content="Mismo ID en otra sala",
         )
         # Simulate a process restart: no in-memory copy remains.
         archive._recent_context_cache.clear()
