@@ -63,7 +63,7 @@ def test_payment_rejects_zero_and_negative_amounts_without_transfer():
         bot.replies.append(content)
 
     bot._reply = reply
-    message = {"mentions": [{"uid": "target", "nickname": "Destino"}]}
+    message = {"_stella_reply_target": {"uid": "target", "name": "Destino"}}
 
     asyncio.run(bot._pay("room", "sender", "Emisor", "0", message))
     asyncio.run(bot._pay("room", "sender", "Emisor", "-25", message))
@@ -91,7 +91,7 @@ def test_payment_success_reports_updated_balance():
         bot.replies.append(content)
 
     bot._reply = reply
-    message = {"mentions": [{"uid": "target", "nickname": "Destino"}]}
+    message = {"_stella_reply_target": {"uid": "target", "name": "Destino"}}
 
     asyncio.run(bot._pay("room", "sender", "Emisor", "25", message))
 

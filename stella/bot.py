@@ -1400,10 +1400,12 @@ class StellaBot:
         allow_name_fallback: bool = False,
     ) -> tuple[list[dict[str, str]], str, list[dict[str, str]]]:
         source_text = mention_system.recipient_input_text(message, content)
-        structured = self._structured_mention_targets(message, sender_uid)
-        targets = mention_system.targets_from_message(
-            message,
-            content,
+        # Recipient commands do not consume Anarchy's native mentions payload.
+        # Resolve only an exact visible @label against a registered profile;
+        # quoted-message author UIDs are handled by the dedicated reply path.
+        structured: list[dict[str, str]] = []
+        targets = mention_system.resolve_visible_mentions(
+            source_text,
             getattr(self, "store", None),
             sender_uid=sender_uid,
             excluded_uids=self._stella_identity_ids(),
@@ -1464,19 +1466,16 @@ class StellaBot:
             await self._reply(
                 room_id,
                 "Para mencionar a alguien, responde a su mensaje con !mencionar "
-                "o inclúyelo como mención en el propio mensaje.",
+                "o escribe su @nombre exacto tal como aparece en la cuenta.",
                 message,
             )
             return
         visible_arg_targets = self._resolve_visible_mentions_in_text(
             args,
             uid,
-            structured_targets=self._structured_mention_targets(message, uid),
+            structured_targets=[],
         )
         visible_arg_uids = {target["uid"] for target in visible_arg_targets}
-        argument_mentions = self._structured_mention_targets(message, uid)
-        if argument_mentions and args.count("@") == len(argument_mentions):
-            visible_arg_uids.update(target["uid"] for target in argument_mentions)
         missing_labels = [
             target for target in targets if target["uid"] not in visible_arg_uids
         ]
@@ -3558,18 +3557,16 @@ class StellaBot:
                     str(internal_target[1] or internal_target[0]).strip()[:80],
                 )
             else:
-                structured_targets = self._structured_mention_targets(message, uid)
                 target_message = {
                     **message,
                     "_stella_command": "regalarpuntos",
                     "content": clean_args,
                 }
                 target = self._mentioned_user(target_message)
-                # Owner grant compatibility: allow an exact, unique multi-word
-                # profile name only when Anarchy supplied no structured UID.
-                # Single-token manual @labels stay fail-closed, preventing the
-                # previous accidental grant to an unrelated cached account.
-                if target is None and not structured_targets and "@" in clean_args:
+                # Point grants may use a unique exact multi-word profile label,
+                # but never Anarchy's native mention metadata or a one-word
+                # nickname. Replies remain the preferred verified UID path.
+                if target is None and "@" in clean_args:
                     exact_targets = self._resolve_visible_mentions_in_text(
                         clean_args,
                         uid,
@@ -3699,7 +3696,7 @@ class StellaBot:
             flags=re.IGNORECASE,
         )
 
-        if target is None and not self._structured_mention_targets(message, uid):
+        if target is None:
             reply_target = message.get("_stella_reply_target")
             if isinstance(reply_target, dict) and reply_target.get("uid") and reply_target.get("name"):
                 target = (str(reply_target["uid"]), str(reply_target["name"])[:80])
@@ -3954,7 +3951,7 @@ class StellaBot:
                 await self._reply(
                     room_id,
                     f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')} @usuario. "
-                    "Usa una mención real de Anarchy o responde al mensaje de esa persona.",
+                    "Escribe el @nombre exacto de una cuenta registrada o responde al mensaje de esa persona.",
                     message,
                 )
             return
@@ -4493,7 +4490,9 @@ class StellaBot:
             for part in re.split(r"\s*(?:\+|,|\by\b)\s*", clean_args, flags=re.I)
             if part.strip()
         ]
-        explicit_mentions = self._structured_mention_targets(message, uid)
+        # Ship recipients come from exact visible @labels or a verified reply,
+        # never from Anarchy's native message.mentions payload.
+        explicit_mentions: list[dict[str, str]] = []
         mentions = explicit_mentions
 
         def clean_label(value: Any) -> str:
@@ -4568,7 +4567,7 @@ class StellaBot:
             if not target:
                 await self._reply(
                     room_id,
-                    "No pude identificar esa cuenta de Anarchy. Menciónala directamente o usa su nombre sin @ si es un personaje ficticio.",
+                    "No pude identificar esa cuenta. Escribe su @nombre exacto de una cuenta registrada o responde a su mensaje.",
                     message,
                 )
                 return

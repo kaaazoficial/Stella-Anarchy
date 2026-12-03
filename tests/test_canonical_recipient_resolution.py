@@ -52,7 +52,7 @@ def test_economy_command_never_uses_unverified_name_only_fallback():
     assert bot._mentioned_user(message, content="@Destino 10000") is None
 
 
-def test_sensitive_command_accepts_nested_anarchy_uid_aliases():
+def test_sensitive_command_ignores_nested_anarchy_mention_metadata():
     bot = make_bot()
     message = {
         "_stella_command": "regalarpuntos",
@@ -63,7 +63,7 @@ def test_sensitive_command_accepts_nested_anarchy_uid_aliases():
         },
     }
 
-    assert bot._mentioned_user(message, content="10000") == ("target-uid", "Destino")
+    assert bot._mentioned_user(message, content="10000") is None
 
 
 def test_sensitive_command_accepts_verified_reply_author():
@@ -145,15 +145,14 @@ def test_economy_explicit_unverified_name_does_not_fall_back_to_reply_target():
     ) is None
 
 
-def test_structured_anarchy_mention_wins_over_verified_reply_target():
+def test_native_mention_metadata_is_ignored_for_recipient_selection():
     bot = make_bot()
     message = {
         "author": {"uid": "sender-uid"},
         "_stella_command": "acariciar",
-        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
         "mentions": [{"uid": "explicit-uid", "nickname": "Explicit Target"}],
     }
 
     assert bot._mentioned_user(
         message, content="!acariciar @Explicit Target"
-    ) == ("explicit-uid", "Explicit Target")
+    ) is None
