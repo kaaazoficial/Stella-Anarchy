@@ -4540,7 +4540,7 @@ class StellaBot:
                     message,
                 )
                 return
-        elif len(mentions) == 1:
+            elif len(mentions) == 1:
                 pair = [
                     {"uid": str(uid), "name": clean_label(name) or "Usuario"},
                     {"uid": str(mentions[0]["uid"]), "name": clean_label(mentions[0]["name"])},
