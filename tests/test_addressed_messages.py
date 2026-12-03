@@ -1694,7 +1694,7 @@ def test_multiple_scalar_native_uids_are_resolved_in_anarchy_order():
     b = bot()
     message = {
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
-        "mentions": ["first-native-uid", "second-native-uid"],
+        "mentions": ["111111", "222222"],
     }
 
     targets, _source, structured = b._resolve_recipient_candidates(
@@ -1705,12 +1705,12 @@ def test_multiple_scalar_native_uids_are_resolved_in_anarchy_order():
     )
 
     assert structured == [
-        {"uid": "first-native-uid", "name": "usuario"},
-        {"uid": "second-native-uid", "name": "usuario"},
+        {"uid": "111111", "name": "usuario"},
+        {"uid": "222222", "name": "usuario"},
     ]
     assert targets == [
-        {"uid": "first-native-uid", "name": "Primero"},
-        {"uid": "second-native-uid", "name": "Segundo"},
+        {"uid": "111111", "name": "Primero"},
+        {"uid": "222222", "name": "Segundo"},
     ]
 
 
