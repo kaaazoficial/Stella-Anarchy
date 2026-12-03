@@ -2149,3 +2149,30 @@ def test_reply_target_cache_is_filled_by_incoming_message_event():
         "sender-uid",
     ))
     assert target == {"uid": "quoted-uid", "name": "Miwa"}
+
+
+def test_reply_target_cache_uses_message_id_from_nested_webhook_envelope():
+    b = bot()
+    b._reply_author_cache = {}
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "data": {
+            "result": {
+                "messageId": "quoted-message-90210",
+                "message": {
+                    "content": "Mensaje original",
+                    "author": {"uid": "quoted-uid", "nickname": "Persona citada"},
+                },
+            }
+        },
+    }))
+
+    target = asyncio.run(b._resolve_reply_target(
+        "room-1", {"replyMessageId": "quoted-message-90210"}, "sender-uid"
+    ))
+
+    assert target == {"uid": "quoted-uid", "name": "Persona citada"}
+    cached = b._reply_author_cache[("room-1", "quoted-message-90210")]
+    assert cached[1:] == ("quoted-uid", "Persona citada")
