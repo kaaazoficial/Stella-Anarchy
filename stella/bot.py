@@ -2427,37 +2427,30 @@ class StellaBot:
             "eliminarmensajes": self._delete_own_messages,
         }
         social_actions = set(SOCIAL_ACTION_COMMANDS)
-        # When a command normally targets another person, a reply supplies that
-        # person implicitly. Resolve the quoted message through Anarchy only when
-        # the command lacks explicit arguments.
+        # All recipient-bearing commands use one reply path. A visible @mention
+        # takes precedence; otherwise a reply points to the author of the quoted
+        # message. The referenced message ID is never treated as a recipient UID.
         target_commands = social_actions | {
-            "roast", "afinidad", "amistad", "reputacion", "duelo",
+            "roast", "afinidad", "amistad", "reputacion", "duelo", "ship",
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
             "quitarbanco", "quitarpuntos", "apostar", "advertir",
             "mencionar", "mention", "perfil",
         }
-        # For owner grants written as "!regalarpuntos 10.000" while replying
-        # to a member, the quoted author is the recipient. Anarchy may also attach
-        # unrelated mention metadata (for example, a participant named "L");
-        # never let that metadata override the explicit reply target.
-        clean_target_args = "".join(
-            char for char in str(args or "")
-            if unicodedata.category(char) not in {"Cf", "Cc"}
-        ).strip()
-        amount_only_grant = (
-            command in {"regalarpuntos", "darpuntos"}
-            and re.fullmatch(r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)", clean_target_args) is not None
+        target_text = (
+            str(args or "").partition("|")[0]
+            if command == "advertir" else str(args or "")
         )
-        has_reply_reference = bool(self._reply_reference_objects(message)) or any(
-            message.get(key) for key in (
-                "replyMessageId", "reply_message_id", "replyToMessageId",
-                "reply_to_message_id", "replyMessage", "reply_message",
-                "replyTo", "reply_to", "reply",
+        explicit_target = "@" in target_text
+        reply_context = bool(
+            mention_system.reply_reference_objects(message)
+            or mention_system.reply_message_ids(message)
+            or any(
+                _normalized_payload_key(key) in _REPLY_METADATA_KEYS
+                for key in message
             )
         )
-        if amount_only_grant and has_reply_reference:
-            # A verified reply author outranks incidental mention metadata.
-            message["_stella_reply_only_target"] = True
+        if command in target_commands and reply_context and not explicit_target:
+            message.pop("_stella_reply_target", None)
             message["_stella_resolving_command"] = command
             try:
                 reply_target = await self._resolve_reply_target(room_id, message, uid)
@@ -2466,60 +2459,7 @@ class StellaBot:
             if reply_target:
                 message["_stella_reply_target"] = reply_target
             else:
-                message["_stella_reply_target_unresolved"] = True
-        else:
-            message.pop("_stella_reply_only_target", None)
-
-        single_target_commands = {
-            "pagar", "transferir", "regalo", "regalarpuntos",
-            "darpuntos", "quitarpuntos", "quitarbanco", "apostar",
-            "advertir",
-        }
-        target_text = (
-            str(args or "").partition("|")[0]
-            if command == "advertir" else args
-        )
-        has_explicit_target_text = "@" in target_text
-        has_reply_context = bool(self._reply_reference_objects(message)) or any(
-            message.get(key) for key in (
-                "replyMessageId", "reply_message_id", "replyToMessageId",
-                "reply_to_message_id",
-            )
-        )
-        needs_reply_target = (
-            not args
-            or (
-                command in single_target_commands
-                and (
-                    not self._mentioned_user({**message, "content": target_text})
-                    or (has_reply_context and not has_explicit_target_text)
-                )
-            )
-            or (
-                command in social_actions | {"roast"}
-                and (
-                    not self._mentioned_user({**message, "content": str(args or "")})
-                    or (has_reply_context and not str(args or "").strip().startswith("@"))
-                )
-            )
-            or (
-                command in {"mencionar", "mention"}
-                and not self._mention_targets(
-                    {**message, "content": str(args or "")},
-                    uid,
-                )
-            )
-        )
-
-        if command in target_commands and needs_reply_target and not amount_only_grant:
-            message["_stella_resolving_command"] = command
-            try:
-                reply_target = await self._resolve_reply_target(room_id, message, uid)
-            finally:
-                message.pop("_stella_resolving_command", None)
-            if reply_target:
-                message["_stella_reply_target"] = reply_target
-
+                message.pop("_stella_reply_target", None)
         if command in social_actions:
             message["_stella_social_action"] = SOCIAL_ACTION_COMMANDS.get(command, command)
             await self._social_action(room_id, uid, name, args, message)
@@ -2802,34 +2742,22 @@ class StellaBot:
         content: Any | None = None,
     ) -> tuple[str, str] | None:
         command_name = self._recipient_command_name(message)
+        source_text = mention_system.recipient_input_text(message, content)
         reply_target = message.get("_stella_reply_target")
 
         def valid_reply_target(value: Any) -> tuple[str, str] | None:
             target = mention_system.identity_from_object(value, allow_generic_id=False)
-            if not target:
+            if not target or target["uid"] in self._stella_identity_ids():
                 return None
-            if target["uid"] in self._stella_identity_ids():
+            sender_id, _sender_name = self._author(message)
+            if target["uid"] == sender_id:
                 return None
             return target["uid"], target["name"][:80]
 
-        if message.get("_stella_reply_only_target"):
-            resolved_reply = valid_reply_target(reply_target)
-            if resolved_reply:
-                return resolved_reply
-
-        sender = next(
-            (
-                (message.get(key) or {}).get("uid")
-                or (message.get(key) or {}).get("userId")
-                or (message.get(key) or {}).get("user_id")
-                for key in ("author", "sender", "user", "member")
-                if isinstance(message.get(key), dict)
-            ),
-            "",
-        )
+        sender, _sender_name = self._author(message)
         targets, source_text, structured = self._resolve_recipient_candidates(
             message,
-            str(sender or "").strip(),
+            sender,
             content=content,
             allow_name_fallback=self._recipient_name_fallback_allowed(command_name),
         )
@@ -2868,27 +2796,25 @@ class StellaBot:
             )
             return target
 
+        # An explicit @ always wins. Otherwise, a reply targets the quoted
+        # author's UID, even if the event contains unrelated mentions metadata.
+        if "@" not in source_text:
+            resolved_reply = valid_reply_target(reply_target)
+            if resolved_reply:
+                return finish(resolved_reply, "verified_reply")
+            embedded = mention_system.author_from_reply_objects(message)
+            resolved_embedded = valid_reply_target(embedded)
+            if resolved_embedded:
+                return finish(resolved_embedded, "reply_reference")
+
         if len(targets) == 1:
             target = targets[0]
             source = "anarchy_uid" if structured else "exact_room_profile"
             return finish((target["uid"], target["name"][:80]), source)
         if len(targets) > 1:
             return finish(None, "ambiguous_visible_targets")
-
-        # An explicit @ that did not resolve must never silently fall through
-        # to the author of a different quoted message.
         if "@" in source_text:
             return finish(None, "explicit_mention_unmatched")
-
-        resolved_reply = valid_reply_target(reply_target)
-        if resolved_reply:
-            return finish(resolved_reply, "verified_reply")
-
-        embedded = mention_system.author_from_reply_objects(message)
-        resolved_embedded = valid_reply_target(embedded)
-        if resolved_embedded:
-            return finish(resolved_embedded, "reply_reference")
-
         return finish(None, "no_unambiguous_target")
     @staticmethod
     def _normalize_member_label(value: Any) -> str:
