@@ -94,11 +94,8 @@ def test_every_new_interaction_has_a_specific_response_or_consent_prompt():
     bot = object.__new__(StellaBot)
     bot.settings = SimpleNamespace(command_prefix="!")
     bot._social_interactions = {}
-    bot._mentioned_user = lambda message: (
-        ("target-uid", "Destino")
-        if message.get("_stella_social_action") in CONSENT_REQUIRED_SOCIAL_ACTIONS
-        else None
-    )
+    bot.store = SimpleNamespace(add_affinity=lambda *_args: None)
+    bot._mentioned_user = lambda message, **_kwargs: ("target-uid", "Destino")
     replies = []
 
     class Platform:
