@@ -292,9 +292,9 @@ def test_scalar_native_uid_lists_preserve_order_for_multiple_visible_mentions():
 
 def test_scalar_native_mention_can_activate_stella_by_authenticated_uid():
     assert mentions.identity_mentioned(
-        {"mentions": ["stella-uid"]},
+        {"mentions": ["123456789"]},
         "",
-        {"stella-uid"},
+        {"123456789"},
         set(),
     )
 
