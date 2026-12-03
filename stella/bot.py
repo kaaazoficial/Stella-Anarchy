@@ -1366,7 +1366,7 @@ class StellaBot:
         """Resolve several recipients through the same service used by single-target commands."""
         resolver = self._mention_resolver()
         reply_target = message.get("_stella_reply_target")
-        targets, source = resolver.resolve_recipients(
+        targets, _source = resolver.resolve_recipients(
             message,
             sender_uid,
             content=message.get("content") or message.get("text") or "",
