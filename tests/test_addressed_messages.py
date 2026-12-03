@@ -1754,7 +1754,7 @@ def test_social_action_uses_target_uid_from_the_incoming_mention_event():
     ))
 
     assert len(b.platform.sent) == 1
-    assert "@Destino" in b.platform.sent[0][1]
+    assert "quiere realizar la interacción" in b.platform.sent[0][1]
     session = b._social_interactions[("r", "sent-1")]
     assert session["target_uid"] == "native-target-uid"
 
