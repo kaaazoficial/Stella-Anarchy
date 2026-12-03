@@ -20,7 +20,7 @@ def exact_store(records=()):
     )
 
 
-def test_structured_mentions_accept_nested_anarchy_uid_aliases():
+def test_anarchy_structured_mentions_accept_uid_aliases_and_common_wrapper():
     message = {
         "mentions": {
             "items": [
@@ -34,7 +34,23 @@ def test_structured_mentions_accept_nested_anarchy_uid_aliases():
     ]
 
 
-def test_structured_mentions_exclude_sender_and_bot_accounts():
+def test_anarchy_structured_mentions_use_native_uid_and_nickname_directly():
+    message = {
+        "mentions": [
+            {"uid": "first-uid", "nickname": "First"},
+            {"userId": "second-uid", "username": "Second"},
+            {"id": "third-uid", "displayName": "Third"},
+        ]
+    }
+
+    assert mentions.structured_targets(message) == [
+        {"uid": "first-uid", "name": "First"},
+        {"uid": "second-uid", "name": "Second"},
+        {"uid": "third-uid", "name": "Third"},
+    ]
+
+
+def test_structured_mentions_exclude_sender_and_stella():
     message = {
         "mentions": [
             {"uid": "sender-uid", "nickname": "Sender"},
@@ -59,7 +75,19 @@ def test_zero_and_boolean_mention_uids_are_rejected():
     }) == []
 
 
-def test_visible_multiword_unicode_nickname_matches_one_exact_profile():
+def test_structured_mention_takes_priority_over_visible_nickname():
+    store = exact_store([("other-uid", "Visible Name")])
+    message = {
+        "mentions": [{"uid": "actual-uid", "nickname": "Different Name"}],
+        "content": "!acariciar @Visible Name",
+    }
+
+    assert mentions.targets_from_message(
+        message, message["content"], store, sender_uid="sender-uid"
+    ) == [{"uid": "actual-uid", "name": "Different Name"}]
+
+
+def test_visible_multiword_nickname_matches_one_exact_profile():
     store = exact_store([("target-uid", "Míembro Uno")])
     message = {"author": {"uid": "sender-uid"}, "mentions": []}
 
@@ -73,10 +101,9 @@ def test_visible_nickname_fallback_rejects_ambiguous_accounts():
         ("target-one", "Destino"),
         ("target-two", "Ｄｅｓｔｉｎｏ"),
     ])
-    message = {"mentions": []}
 
     assert mentions.target_from_message(
-        message, "!besar @Destino", store, sender_uid="sender-uid"
+        {"mentions": []}, "!besar @Destino", store, sender_uid="sender-uid"
     ) is None
 
 
@@ -84,9 +111,7 @@ def test_visible_nickname_fallback_never_uses_partial_matches():
     store = exact_store([("target-uid", "Alpha Member")])
 
     assert mentions.resolve_visible_mentions(
-        "@Alpha",
-        store,
-        sender_uid="sender-uid",
+        "@Alpha", store, sender_uid="sender-uid"
     ) == []
 
 
@@ -102,40 +127,39 @@ def test_visible_nickname_fallback_can_be_disabled_for_sensitive_commands():
     ) == []
 
 
-def test_structured_uid_wins_over_a_missing_visible_nickname():
-    store = exact_store()
-    message = {"mentions": [{"uid": "target-uid"}]}
-
-    assert mentions.target_from_message(
-        message,
+def test_uid_only_native_mention_is_not_lost_when_name_is_missing():
+    assert mentions.targets_from_message(
+        {"mentions": [{"uid": "target-uid"}]},
         "!acariciar @Decorated User",
-        store,
+        exact_store(),
         sender_uid="sender-uid",
-    ) == {"uid": "target-uid", "name": "usuario"}
+    ) == [{"uid": "target-uid", "name": "usuario"}]
 
 
-def test_structured_nickname_mismatch_does_not_redirect_to_cached_profile():
-    store = exact_store([("other-uid", "Visible Name")])
-    message = {"mentions": [{"uid": "actual-uid", "nickname": "Different Name"}]}
+def test_multiple_native_mentions_keep_anarchy_order_for_ship():
+    message = {
+        "mentions": [
+            {"uid": "first-uid", "nickname": "First"},
+            {"uid": "second-uid", "nickname": "Second"},
+        ]
+    }
 
     assert mentions.targets_from_message(
-        message,
-        "!acariciar @Visible Name",
-        store,
-        sender_uid="sender-uid",
-    ) == []
+        message, "!ship @First + @Second", exact_store(), sender_uid="sender-uid"
+    ) == [
+        {"uid": "first-uid", "name": "First"},
+        {"uid": "second-uid", "name": "Second"},
+    ]
 
 
-def test_multiple_multiword_mentions_resolve_in_text_order():
+def test_multiple_visible_multiword_nicknames_resolve_in_text_order():
     store = exact_store([
         ("first-uid", "Jose Antonio"),
         ("second-uid", "Maria Sol"),
     ])
 
     assert mentions.resolve_visible_mentions(
-        "!ship @Jose Antonio + @Maria Sol",
-        store,
-        sender_uid="sender-uid",
+        "!ship @Jose Antonio + @Maria Sol", store, sender_uid="sender-uid"
     ) == [
         {"uid": "first-uid", "name": "Jose Antonio"},
         {"uid": "second-uid", "name": "Maria Sol"},
@@ -146,9 +170,7 @@ def test_email_address_is_not_treated_as_an_at_mention():
     store = exact_store([("target-uid", "persona")])
 
     assert mentions.resolve_visible_mentions(
-        "contacto persona@example.com",
-        store,
-        sender_uid="sender-uid",
+        "contacto persona@example.com", store, sender_uid="sender-uid"
     ) == []
 
 
@@ -161,38 +183,24 @@ def test_wrapped_uid_mention_requires_a_known_profile():
     )
 
     assert mentions.target_from_message(
-        {"mentions": []},
-        "!perfil <@known-uid>",
-        store,
-        sender_uid="sender-uid",
+        {"mentions": []}, "!perfil <@known-uid>", store, sender_uid="sender-uid"
     ) == {"uid": "known-uid", "name": "Known User"}
 
     assert mentions.target_from_message(
-        {"mentions": []},
-        "!perfil <@unknown-uid>",
-        store,
-        sender_uid="sender-uid",
+        {"mentions": []}, "!perfil <@unknown-uid>", store, sender_uid="sender-uid"
     ) is None
 
 
 def test_bot_can_be_addressed_by_exact_visible_name_or_structured_uid():
     assert mentions.identity_mentioned(
-        {"mentions": []},
-        "@Stella, ¿puedes ayudar?",
-        {"stella-uid"},
-        {"Stella"},
+        {"mentions": []}, "@Stella, ¿puedes ayudar?", {"stella-uid"}, {"Stella"}
     )
     assert mentions.identity_mentioned(
         {"mentions": [{"user": {"userId": "stella-uid"}}]},
-        "hola",
-        {"stella-uid"},
-        {"Stella"},
+        "hola", {"stella-uid"}, {"Stella"}
     )
     assert not mentions.identity_mentioned(
-        {"mentions": []},
-        "@NotStella",
-        {"stella-uid"},
-        {"Stella"},
+        {"mentions": []}, "@NotStella", {"stella-uid"}, {"Stella"}
     )
 
 
@@ -229,43 +237,7 @@ def test_message_read_response_returns_author_uid_not_message_id():
     }
 
 
-def test_multiple_uid_only_structured_mentions_keep_anarchy_order():
-    store = exact_store()
-    message = {
-        "mentions": [
-            {"uid": "first-uid"},
-            {"uid": "second-uid"},
-        ]
-    }
-
-    assert mentions.targets_from_message(
-        message,
-        "!ship @Decorated One + @Decorated Two",
-        store,
-        sender_uid="sender-uid",
-    ) == [
-        {"uid": "first-uid", "name": "usuario"},
-        {"uid": "second-uid", "name": "usuario"},
-    ]
-
-
-def test_bang_wrapped_uid_mention_is_supported():
-    store = SimpleNamespace(
-        get_profile=lambda uid: (
-            {"uid": uid, "nickname": "Known User"} if uid == "known-uid" else None
-        ),
-        find_user_by_normalized_nickname=lambda _label: [],
-    )
-
-    assert mentions.target_from_message(
-        {"mentions": []},
-        "!perfil <@!known-uid>",
-        store,
-        sender_uid="sender-uid",
-    ) == {"uid": "known-uid", "name": "Known User"}
-
-
-def test_nested_user_uid_wins_over_generic_wrapper_id():
+def test_nested_mention_user_uid_wins_over_generic_wrapper_id():
     message = {
         "mentions": [{
             "id": "mention-record-id",
@@ -277,3 +249,16 @@ def test_nested_user_uid_wins_over_generic_wrapper_id():
     assert mentions.structured_targets(message) == [
         {"uid": "actual-user-uid", "name": "Actual User"}
     ]
+
+
+def test_bang_wrapped_uid_mention_is_supported_when_profile_is_known():
+    store = SimpleNamespace(
+        get_profile=lambda uid: (
+            {"uid": uid, "nickname": "Known User"} if uid == "known-uid" else None
+        ),
+        find_user_by_normalized_nickname=lambda _label: [],
+    )
+
+    assert mentions.target_from_message(
+        {"mentions": []}, "!perfil <@!known-uid>", store, sender_uid="sender-uid"
+    ) == {"uid": "known-uid", "name": "Known User"}
