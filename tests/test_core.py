@@ -258,3 +258,62 @@ def test_webhook_duplicate_delivery_is_processed_once_after_acknowledgement(monk
         assert calls == 1
 
     asyncio.run(scenario())
+
+
+def test_shutdown_drains_accepted_webhook_dispatches_before_cancelling(monkeypatch):
+    import asyncio
+    import main
+
+    async def scenario():
+        active = set()
+        monkeypatch.setattr(main, "_active_event_tasks", active)
+        completed = []
+
+        async def dispatch():
+            await asyncio.sleep(0.01)
+            completed.append("done")
+
+        task = asyncio.create_task(dispatch())
+        active.add(task)
+        await main._drain_pending_webhook_dispatches(timeout_seconds=0.2)
+
+        assert completed == ["done"]
+        assert task.done()
+        assert not task.cancelled()
+        assert active == set()
+
+    asyncio.run(scenario())
+
+
+def test_shutdown_cancels_only_webhook_dispatches_that_exceed_the_grace_period(monkeypatch):
+    import asyncio
+    import main
+
+    async def scenario():
+        active = set()
+        monkeypatch.setattr(main, "_active_event_tasks", active)
+        never = asyncio.Event()
+
+        async def dispatch():
+            await never.wait()
+
+        task = asyncio.create_task(dispatch())
+        active.add(task)
+        await main._drain_pending_webhook_dispatches(timeout_seconds=0.01)
+
+        assert task.done()
+        assert task.cancelled()
+        assert active == set()
+
+    asyncio.run(scenario())
+
+
+def test_webhook_shutdown_drain_timeout_is_bounded(monkeypatch):
+    import main
+
+    monkeypatch.setenv("WEBHOOK_SHUTDOWN_DRAIN_SECONDS", "99")
+    assert main._webhook_shutdown_drain_timeout_seconds() == 20.0
+    monkeypatch.setenv("WEBHOOK_SHUTDOWN_DRAIN_SECONDS", "-5")
+    assert main._webhook_shutdown_drain_timeout_seconds() == 0.0
+    monkeypatch.setenv("WEBHOOK_SHUTDOWN_DRAIN_SECONDS", "not-a-number")
+    assert main._webhook_shutdown_drain_timeout_seconds() == 8.0
