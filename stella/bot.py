@@ -3372,7 +3372,7 @@ class StellaBot:
             if unicodedata.category(char) not in {"Cf", "Cc"}
         ).strip()
         amount_match = re.search(
-            r"(?:^|\\s)(\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+)\\s*$",
+            r"(?:^|\s)(\d{1,3}(?:[.,\s]\d{3})+|\d+)\s*$",
             clean_args,
         )
         recipient_args = (
