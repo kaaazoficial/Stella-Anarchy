@@ -1667,3 +1667,83 @@ def test_social_action_explicit_mention_uses_exact_account_from_event_metadata()
 
     assert len(b.platform.sent) == 1
     assert "@Destino" in b.platform.sent[0][1]
+
+
+
+@pytest.mark.parametrize("mention_location", ["message", "event"])
+@pytest.mark.parametrize("command", ["roast", "acariciar", "ship"])
+def test_real_anarchy_mention_targets_decorated_account_for_recipient_commands(
+    mention_location,
+    command,
+):
+    b = bot()
+    decorated_name = "𐙚 ! 𝟐𝟐𝟐 ⋅ ( 𝐂𝐇𝐀𝐎-𝐘𝐈 )"
+    message = {
+        "messageId": "command-message",
+        "content": f"!{command} @{decorated_name}",
+        "author": {"uid": "sender-uid", "nickname": "SINNER"},
+    }
+    event = {
+        "type": "message",
+        "threadId": "room-1",
+        "message": message,
+    }
+    mention = {"uid": "real-target-uid", "nickname": decorated_name}
+    if mention_location == "message":
+        message["mentions"] = [mention]
+    else:
+        event["mentions"] = [mention]
+
+    asyncio.run(b.handle_event(event))
+
+    assert len(b.platform.sent) == 1
+    response = b.platform.sent[0][1]
+    assert decorated_name in response
+    assert "Uso:" not in response
+    assert "No pude identificar" not in response
+
+
+def test_reply_target_is_resolved_from_a_recent_message_without_render_read_api():
+    b = bot()
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "90210",
+            "content": "Hola, ¿cómo estás?",
+            "author": {"uid": "quoted-uid", "nickname": "Miwa"},
+        },
+    }))
+
+    assert b._reply_author_cache[("room-1", "90210")][1:] == ("quoted-uid", "Miwa")
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "90211",
+            "replyMessageId": "90210",
+            "content": "!acariciar",
+            "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        },
+    }))
+
+    assert any("@Miwa" in sent[1] for sent in b.platform.sent)
+    assert "Uso:" not in b.platform.sent[-1][1]
+
+
+def test_reply_author_cache_is_room_scoped():
+    b = bot()
+    b._remember_reply_author("room-a", "12345", "target-a", "A")
+    b._remember_reply_author("room-b", "12345", "target-b", "B")
+
+    target_a = asyncio.run(b._resolve_reply_target(
+        "room-a", {"replyMessageId": "12345"}, "sender"
+    ))
+    target_b = asyncio.run(b._resolve_reply_target(
+        "room-b", {"replyMessageId": "12345"}, "sender"
+    ))
+
+    assert target_a == {"uid": "target-a", "name": "A"}
+    assert target_b == {"uid": "target-b", "name": "B"}
