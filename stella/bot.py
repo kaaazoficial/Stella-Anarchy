@@ -1560,6 +1560,32 @@ class StellaBot:
             "mentions" in source for source in mention_sources
             if isinstance(source, dict)
         )
+        # Capture the raw shape before normalizing native mentions into UID
+        # objects. Keep only counts, Python types and property names; never
+        # retain or emit the raw UID/nickname values in audit events.
+        raw_mention_entries: list[Any] = []
+        seen_mention_sources: set[int] = set()
+        for source in ([message_source] if isinstance(message_source, dict) else []) + event_containers:
+            marker = id(source)
+            if marker in seen_mention_sources or "mentions" not in source:
+                continue
+            seen_mention_sources.add(marker)
+            raw_value = source.get("mentions")
+            if isinstance(raw_value, list):
+                raw_mention_entries.extend(raw_value[:20])
+            elif raw_value is not None:
+                raw_mention_entries.append(raw_value)
+        message_data["_stella_mention_raw_entry_count"] = len(raw_mention_entries[:20])
+        message_data["_stella_mention_raw_entry_types"] = ",".join(sorted({
+            type(item).__name__ for item in raw_mention_entries[:20]
+        }))
+        message_data["_stella_mention_raw_entry_keys"] = ",".join(sorted({
+            _normalized_payload_key(key)
+            for item in raw_mention_entries[:20]
+            if isinstance(item, dict)
+            for key in item
+            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", str(key))
+        }))
         merged_mentions: list[dict[str, Any]] = []
         seen_mention_uids: set[str] = set()
         for source in mention_sources:
@@ -2691,6 +2717,33 @@ class StellaBot:
             for item in mention_items
             if self._mention_target_from_object(item)
         })
+        # Prefer the shape captured from the original signed webhook before
+        # the ingestion layer converts recognized entries to UID dictionaries.
+        raw_mention_entry_count = int(
+            message.get("_stella_mention_raw_entry_count", 0) or 0
+        )
+        raw_mention_types = str(
+            message.get("_stella_mention_raw_entry_types") or ""
+        )
+        raw_mention_keys = str(
+            message.get("_stella_mention_raw_entry_keys") or ""
+        )
+        if "_stella_mention_raw_entry_count" not in message:
+            raw_mention_entries = (
+                raw_mentions if isinstance(raw_mentions, list)
+                else [raw_mentions] if raw_mentions is not None else []
+            )
+            raw_mention_entry_count = len(raw_mention_entries[:20])
+            raw_mention_types = ",".join(sorted({
+                type(item).__name__ for item in raw_mention_entries[:20]
+            }))
+            raw_mention_keys = ",".join(sorted({
+                _normalized_payload_key(key)
+                for item in raw_mention_entries[:20]
+                if isinstance(item, dict)
+                for key in item
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,39}", str(key))
+            }))
 
         def finish(
             target: tuple[str, str] | None, resolution_source: str
@@ -2700,6 +2753,9 @@ class StellaBot:
                 command=command_name[:40],
                 mention_field_present="mentions" in message,
                 mention_payload_type=type(raw_mentions).__name__,
+                mention_raw_entry_count=raw_mention_entry_count,
+                mention_raw_entry_types=raw_mention_types,
+                mention_raw_entry_keys=raw_mention_keys,
                 mention_item_count=len(mention_items),
                 mention_uid_types=",".join(uid_types),
                 structured_target_count=len(structured),

@@ -18,7 +18,9 @@ _MENTION_ID_FIELDS = (*_UID_FIELDS, "id")
 _NAME_FIELDS = ("nickname", "username", "displayName", "display_name", "name")
 _MENTION_WRAPPERS = (
     "items", "users", "mentions", "user", "member", "account",
-    "participant", "data",
+    "participant", "data", "targets", "recipients", "target", "recipient",
+    "entities", "entity", "mentionedUsers", "mentioned_users",
+    "mentionUsers", "mention_users", "mentionTargets", "mention_targets",
 )
 _AUTHOR_FIELDS = (
     "author", "sender", "user", "member", "from", "participant", "account",
@@ -121,6 +123,18 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
 
     def collect(value: Any, depth: int = 0) -> None:
         if len(items) >= MAX_MENTION_TARGETS or depth > MAX_MENTION_DEPTH:
+            return
+        # Numeric scalar UIDs are accepted in native mention arrays. Arbitrary
+        # strings are not: they may be display labels, and must never become
+        # account identities merely because they appear in a mentions field.
+        if isinstance(value, int) and not isinstance(value, bool):
+            if 0 < value and len(str(value)) <= 160:
+                items.append({"uid": str(value)})
+            return
+        if isinstance(value, str):
+            uid = value.strip()
+            if uid.isdigit() and uid.strip("0") and len(uid) <= 160:
+                items.append({"uid": uid})
             return
         if isinstance(value, list):
             marker = id(value)
@@ -367,8 +381,16 @@ def resolve_visible_mentions(
             elif len(labels) == len(native) and all(
                 normalize_member_label(item.get("name")) == "usuario" for item in native
             ):
+                # Anarchy's ordered native UID list is authoritative. Pairing
+                # labels is safe only when every native target lacks a name and
+                # the number of labels exactly matches the number of UIDs. The
+                # visible label supplies display text only; it never creates or
+                # changes an account UID.
                 target = native[index]
-                resolved[str(target["uid"])] = dict(target)
+                resolved[str(target["uid"])] = {
+                    "uid": str(target["uid"]),
+                    "name": _clean_name(label, fallback="usuario"),
+                }
             # Never redirect a structured Anarchy mention to a different cached profile.
             continue
 
@@ -405,6 +427,39 @@ def targets_from_message(
         message, store, sender_uid=sender_uid, excluded_uids=excluded_uids
     )
     if native:
+        source_text = recipient_input_text(message, args)
+        labels = visible_mention_labels(source_text)
+        # When Anarchy supplies ordered numeric UIDs without display names,
+        # pair them with visible labels only if the cardinality is identical.
+        # This does not derive UIDs from labels; the native UID list remains the
+        # sole source of account identity.
+        raw_mentions = message.get("mentions")
+        has_numeric_scalar_uid = isinstance(raw_mentions, list) and any(
+            (
+                isinstance(item, int) and not isinstance(item, bool) and item > 0
+            ) or (
+                isinstance(item, str)
+                and item.strip().isdigit()
+                and bool(item.strip().strip("0"))
+            )
+            for item in raw_mentions
+        )
+        if (
+            has_numeric_scalar_uid
+            and labels
+            and len(labels) == len(native)
+            and all(normalize_member_label(item.get("name")) == "usuario" for item in native)
+        ):
+            paired = resolve_visible_mentions(
+                source_text,
+                store,
+                sender_uid=sender_uid,
+                excluded_uids=excluded_uids,
+                structured=native,
+                allow_name_lookup=False,
+            )
+            if paired:
+                return paired
         return native
     if not allow_name_lookup:
         return []

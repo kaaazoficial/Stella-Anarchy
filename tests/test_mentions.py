@@ -251,6 +251,53 @@ def test_nested_mention_user_uid_wins_over_generic_wrapper_id():
     ]
 
 
+
+def test_native_mentions_accept_scalar_uid_entries_and_reject_invalid_values():
+    store = exact_store()
+    message = {"mentions": ["123456789", 123456789, True, 0, ""]}
+
+    assert mentions.structured_targets(
+        message, store, sender_uid="sender-uid"
+    ) == [
+        {"uid": "123456789", "name": "usuario"},
+    ]
+
+
+def test_scalar_native_uid_is_paired_with_one_visible_mention_label():
+    store = exact_store()
+    message = {
+        "mentions": ["123456789"],
+        "content": "!acariciar @Quimera",
+    }
+
+    assert mentions.targets_from_message(
+        message, message["content"], store, sender_uid="sender-uid"
+    ) == [{"uid": "123456789", "name": "Quimera"}]
+
+
+def test_scalar_native_uid_lists_preserve_order_for_multiple_visible_mentions():
+    store = exact_store()
+    message = {
+        "mentions": ["111", "222"],
+        "content": "!ship @Primero + @Segundo",
+    }
+
+    assert mentions.targets_from_message(
+        message, message["content"], store, sender_uid="sender-uid"
+    ) == [
+        {"uid": "111", "name": "Primero"},
+        {"uid": "222", "name": "Segundo"},
+    ]
+
+
+def test_scalar_native_mention_can_activate_stella_by_authenticated_uid():
+    assert mentions.identity_mentioned(
+        {"mentions": ["123456789"]},
+        "",
+        {"123456789"},
+        set(),
+    )
+
 def test_bang_wrapped_uid_mention_is_supported_when_profile_is_known():
     store = SimpleNamespace(
         get_profile=lambda uid: (
