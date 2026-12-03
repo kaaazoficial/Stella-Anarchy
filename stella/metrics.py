@@ -146,6 +146,17 @@ def render_prometheus_metrics(
         registry=registry,
     ).inc(_finite_number(counters.get("webhook_dispatch_processing_seconds", 0)))
 
+    Gauge(
+        "stella_webhook_dispatch_active",
+        "Webhook events currently waiting or being processed.",
+        registry=registry,
+    ).set(_finite_number(counters.get("webhook_dispatch_active", 0)))
+    Gauge(
+        "stella_webhook_dispatch_capacity",
+        "Maximum accepted in-process webhook dispatch tasks.",
+        registry=registry,
+    ).set(_finite_number(counters.get("webhook_dispatch_capacity", 0)))
+
     Counter(
         "stella_ai_output_budget_tokens",
         "Sum of configured dynamic output token budgets for bounded requests.",
