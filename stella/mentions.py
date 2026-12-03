@@ -254,6 +254,7 @@ class MentionResolver:
         *,
         allow_sender: bool = False,
         allow_cached_fallback: bool = True,
+        allow_inline_uid: bool = True,
     ) -> dict[str, str] | None:
         raw = "".join(
             char for char in str(value or "")
@@ -261,6 +262,8 @@ class MentionResolver:
         ).strip()
         id_match = re.fullmatch(r"<@!?([A-Za-z0-9_.:-]{1,160})>", raw)
         if id_match:
+            if not allow_inline_uid:
+                return None
             target_uid = id_match.group(1)
             if target_uid in self.excluded_uids:
                 return None
@@ -318,6 +321,7 @@ class MentionResolver:
         structured_targets: list[dict[str, str]] | None = None,
         native_labels: list[str] | None = None,
         allow_cached_fallback: bool = True,
+        allow_inline_uid: bool = True,
     ) -> list[dict[str, str]]:
         """Resolve @labels exactly against event UIDs or a unique allowed profile."""
         text = "".join(
@@ -396,6 +400,7 @@ class MentionResolver:
                     sender_uid,
                     allow_sender=allow_sender,
                     allow_cached_fallback=allow_cached_fallback or native_fallback,
+                    allow_inline_uid=allow_inline_uid,
                 )
                 if target:
                     resolved[target["uid"]] = target
@@ -424,6 +429,7 @@ class MentionResolver:
         allow_cached_fallback: bool | None = None,
         allow_native_name_fallback: bool = True,
         multiple: bool = False,
+        allow_inline_uid: bool = True,
     ) -> tuple[list[dict[str, str]], str]:
         """Resolve all recipient inputs in one precedence chain."""
         structured = self.structured_targets(message, sender_uid)
@@ -439,9 +445,16 @@ class MentionResolver:
             source_text, sender_uid, structured_targets=structured,
             native_labels=native_labels,
             allow_cached_fallback=allow_cached_fallback,
+            allow_inline_uid=allow_inline_uid,
         )
         if visible:
+            if not multiple and len(visible) > 1:
+                return [], "ambiguous_visible_targets"
             return (visible if multiple else visible[:1]), "visible_mention"
+        if multiple and len(structured) > 1 and source_text.count("@") == len(structured):
+            # Anarchy's native mention list preserves order. Retain that order
+            # only for a multi-target command with one native UID per @ token.
+            return structured[:MAX_MENTION_TARGETS], "ordered_structured_mentions"
         if (
             len(structured) == 1
             and source_text.count("@") == 1
