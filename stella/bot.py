@@ -1400,15 +1400,16 @@ class StellaBot:
         allow_name_fallback: bool = False,
     ) -> tuple[list[dict[str, str]], str, list[dict[str, str]]]:
         source_text = mention_system.recipient_input_text(message, content)
-        # Recipient commands do not consume Anarchy's native mentions payload.
-        # Resolve only an exact visible @label against a registered profile;
-        # quoted-message author UIDs are handled by the dedicated reply path.
-        structured: list[dict[str, str]] = []
+        # The webhook already carries the target UID in its native mention
+        # entry. Consume that in-memory event data; never call Anarchy to
+        # resolve a visible @name into an account ID.
+        structured = self._structured_mention_targets(message, sender_uid)
         targets = mention_system.resolve_visible_mentions(
             source_text,
             getattr(self, "store", None),
             sender_uid=sender_uid,
             excluded_uids=self._stella_identity_ids(),
+            structured=structured,
             allow_name_lookup=allow_name_fallback,
         )
         return targets, source_text, structured
@@ -1831,16 +1832,6 @@ class StellaBot:
             edited_time=message.get("editedTime"),
             is_bot=self._is_bot_message(message),
         )
-        # Keep a bounded, short-lived room/message -> author index in RAM only.
-        if event_type != "message.edited" and uid and not self._is_bot_message(message):
-            current_message_id = (
-                message_data.get("messageId")
-                or message_data.get("message_id")
-                or message_data.get("id")
-                or archive_message_id
-            )
-            self._remember_reply_author(room_id, current_message_id, uid, name)
-
         # Edited messages are logged for visibility but never execute commands again.
         if event_type == "message.edited":
             return
@@ -2161,48 +2152,8 @@ class StellaBot:
                 return True
             if author_ids:
                 return False
-        message_ids: set[str] = set()
-        for source in sources:
-            for key in (
-                "replyMessageId", "reply_message_id", "replyToMessageId",
-                "reply_to_message_id", "referencedMessageId",
-                "referenced_message_id", "quotedMessageId", "quoted_message_id",
-            ):
-                value = source.get(key)
-                if isinstance(value, (str, int)) and str(value).strip().isdigit():
-                    message_ids.add(str(value).strip())
-        for item in objects:
-            for key in ("messageId", "message_id", "id"):
-                value = item.get(key)
-                if isinstance(value, (str, int)) and str(value).strip().isdigit():
-                    message_ids.add(str(value).strip())
-        getter = getattr(self.platform, "get_message", None)
-        if not callable(getter) or not message_ids:
-            return False
-        expected = self._stella_identity_ids()
-        if not expected:
-            return False
-        for message_id in message_ids:
-            try:
-                parent = await getter(str(room_id), message_id)
-            except Exception as exc:
-                log.debug("Could not resolve replied message author (%s).", type(exc).__name__)
-                continue
-            if not isinstance(parent, dict):
-                continue
-            nested = parent.get("message")
-            if isinstance(nested, dict):
-                parent = nested
-            author = parent.get("author") or parent.get("sender") or parent.get("user")
-            if not isinstance(author, dict):
-                continue
-            author_ids = {
-                str(author.get(key) or "").strip()
-                for key in ("uid", "userId", "user_id", "userID", "userUid", "authorUid", "authorId", "senderUid", "senderId", "actorUid", "actorId", "id", "botId", "bot_id")
-                if str(author.get(key) or "").strip()
-            }
-            if author_ids & expected:
-                return True
+        # Reply detection is event-local too. A message ID alone cannot
+        # identify its author, and Stella must not read the parent via Anarchy.
         return False
 
     @staticmethod
@@ -2565,160 +2516,53 @@ class StellaBot:
         )
         await self._reply(room_id, answer, message)
 
-    def _remember_reply_author(
-        self,
-        room_id: Any,
-        message_id: Any,
-        uid: Any,
-        name: Any,
-    ) -> None:
-        """Remember a message author briefly so replies survive read-API limits."""
-        room = str(room_id or "").strip()
-        message = str(message_id or "").strip()
-        author_uid = str(uid or "").strip()
-        if not room or not message or not author_uid:
-            return
-        cache = getattr(self, "_reply_author_cache", None)
-        if not isinstance(cache, dict):
-            cache = {}
-            self._reply_author_cache = cache
-        now = time.monotonic()
-        cache[(room, message)] = (now, author_uid, str(name or author_uid)[:80])
-        expiry = now - 6 * 60 * 60
-        while cache:
-            oldest_key = next(iter(cache))
-            record = cache.get(oldest_key)
-            if not isinstance(record, tuple) or len(record) != 3 or record[0] < expiry:
-                cache.pop(oldest_key, None)
-                continue
-            break
-        while len(cache) > 5000:
-            cache.pop(next(iter(cache)), None)
-
     async def _resolve_reply_target(
         self, room_id: str, message: dict[str, Any], sender_uid: str
     ) -> dict[str, str] | None:
-        """Resolve the quoted author UID; message IDs are lookup keys only."""
+        """Resolve a reply recipient only from author identity in this webhook."""
         sender = str(sender_uid or "").strip()
         excluded = {sender} | self._stella_identity_ids()
         references = mention_system.reply_reference_objects(message)
-        ids = mention_system.reply_message_ids(message)
-        numeric_ids = [value for value in ids if value.isdigit()]
-        has_reference = bool(references or ids or any(
-            _normalized_payload_key(key) in _REPLY_METADATA_KEYS
-            for key in message
-        ))
+        has_reference = bool(
+            references
+            or mention_system.reply_message_ids(message)
+            or any(
+                _normalized_payload_key(key) in _REPLY_METADATA_KEYS
+                for key in message
+            )
+        )
         command = str(
             message.get("_stella_resolving_command")
             or message.get("_stella_command")
             or "comando_social"
         )[:48]
-        id_kind = "numeric" if numeric_ids else "opaque" if ids else "missing"
 
-        def usable(value: Any) -> dict[str, str] | None:
-            target = mention_system.identity_from_object(
-                value, allow_generic_id=False
-            )
-            if not target or target["uid"] in excluded:
-                return None
-            return target
-
-        def audit(outcome: str, source: str, *, lookup: bool = False) -> None:
-            if not has_reference:
-                return
+        embedded = mention_system.author_from_reply_objects(message)
+        target = mention_system.identity_from_object(
+            embedded, allow_generic_id=False
+        )
+        if target and target["uid"] not in excluded:
             audit_event(
                 "chat.reply_target.resolution",
                 room_id=str(room_id),
                 command=command,
-                outcome=outcome,
-                source=source,
-                reply_id_kind=id_kind,
-                lookup_attempted=lookup,
-                embedded_author_present=bool(
-                    mention_system.author_from_reply_objects(message)
-                ),
+                outcome="resolved",
+                source="webhook_reply_author",
+                lookup_attempted=False,
+                embedded_author_present=True,
             )
+            return target
 
-        # A quoted author's explicit UID is authoritative. A bare id on the
-        # reply wrapper is intentionally ignored because it identifies a message.
-        embedded = usable(mention_system.author_from_reply_objects(message))
-        if embedded:
-            audit("resolved", "embedded_author")
-            return embedded
-
-        # Fast path for messages already observed by this process. This is a
-        # transient lookup index, not a second identity source.
-        cache = getattr(self, "_reply_author_cache", None)
-        if isinstance(cache, dict):
-            now = time.monotonic()
-            for message_id in ids:
-                entry = cache.get((str(room_id), str(message_id)))
-                if not isinstance(entry, tuple) or len(entry) != 3:
-                    continue
-                observed_at, cached_uid, cached_name = entry
-                try:
-                    age = now - float(observed_at)
-                except (TypeError, ValueError, OverflowError):
-                    age = float("inf")
-                if age > 6 * 60 * 60 or age < 0:
-                    cache.pop((str(room_id), str(message_id)), None)
-                    continue
-                target = usable({"uid": cached_uid, "nickname": cached_name})
-                if target:
-                    audit("resolved", "recent_message_cache")
-                    return target
-
-        if not has_reference:
-            return None
-        if not numeric_ids:
-            audit("unresolved", "opaque_reply_id" if ids else "missing_reply_id")
-            return None
-
-        detailed_reader = getattr(self.platform, "get_message_result", None)
-        reader = getattr(self.platform, "get_message", None)
-        if not callable(detailed_reader) and not callable(reader):
-            audit("unresolved", "read_endpoint_unavailable")
-            return None
-
-        last_reason = "author_missing"
-        last_status: int | None = None
-        last_code: str | None = None
-        last_keys: list[str] = []
-        for message_id in numeric_ids[:8]:
-            try:
-                if callable(detailed_reader):
-                    detail = await detailed_reader(room_id, message_id)
-                    quoted = detail.get("message") if isinstance(detail, dict) else None
-                    if isinstance(detail, dict):
-                        last_reason = str(detail.get("reason") or "unknown")
-                        last_status = detail.get("status")
-                        last_code = detail.get("error_code")
-                        last_keys = [
-                            str(key) for key in detail.get("response_keys", [])[:24]
-                        ]
-                else:
-                    quoted = await reader(room_id, message_id)
-                    last_reason = "legacy_reader"
-            except Exception as exc:
-                last_reason = "reader_exception"
-                log.debug("Could not resolve replied-to author (%s).", type(exc).__name__)
-                continue
-
-            target = usable(mention_system.author_from_message_record(quoted))
-            if target:
-                audit("resolved", "message_read_api", lookup=True)
-                return target
-
-        audit_event(
-            "chat.reply_target.read_diagnostic",
-            room_id=str(room_id),
-            command=command,
-            outcome=last_reason[:48],
-            http_status=last_status if isinstance(last_status, int) else None,
-            api_code=last_code,
-            response_keys=last_keys,
-        )
-        audit("unresolved", "message_read_api", lookup=True)
+        if has_reference:
+            audit_event(
+                "chat.reply_target.resolution",
+                room_id=str(room_id),
+                command=command,
+                outcome="unresolved",
+                source="reply_author_not_in_event",
+                lookup_attempted=False,
+                embedded_author_present=bool(embedded),
+            )
         return None
     def _resolve_visible_mention(
         self, value: Any, sender_uid: str = "", *, allow_sender: bool = False,
