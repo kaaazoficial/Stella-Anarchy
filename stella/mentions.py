@@ -193,7 +193,42 @@ def structured_targets(
     seen: set[str] = set()
 
     raw = message.get("mentions") if isinstance(message, dict) else None
-    for item in mention_payload_items(raw):
+    native_items = mention_payload_items(raw)
+
+    # Some Anarchy webhook variants serialize native mention UIDs as opaque
+    # strings instead of account objects. Numeric strings are already handled
+    # above. Accept a non-numeric scalar only when the local profile store
+    # independently confirms that the exact string is an account UID.
+    raw_entries = raw if isinstance(raw, list) else [raw]
+    getter = getattr(store, "get_profile", None)
+    for entry in raw_entries[:MAX_MENTION_TARGETS]:
+        if not isinstance(entry, str):
+            continue
+        candidate = entry.strip()
+        if (
+            not candidate or candidate.isdigit() or len(candidate) > 160
+            or candidate in excluded or (not allow_sender and candidate == sender)
+            or not callable(getter)
+        ):
+            continue
+        try:
+            profile = getter(candidate)
+        except Exception:
+            profile = None
+        if not isinstance(profile, dict):
+            continue
+        verified = identity_from_object(profile, allow_generic_id=False)
+        if not verified or verified["uid"] != candidate:
+            continue
+        native_items.append({
+            "uid": candidate,
+            "nickname": (
+                profile.get("nickname") or profile.get("displayName")
+                or profile.get("name") or "usuario"
+            ),
+        })
+
+    for item in native_items:
         target = identity_from_object(item)
         if not target:
             continue
@@ -201,7 +236,6 @@ def structured_targets(
         if uid in seen or uid in excluded or (not allow_sender and uid == sender):
             continue
         if target["name"] == "usuario":
-            getter = getattr(store, "get_profile", None)
             if callable(getter):
                 try:
                     profile = getter(uid)

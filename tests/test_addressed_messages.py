@@ -1748,6 +1748,7 @@ def test_recipient_audit_includes_safe_raw_mention_shape(monkeypatch):
 
 def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():
     b = bot()
+    b.store.get_profile = lambda _uid: None
     assert b._structured_mention_targets(
         {"mentions": ["Stella", "Nombre visible"], "nickname": "No es UID"},
         "sender-uid",
@@ -2114,6 +2115,7 @@ def test_pr137_ship_uses_ordered_native_uids_when_both_visible_labels_are_decora
 
 def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
     b = bot()
+    b.store.get_profile = lambda _uid: None
     message = {
         "_stella_command": "acariciar",
         "author": {"uid": "sender-uid"},
@@ -2234,3 +2236,45 @@ def test_message_and_reply_ids_never_become_social_command_recipient_uids():
         {**message, "_stella_command": "acariciar"},
         content="!acariciar @Nombre sin verificar",
     ) is None
+
+
+def test_social_command_resolves_profile_verified_opaque_string_mention_uid():
+    b = bot()
+    b.store.get_profile = lambda uid: (
+        {"uid": uid, "nickname": "Destino"}
+        if uid == "opaque-target-uid" else None
+    )
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "opaque-mention-contract-room",
+        "message": {
+            "messageId": "opaque-mention-command",
+            "content": "!acariciar @Destino",
+            "author": {"uid": "sender-uid", "nickname": "Remitente"},
+            "mentions": ["opaque-target-uid"],
+        },
+    }))
+
+    assert len(b.platform.sent) == 1
+    assert "Uso:" not in b.platform.sent[0][1]
+    assert "@Destino" in b.platform.sent[0][1]
+
+
+def test_unverified_opaque_string_mention_is_not_treated_as_account_uid():
+    b = bot()
+    b.store.get_profile = lambda _uid: None
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "unverified-mention-contract-room",
+        "message": {
+            "messageId": "unverified-mention-command",
+            "content": "!acariciar @Destino",
+            "author": {"uid": "sender-uid", "nickname": "Remitente"},
+            "mentions": ["not-a-verified-account"],
+        },
+    }))
+
+    assert len(b.platform.sent) == 1
+    assert "Uso: !acariciar" in b.platform.sent[0][1]

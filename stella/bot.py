@@ -1615,7 +1615,37 @@ class StellaBot:
         seen_mention_uids: set[str] = set()
         for source in mention_sources:
             for _, raw_mentions in _mention_field_entries(source):
-                for item in self._mention_payload_items(raw_mentions):
+                normalized_items = self._mention_payload_items(raw_mentions)
+                raw_items = raw_mentions if isinstance(raw_mentions, list) else [raw_mentions]
+                # Some Anarchy deliveries encode native mention UIDs as opaque
+                # strings. Preserve them only after an exact profile-store UID
+                # check; arbitrary display strings must never become identities.
+                profile_getter = getattr(getattr(self, "store", None), "get_profile", None)
+                for raw_item in raw_items[:20]:
+                    if not isinstance(raw_item, str):
+                        continue
+                    candidate_uid = raw_item.strip()
+                    if (
+                        not candidate_uid or candidate_uid.isdigit()
+                        or len(candidate_uid) > 160 or not callable(profile_getter)
+                    ):
+                        continue
+                    try:
+                        profile = profile_getter(candidate_uid)
+                    except Exception:
+                        profile = None
+                    verified = mention_system.identity_from_object(
+                        profile, allow_generic_id=False
+                    )
+                    if verified and verified["uid"] == candidate_uid:
+                        normalized_items.append({
+                            "uid": candidate_uid,
+                            "nickname": (
+                                profile.get("nickname") or profile.get("displayName")
+                                or profile.get("name") or "usuario"
+                            ),
+                        })
+                for item in normalized_items:
                     target = self._mention_target_from_object(item)
                     if not target or target["uid"] in seen_mention_uids:
                         continue
