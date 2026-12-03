@@ -4593,6 +4593,13 @@ class StellaBot:
                 ]
                 if len(matches) == 1:
                     return {"uid": str(matches[0]["uid"]), "name": str(matches[0]["name"])}
+                if (
+                    len(resolved_mentions) == 1
+                    and clean_args.count("@") == 1
+                    and self._normalize_member_label(resolved_mentions[0].get("name")) == "usuario"
+                ):
+                    target = resolved_mentions[0]
+                    return {"uid": str(target["uid"]), "name": str(target["name"])}
                 # With two native targets, retain Anarchy's mention order only
                 # when each visible @ label was present but Unicode decoration
                 # prevented exact label matching.
