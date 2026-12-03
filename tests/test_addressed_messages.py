@@ -1371,18 +1371,13 @@ def test_single_word_insult_in_reply_to_stella_uses_ai_generation(monkeypatch):
 
 
 
-def test_reply_to_stella_can_be_confirmed_after_local_sent_id_cache_is_empty():
+def test_reply_to_stella_can_be_confirmed_from_webhook_author():
     b = bot()
     b.platform.ids.clear()
-    b.platform.read_messages["123456"] = {
-        "messageId": "123456",
-        "author": {"uid": "stella-account"},
-    }
     assert asyncio.run(b._is_stella_reply_with_lookup(
-        "r", {"replyMessageId": "123456"}
+        "r", {"replyMessage": {"author": {"uid": "stella-account"}}}
     )) is True
-    assert b.platform.read_requests == [("r", "123456")]
-
+    assert b.platform.read_requests == []
 
 def test_reply_to_another_member_is_not_confirmed_as_stella():
     b = bot()
@@ -1749,7 +1744,7 @@ def test_social_action_uses_target_uid_from_the_incoming_mention_event():
     b = bot()
     b._social_interactions = {}
     message = {
-        "_stella_social_action": "acariciar",
+        "_stella_social_action": "beso",
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
         "mentions": [{"uid": "native-target-uid", "nickname": "Destino"}],
     }
@@ -1763,6 +1758,7 @@ def test_social_action_uses_target_uid_from_the_incoming_mention_event():
     session = b._social_interactions[("r", "sent-1")]
     assert session["target_uid"] == "native-target-uid"
 
+@pytest.mark.parametrize("command", ["roast", "acariciar", "ship"])
 def test_native_anarchy_mention_uid_is_used_as_command_recipient(command):
     b = bot()
     decorated_name = "𓆩 ! 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦"
