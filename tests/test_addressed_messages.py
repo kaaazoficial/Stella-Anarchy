@@ -1748,6 +1748,7 @@ def test_recipient_audit_includes_safe_raw_mention_shape(monkeypatch):
 
 def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():
     b = bot()
+    b.store.get_profile = lambda _uid: None
     assert b._structured_mention_targets(
         {"mentions": ["Stella", "Nombre visible"], "nickname": "No es UID"},
         "sender-uid",
@@ -2114,6 +2115,7 @@ def test_pr137_ship_uses_ordered_native_uids_when_both_visible_labels_are_decora
 
 def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
     b = bot()
+    b.store.get_profile = lambda _uid: None
     message = {
         "_stella_command": "acariciar",
         "author": {"uid": "sender-uid"},
