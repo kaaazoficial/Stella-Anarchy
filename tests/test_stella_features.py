@@ -338,17 +338,21 @@ def test_anarchy_mention_parser_excludes_sender_and_stella():
     assert not bot._is_stella_mentioned({"content": "@Stella"})
 
 
-def test_recipient_resolution_ignores_native_mention_metadata():
+def test_native_mention_uid_requires_a_visible_at_label_in_command():
     bot = _mention_test_bot()
     message = {
+        "author": {"uid": "sender-uid"},
+        "_stella_command": "acariciar",
         "mentions": [
             {"uid": "account-1", "nickname": "First"},
             {"uid": "account-2", "nickname": "Second"},
-        ]
+        ],
     }
 
-    assert bot._mentioned_user(message) is None
-    assert bot._mentioned_user({"mentions": [{"uid": "account-1", "nickname": "First"}]}) is None
+    assert bot._mentioned_user(message, content="!acariciar @Second") == (
+        "account-2", "Second"
+    )
+    assert bot._mentioned_user(message, content="!acariciar") is None
 
 
 def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
