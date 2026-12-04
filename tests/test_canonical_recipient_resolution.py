@@ -248,3 +248,21 @@ def test_reply_target_cannot_be_the_sender_or_stella():
 
     assert bot._mentioned_user(sender_reply) is None
     assert bot._mentioned_user(stella_reply) is None
+
+
+def test_native_opaque_string_uid_beats_a_different_visible_at_label():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "content": "!acariciar @VisibleName",
+        "mentions": ["opaque-target-uid"],
+    }
+    assert bot._mentioned_user(message) == ("opaque-target-uid", "VisibleName")
+
+
+def test_author_display_name_is_safe_but_raw_name_remains_available_for_storage():
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Name\\u0060*_[C]\\nOther"},
+    }
+    assert StellaBot._author(message) == ("sender-uid", "Nameˋ＊＿［C］ Other")
+    assert StellaBot._author_raw(message) == ("sender-uid", "Name\\u0060*_[C]\\nOther")
