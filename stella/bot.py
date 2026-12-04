@@ -3420,6 +3420,8 @@ class StellaBot:
             await self._reply(room_id, f"✦ Desbloqueaste el título personalizado. Saldo: {balance:,} puntos. Usa !titulo <texto> para configurarlo.".replace(",", "."), message)
         elif status == "owned":
             await self._reply(room_id, "Ya tienes desbloqueado el título personalizado. Puedes cambiarlo gratis con !titulo <texto>.", message)
+        elif status == "duplicate":
+            await self._reply(room_id, "Esta compra ya fue procesada o el identificador del evento no coincide; no se volvió a cobrar.", message)
         elif status == "insufficient":
             await self._reply(room_id, f"No tienes suficientes puntos. Necesitas 1.000.000 y tienes {balance:,}.".replace(",", "."), message)
         elif status == "missing":
