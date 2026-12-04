@@ -254,7 +254,7 @@ def test_reply_wrapper_opaque_message_id_is_not_treated_as_author_uid():
     asyncio.run(scenario())
 
 
-def test_reply_target_resolves_author_from_exact_room_archive_message_id():
+def test_reply_target_never_uses_room_archive_to_resolve_author():
     calls = []
 
     class Archive:
@@ -271,13 +271,13 @@ def test_reply_target_resolves_author_from_exact_room_archive_message_id():
         target = await bot._resolve_reply_target(
             "room-1", {"replyMessageId": "quoted-message-id"}, "sender-uid"
         )
-        assert target == {"uid": "quoted-uid", "name": "Quoted Author"}
+        assert target is None
 
     asyncio.run(scenario())
-    assert calls == [("room-1", "quoted-message-id")]
+    assert calls == []
 
 
-def test_reply_archive_lookup_is_room_scoped():
+def test_reply_target_does_not_query_archive_across_rooms():
     calls = []
 
     class Archive:
@@ -297,14 +297,11 @@ def test_reply_archive_lookup_is_room_scoped():
         second = await bot._resolve_reply_target(
             "room-b", {"replyMessageId": "same-message-id"}, "sender"
         )
-        assert first == {"uid": "room-a-author", "name": "room-a"}
-        assert second == {"uid": "room-b-author", "name": "room-b"}
+        assert first is None
+        assert second is None
 
     asyncio.run(scenario())
-    assert calls == [
-        ("room-a", "same-message-id"),
-        ("room-b", "same-message-id"),
-    ]
+    assert calls == []
 
 
 def test_resolved_reply_diagnostics_include_target_uid_and_both_message_ids(monkeypatch):
@@ -336,14 +333,14 @@ def test_resolved_reply_diagnostics_include_target_uid_and_both_message_ids(monk
             },
             "requester-uid",
         )
-        assert target == {"uid": "synthetic-target-uid", "name": "Persona de prueba"}
+        assert target is None
 
     asyncio.run(scenario())
     diagnostic = next(
         fields for event, fields in events
         if event == "chat.reply_target.resolution"
     )
-    assert diagnostic["resolved_target_uid"] == "synthetic-target-uid"
+    assert diagnostic["outcome"] == "unresolved"
     assert diagnostic["reply_message_reference"] == "quoted-message-ref"
     assert diagnostic["message_reference"] == "command-message-ref"
     assert "requester-uid" not in repr(diagnostic)
