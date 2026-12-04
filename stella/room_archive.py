@@ -435,7 +435,7 @@ class RoomArchive:
         safe_reply_id = str(reply_to_message_id or "").strip()[:160]
         identity = self._event_identity(
             room, kind, safe_source_id or None, safe_message_id or None,
-            event_time, safe_actor_uid or None, safe_content, safe_metadata,
+            event_time, None, safe_content, safe_metadata,
         )
         point_id = str(
             uuid.uuid5(uuid.NAMESPACE_URL, f"stella-room-archive:{identity}")
@@ -568,7 +568,6 @@ class RoomArchive:
                 "event_type": "keyword",
                 "order_key": "integer",
                 "occurred_at_ms": "integer",
-                "actor_uid": "keyword",
                 "actor_name": "text",
                 "message_id": "keyword",
                 "content": "text",
@@ -670,7 +669,7 @@ class RoomArchive:
             str(source_event_id or "").strip() or None,
             str(message_id or "").strip() or None,
             event_time,
-            str(actor_uid or "").strip() or None,
+            None,
             safe_content,
             safe_metadata,
         )
@@ -786,8 +785,6 @@ class RoomArchive:
         must: list[dict[str, Any]] = [
             {"key": "room_id", "match": {"value": room}}
         ]
-        if actor_uid:
-            must.append({"key": "actor_uid", "match": {"value": str(actor_uid).strip()}})
         if actor_name:
             must.append({"key": "actor_name", "match": {"text": str(actor_name).strip()}})
         if message_id:
@@ -937,7 +934,6 @@ class RoomArchive:
                 occurred_ms / 1000, tz=timezone.utc
             ).isoformat(),
             "occurred_at_ms": occurred_ms,
-            "actor_uid": str(event.get("actor_uid") or "")[:160],
             "actor_name": _safe_text(str(event.get("actor_name") or ""))[:120],
             "message_id": message_id[:160],
             "reply_to_message_id": str(event.get("reply_to_message_id") or "")[:160],
