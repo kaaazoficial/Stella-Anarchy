@@ -6,21 +6,21 @@ from types import SimpleNamespace
 from stella.bot import StellaBot
 
 
-def test_reply_target_resolves_author_from_reply_to_user_wrapper():
+def make_bot(archive=None):
     bot = object.__new__(StellaBot)
     bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    if archive is not None:
+        bot.room_archive = archive
+    return bot
+
+
+def test_reply_target_resolves_author_from_reply_to_user_wrapper():
+    bot = make_bot()
 
     async def scenario():
         target = await bot._resolve_reply_target(
             "room-1",
-            {
-                "replyMessage": {
-                    "author": {
-                        "uid": "member-42",
-                        "nickname": "Canelita",
-                    }
-                }
-            },
+            {"replyMessage": {"author": {"uid": "member-42", "nickname": "Canelita"}}},
             "sender-7",
         )
         assert target == {"uid": "member-42", "name": "Canelita"}
@@ -29,22 +29,14 @@ def test_reply_target_resolves_author_from_reply_to_user_wrapper():
 
 
 def test_reply_target_resolves_nested_quoted_author_without_api_lookup():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    bot = make_bot()
 
     async def scenario():
         target = await bot._resolve_reply_target(
             "room-1",
-            {
-                "replyMessage": {
-                    "message": {
-                        "author": {
-                            "uid": "member-99",
-                            "nickname": "Miwako",
-                        }
-                    }
-                }
-            },
+            {"replyMessage": {"message": {"author": {
+                "uid": "member-99", "nickname": "Miwako"
+            }}}},
             "sender-7",
         )
         assert target == {"uid": "member-99", "name": "Miwako"}
@@ -53,8 +45,7 @@ def test_reply_target_resolves_nested_quoted_author_without_api_lookup():
 
 
 def test_reply_target_does_not_resolve_the_command_sender_or_stella():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
+    bot = make_bot()
 
     async def scenario():
         sender = await bot._resolve_reply_target(
@@ -69,56 +60,26 @@ def test_reply_target_does_not_resolve_the_command_sender_or_stella():
     asyncio.run(scenario())
 
 
-
-def test_reply_target_uses_anarchy_author_uid_and_nickname():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
-
-    async def scenario():
-        target = await bot._resolve_reply_target(
-            "room-1",
-            {
-                "replyMessage": {
-                    "author": {
-                        "uid": "member-42",
-                        "nickname": "Canelita",
-                    }
-                }
-            },
-            "sender-7",
-        )
-        assert target == {"uid": "member-42", "name": "Canelita"}
-
-    asyncio.run(scenario())
-
-
-
 def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monkeypatch):
     import stella.bot as bot_module
 
     events = []
     monkeypatch.setattr(
-        bot_module,
-        "audit_event",
+        bot_module, "audit_event",
         lambda event, **fields: events.append((event, fields)),
     )
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(
-        identity={"uid": "stella-bot"},
-        get_message=lambda *_args: None,
-    )
+    bot = make_bot()
 
     async def scenario():
         result = await bot._resolve_reply_target(
-            "room-1",
-            {"replyMessageId": "opaque-message-ref-12345"},
-            "requester-7",
+            "room-1", {"replyMessageId": "opaque-message-ref-12345"}, "requester-7"
         )
         assert result is None
 
     asyncio.run(scenario())
     diagnostic = next(
-        fields for event, fields in events if event == "chat.reply_target.resolution"
+        fields for event, fields in events
+        if event == "chat.reply_target.resolution"
     )
     assert diagnostic["outcome"] == "unresolved"
     assert diagnostic["source"] == "reply_author_not_in_event"
@@ -130,18 +91,14 @@ def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monk
 
 
 def test_reply_target_does_not_read_anarchy_when_event_has_only_message_id():
-    bot = object.__new__(StellaBot)
     calls = []
 
     async def forbidden_read(*args):
         calls.append(args)
         raise AssertionError("reply recipient resolution must not call Anarchy")
 
-    bot.platform = SimpleNamespace(
-        identity={"uid": "stella-bot"},
-        get_message=forbidden_read,
-        get_message_result=forbidden_read,
-    )
+    bot = make_bot()
+    bot.platform.get_message = forbidden_read
 
     async def scenario():
         target = await bot._resolve_reply_target(
@@ -153,85 +110,78 @@ def test_reply_target_does_not_read_anarchy_when_event_has_only_message_id():
     assert calls == []
 
 
-def test_reply_wrapper_numeric_message_id_is_lookup_only_not_a_user_uid():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
-    calls = []
-
-    async def get_message(room_id, message_id):
-        calls.append((room_id, message_id))
-        return None
-
-    bot.platform.get_message = get_message
+def test_reply_wrapper_numeric_message_id_is_lookup_only_not_an_author_uid():
+    bot = make_bot()
 
     async def scenario():
         target = await bot._resolve_reply_target(
-            "room-1",
-            {"replyMessage": {"id": "12345"}},
-            "sender-uid",
+            "room-1", {"replyMessage": {"id": "12345"}}, "sender-uid"
         )
         assert target is None
 
     asyncio.run(scenario())
-    assert calls == []
 
 
 def test_reply_wrapper_opaque_message_id_is_not_treated_as_author_uid():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
-    calls = []
-
-    async def get_message(*_args):
-        calls.append(True)
-        return {"author": {"uid": "should-not-be-read"}}
-
-    bot.platform.get_message = get_message
+    bot = make_bot()
 
     async def scenario():
         target = await bot._resolve_reply_target(
-            "room-1",
-            {"replyMessage": {"id": "opaque-message-reference"}},
-            "sender-uid",
+            "room-1", {"replyMessage": {"id": "opaque-message-reference"}}, "sender-uid"
         )
         assert target is None
 
     asyncio.run(scenario())
-    assert calls == []
 
 
-def test_reply_target_uses_pr137_recent_author_index_when_webhook_has_only_reply_id():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
-    bot._reply_author_cache = {}
-    bot._remember_reply_author("room-1", "opaque-message-ref", "member-42", "Canelita")
+def test_reply_target_resolves_author_from_exact_room_archive_message_id():
+    calls = []
+
+    class Archive:
+        async def find_message(self, room_id, message_id):
+            calls.append((room_id, message_id))
+            return {
+                "actor_uid": "quoted-uid",
+                "actor_name": "Quoted Author",
+            }
+
+    bot = make_bot(Archive())
 
     async def scenario():
         target = await bot._resolve_reply_target(
-            "room-1",
-            {"replyMessageId": "opaque-message-ref"},
-            "sender-7",
+            "room-1", {"replyMessageId": "quoted-message-id"}, "sender-uid"
         )
-        assert target == {"uid": "member-42", "name": "Canelita"}
+        assert target == {"uid": "quoted-uid", "name": "Quoted Author"}
 
     asyncio.run(scenario())
+    assert calls == [("room-1", "quoted-message-id")]
 
 
-def test_recent_reply_author_index_is_room_scoped():
-    bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(identity={"uid": "stella-bot"})
-    bot._reply_author_cache = {}
-    bot._remember_reply_author("room-a", "same-message-id", "member-a", "A")
-    bot._remember_reply_author("room-b", "same-message-id", "member-b", "B")
+def test_reply_archive_lookup_is_room_scoped():
+    calls = []
+
+    class Archive:
+        async def find_message(self, room_id, message_id):
+            calls.append((room_id, message_id))
+            return {
+                "actor_uid": f"{room_id}-author",
+                "actor_name": room_id,
+            }
+
+    bot = make_bot(Archive())
 
     async def scenario():
-        target_a = await bot._resolve_reply_target(
+        first = await bot._resolve_reply_target(
             "room-a", {"replyMessageId": "same-message-id"}, "sender"
         )
-        target_b = await bot._resolve_reply_target(
+        second = await bot._resolve_reply_target(
             "room-b", {"replyMessageId": "same-message-id"}, "sender"
         )
-        assert target_a == {"uid": "member-a", "name": "A"}
-        assert target_b == {"uid": "member-b", "name": "B"}
+        assert first == {"uid": "room-a-author", "name": "room-a"}
+        assert second == {"uid": "room-b-author", "name": "room-b"}
 
     asyncio.run(scenario())
-
+    assert calls == [
+        ("room-a", "same-message-id"),
+        ("room-b", "same-message-id"),
+    ]

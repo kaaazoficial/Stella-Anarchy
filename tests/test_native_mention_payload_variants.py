@@ -3,13 +3,14 @@ from __future__ import annotations
 from stella import mentions
 
 
-def test_native_mentions_accept_numeric_scalar_uids_but_not_display_strings():
-    assert mentions.mention_payload_items(["display-label", "12345"]) == [
-        {"uid": "12345"},
-    ]
-    assert mentions.structured_targets({
-        "mentions": ["display-label", "12345"],
-    }) == [
+def test_native_mentions_accept_opaque_uid_strings_only_in_users_id_list():
+    message = {
+        "mentions": {
+            "users": ["display label", "opaque-target-uid", "12345"],
+        }
+    }
+    assert mentions.structured_targets(message) == [
+        {"uid": "opaque-target-uid", "name": "usuario"},
         {"uid": "12345", "name": "usuario"},
     ]
 
@@ -18,19 +19,21 @@ def test_native_scalar_uid_mentions_unwrap_nested_containers():
     message = {
         "mentions": {
             "items": [
-                "12345",
-                {"user": {"uid": "second-uid", "nickname": "Second"}},
+                { "uid": "opaque-target-uid", "nickname": "First" },
+                { "user": {"uid": "second-uid", "nickname": "Second"}},
             ]
         }
     }
     assert mentions.structured_targets(message) == [
-        {"uid": "12345", "name": "usuario"},
+        {"uid": "opaque-target-uid", "name": "First"},
         {"uid": "second-uid", "name": "Second"},
     ]
 
 
 def test_native_scalar_mentions_reject_zero_boolean_and_empty_values():
-    assert mentions.mention_payload_items(["", "0", 0, False, None, "valid-uid", "12345"]) == [
+    assert mentions.mention_payload_items([
+        "", "0", 0, False, None, "valid-uid", "12345"
+    ]) == [
         {"uid": "12345"},
     ]
 
@@ -64,25 +67,11 @@ def test_native_scalar_mentions_keep_order_and_deduplicate_by_uid():
     ]
 
 
-def test_native_uid_list_can_pair_with_same_count_of_visible_labels():
-    targets = mentions.resolve_visible_mentions(
-        "!ship @Primera + @Segunda",
-        store=None,
-        structured=[
-            {"uid": "first-uid", "name": "usuario"},
-            {"uid": "second-uid", "name": "usuario"},
-        ],
-    )
+def test_opaque_native_uid_list_is_preserved_in_anarchy_order():
+    targets = mentions.structured_targets({
+        "mentions": {"users": ["first-uid", "second-uid"]},
+    })
     assert targets == [
-        {"uid": "first-uid", "name": "Primera"},
-        {"uid": "second-uid", "name": "Segunda"},
+        {"uid": "first-uid", "name": "usuario"},
+        {"uid": "second-uid", "name": "usuario"},
     ]
-
-
-def test_native_uid_list_does_not_pair_when_visible_target_count_differs():
-    targets = mentions.resolve_visible_mentions(
-        "!acariciar @Primera + @Otra",
-        store=None,
-        structured=[{"uid": "first-uid", "name": "usuario"}],
-    )
-    assert targets == []

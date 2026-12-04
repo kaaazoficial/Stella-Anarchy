@@ -1137,7 +1137,7 @@ class StellaAICore:
             budget = 900
         # Standard and short chat use the low-latency base. Scale only above
         # 480 output tokens, with a hard cap to keep failover responsive.
-        extra = min(4.0, max(0.0, (budget - 480) / 180.0))
+        extra = min(7.5, max(0.0, (budget - 480) / 180.0))
         return round(max(3.5, min(12.0, base + extra)), 2)
 
     def __init__(

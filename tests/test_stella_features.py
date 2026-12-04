@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 from pathlib import Path
@@ -338,7 +339,8 @@ def test_anarchy_mention_parser_excludes_sender_and_stella():
     assert not bot._is_stella_mentioned({"content": "@Stella"})
 
 
-def test_native_mention_uid_requires_a_visible_at_label_in_command():
+
+def test_native_mention_uid_does_not_require_visible_at_label_in_command():
     bot = _mention_test_bot()
     message = {
         "author": {"uid": "sender-uid"},
@@ -348,12 +350,9 @@ def test_native_mention_uid_requires_a_visible_at_label_in_command():
             {"uid": "account-2", "nickname": "Second"},
         ],
     }
-
-    assert bot._mentioned_user(message, content="!acariciar @Second") == (
-        "account-2", "Second"
+    assert bot._mentioned_user(message, content="!acariciar") == (
+        "account-1", "First"
     )
-    assert bot._mentioned_user(message, content="!acariciar") is None
-
 
 def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
     store = Store(tmp_path / "mention-exact.sqlite3")
@@ -369,9 +368,8 @@ def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_ship_keeps_unmarked_names_literal_and_never_resolves_them_to_accounts():
+async def test_ship_does_not_turn_plain_names_into_recipient_uids():
     from types import SimpleNamespace
-    from stella.bot import StellaBot
 
     sent = []
     bot = _mention_test_bot()
@@ -383,39 +381,35 @@ async def test_ship_keeps_unmarked_names_literal_and_never_resolves_them_to_acco
 
     await bot._ship(
         "room", "sender", "Sender", "PersonOne y PersonTwo",
-        {"mentions": [{"uid": "unrelated-account", "nickname": "UnrelatedLabel"}]},
+        {"mentions": []},
     )
 
-    assert "PersonOne + PersonTwo" in sent[0]
-    assert "UnrelatedLabel" not in sent[0]
+    assert len(sent) == 1
+    assert "Uso:" in sent[0]
 
 
 @pytest.mark.asyncio
-async def test_ship_resolves_exact_registered_visible_name_without_native_metadata():
-    from types import SimpleNamespace
-
+async def test_ship_uses_one_native_uid_and_never_searches_profiles():
     sent = []
     bot = _mention_test_bot()
     bot.settings = SimpleNamespace(command_prefix="!")
     bot.store = SimpleNamespace(
-        find_user_by_normalized_nickname=lambda label: (
-            [{"uid": "actual-account-uid", "nickname": "TargetLabel"}]
-            if label == "TargetLabel" else []
+        find_user_by_normalized_nickname=lambda *_args: (_ for _ in ()).throw(
+            AssertionError("ship must not search by display name")
         )
     )
     async def reply(_room, content, _message):
         sent.append(content)
     bot._reply = reply
-
     await bot._ship(
-        "room", "sender", "Sender", "@TargetLabel",
-        {"mentions": [{"uid": "ignored-native-uid", "nickname": "TargetLabel"}]},
+        "room", "sender", "Sender", "@LabelFromText",
+        {"mentions": [{"uid": "actual-account-uid", "nickname": "Native Label"}]},
     )
+    assert sent
+    assert "Sender + Native Label" in sent[0]
 
-    assert "Sender + TargetLabel" in sent[0]
 
-
-def test_single_recipient_resolution_does_not_use_native_mentions():
+def test_single_recipient_resolution_uses_native_mentions():
     bot = _mention_test_bot()
     message = {
         "author": {"uid": "account-1", "nickname": "Sender"},
@@ -424,9 +418,7 @@ def test_single_recipient_resolution_does_not_use_native_mentions():
             {"uid": "account-2", "nickname": "Target"},
         ],
     }
-
-    assert bot._mentioned_user(message) is None
-
+    assert bot._mentioned_user(message) == ("account-2", "Target")
 
 def test_stella_mention_detection_uses_documented_mention_objects():
     bot = _mention_test_bot()
@@ -436,42 +428,36 @@ def test_stella_mention_detection_uses_documented_mention_objects():
 
 
 @pytest.mark.asyncio
-async def test_ship_resolves_two_exact_visible_names_without_native_metadata():
-    from types import SimpleNamespace
-
+async def test_ship_uses_two_native_uids_in_anarchy_order():
     sent = []
-    profiles = {
-        "TargetOne": [{"uid": "account-1", "nickname": "TargetOne"}],
-        "TargetTwo": [{"uid": "account-2", "nickname": "TargetTwo"}],
-    }
     bot = _mention_test_bot()
     bot.settings = SimpleNamespace(command_prefix="!")
     bot.store = SimpleNamespace(
-        find_user_by_normalized_nickname=lambda label: profiles.get(label, [])
+        find_user_by_normalized_nickname=lambda *_args: (_ for _ in ()).throw(
+            AssertionError("ship must not search display names")
+        )
     )
-
     async def reply(_room, content, _message):
         sent.append(content)
-
     bot._reply = reply
     await bot._ship(
-        "room", "sender", "Sender", "@TargetOne + @TargetTwo",
+        "room", "sender", "Sender", "@WrongOne + @WrongTwo",
         {"mentions": [
-            {"uid": "ignored-first", "nickname": "TargetOne"},
-            {"uid": "ignored-second", "nickname": "TargetTwo"},
+            {"uid": "account-1", "nickname": "NativeOne"},
+            {"uid": "account-2", "nickname": "NativeTwo"},
         ]},
     )
+    assert sent
+    assert "NativeOne + NativeTwo" in sent[0]
 
-    assert "TargetOne + TargetTwo" in sent[0]
 
-
-def test_bare_mention_strings_are_not_assumed_to_be_account_uids():
+def test_visible_name_string_is_not_assumed_to_be_an_account_uid():
     bot = _mention_test_bot()
-
-    assert bot._structured_mention_targets({"mentions": ["display-label"]}, "sender") == []
+    assert bot._structured_mention_targets({"mentions": ["display label"]}, "sender") == []
     assert bot._structured_mention_targets(
         {"mentions": {"users": {"actual-uid": "Display label"}}}, "sender"
     ) == []
     assert bot._structured_mention_targets(
         {"mentions": [{"uid": "actual-uid", "nickname": "Display label"}]}, "sender"
     ) == [{"uid": "actual-uid", "name": "Display label"}]
+

@@ -407,6 +407,8 @@ class Store:
                 if unicodedata.category(char) not in {"Cc", "Cs", "Zl", "Zp"}
             ).split()
         ).strip()
+        if clean == "-":
+            clean = ""
         if len(clean) > 32:
             return "invalid", ""
         with self._session(self.connect()) as db:

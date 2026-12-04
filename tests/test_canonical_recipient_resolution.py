@@ -5,154 +5,155 @@ from types import SimpleNamespace
 from stella.bot import StellaBot
 
 
-def make_bot(directory=None):
+def make_bot():
     bot = object.__new__(StellaBot)
-    bot.platform = SimpleNamespace(
-        identity={"uid": "stella-bot", "botId": "stella-bot"}
-    )
+    bot.platform = SimpleNamespace(identity={"uid": "stella-bot", "botId": "stella-bot"})
 
-    def find_exact(label):
-        if directory is None:
-            return []
-        normalized = bot._normalize_member_label(label)
-        return [
-            {"uid": uid, "nickname": nickname}
-            for uid, nickname in directory
-            if bot._normalize_member_label(nickname) == normalized
-        ]
+    class ForbiddenStore:
+        def get_profile(self, *_args):
+            raise AssertionError("recipient resolution must not search profiles")
 
-    bot.store = SimpleNamespace(
-        find_user_by_normalized_nickname=find_exact,
-        get_profile=lambda _uid: None,
-    )
+        def find_user_by_normalized_nickname(self, *_args):
+            raise AssertionError("recipient resolution must not match visible names")
+
+    bot.store = ForbiddenStore()
     return bot
 
 
-def test_social_command_recovers_native_visible_label_from_original_event_when_args_are_empty():
-    bot = make_bot([("target-uid", "Kíri☆")])
-    message = {
-        "author": {"uid": "sender-uid"},
-        "mentions": [],
-        "_stella_command": "acariciar",
-        "_stella_original_content": "!acariciar @Kíri☆",
-    }
-
-    assert bot._mentioned_user(message, content="") == ("target-uid", "Kíri☆")
-
-
-def test_economy_command_never_uses_unverified_name_only_fallback():
-    bot = make_bot([("target-uid", "Destino")])
-    message = {
-        "author": {"uid": "owner-uid"},
-        "mentions": [],
-        "_stella_command": "regalarpuntos",
-        "_stella_original_content": "!regalarpuntos @Destino 10000",
-    }
-
-    assert bot._mentioned_user(message, content="@Destino 10000") is None
-
-
-def test_sensitive_command_ignores_nested_anarchy_mention_metadata():
-    bot = make_bot()
-    message = {
-        "_stella_command": "regalarpuntos",
-        "mentions": {
-            "items": [
-                {"user": {"userId": "target-uid", "displayName": "Destino"}}
-            ]
-        },
-    }
-
-    assert bot._mentioned_user(message, content="10000") is None
-
-
-def test_sensitive_command_accepts_verified_reply_author():
-    bot = make_bot()
-    message = {
-        "_stella_command": "pagar",
-        "_stella_reply_target": {"uid": "target-uid", "name": "Destino"},
-    }
-
-    assert bot._mentioned_user(message, content="250") == ("target-uid", "Destino")
-
-
-def test_visible_name_fallback_rejects_ambiguous_exact_matches():
-    bot = make_bot([
-        ("target-one", "Destino"),
-        ("target-two", "Ｄｅｓｔｉｎｏ"),
-    ])
-    message = {
-        "_stella_command": "acariciar",
-        "_stella_original_content": "!acariciar @Destino",
-    }
-
-    assert bot._mentioned_user(message, content="") is None
-
-
-def test_verified_reply_author_wins_over_incidental_mention_metadata():
+def test_native_mention_uid_is_the_recipient_without_profile_lookup():
     bot = make_bot()
     message = {
         "author": {"uid": "sender-uid", "nickname": "Sender"},
-        "_stella_command": "acariciar",
-        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
-        "mentions": [{"uid": "incidental-uid", "nickname": "Incidental"}],
+        "mentions": {
+            "items": [{"user": {"userId": "target-uid", "displayName": "Target"}}]
+        },
+        "content": "!acariciar @un-texto-distinto",
     }
 
-    assert bot._mentioned_user(message, content="!acariciar") == (
-        "quoted-uid", "Quoted Author"
-    )
+    assert bot._mentioned_user(message) == ("target-uid", "Target")
+    assert bot._command_recipients(message) == [
+        {"uid": "target-uid", "name": "Target"}
+    ]
 
 
-def test_explicit_at_mention_wins_over_reply_author():
-    bot = make_bot([("explicit-uid", "Explicit Target")])
+def test_reply_author_uid_is_used_when_there_is_no_native_mention():
+    bot = make_bot()
     message = {
-        "author": {"uid": "sender-uid"},
-        "_stella_command": "acariciar",
-        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
-        "mentions": [],
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "replyMessage": {
+            "id": "quoted-message-id",
+            "author": {"userId": "quoted-uid", "displayName": "Quoted"},
+        },
     }
 
-    assert bot._mentioned_user(
-        message, content="!acariciar @Explicit Target"
-    ) == ("explicit-uid", "Explicit Target")
+    assert bot._mentioned_user(message) == ("quoted-uid", "Quoted")
 
 
-def test_unverified_explicit_at_mention_uses_verified_reply_author():
+def test_anarchy_mention_uid_has_priority_when_reply_and_mention_are_both_present():
     bot = make_bot()
     message = {
         "author": {"uid": "sender-uid"},
-        "_stella_command": "acariciar",
-        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
-        "mentions": [],
+        "mentions": [{"uid": "mentioned-uid", "nickname": "Mentioned"}],
+        "replyMessage": {
+            "author": {"uid": "quoted-uid", "nickname": "Quoted"},
+        },
     }
 
-    assert bot._mentioned_user(
-        message, content="!acariciar @Unknown Account"
-    ) == ("quoted-uid", "Quoted Author")
+    assert bot._mentioned_user(message) == ("mentioned-uid", "Mentioned")
 
 
-def test_economy_explicit_unverified_name_does_not_fall_back_to_reply_target():
-    bot = make_bot([("name-uid", "Visible Name")])
-    message = {
-        "author": {"uid": "sender-uid"},
-        "_stella_command": "regalarpuntos",
-        "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
-        "mentions": [],
-    }
 
-    assert bot._mentioned_user(
-        message, content="!regalarpuntos @Visible Name 1000"
-    ) is None
-
-
-def test_native_mention_metadata_supplies_the_recipient_uid_from_event():
+def test_multiple_native_mentions_are_returned_in_anarchy_order():
     bot = make_bot()
     message = {
         "author": {"uid": "sender-uid"},
-        "_stella_command": "acariciar",
-        "mentions": [{"uid": "explicit-uid", "nickname": "Explicit Target"}],
+        "mentions": [
+            {"uid": "first-uid", "nickname": "First"},
+            {"uid": "second-uid", "nickname": "Second"},
+        ],
+    }
+    assert bot._command_recipients(message) == [
+        {"uid": "first-uid", "name": "First"},
+        {"uid": "second-uid", "name": "Second"},
+    ]
+    # Single-recipient commands use the first UID in Anarchy's mention order.
+    assert bot._mentioned_user(message) == ("first-uid", "First")
+
+def test_sender_and_stella_are_never_recipient_targets():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "mentions": [
+            {"uid": "sender-uid", "nickname": "Sender"},
+            {"uid": "stella-bot", "nickname": "Stella"},
+            {"uid": "target-uid", "nickname": "Target"},
+        ],
     }
 
-    assert bot._mentioned_user(
-        message, content="!acariciar @Explicit Target"
-    ) == ("explicit-uid", "Explicit Target")
+    assert bot._command_recipients(message) == [
+        {"uid": "target-uid", "name": "Target"}
+    ]
+
+
+def test_visible_at_name_without_native_uid_never_becomes_recipient():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "mentions": [],
+        "content": "!acariciar @Destino",
+    }
+
+    assert bot._mentioned_user(message) is None
+    assert bot._command_recipients(message) == []
+
+
+def test_reply_message_id_alone_is_not_a_user_uid():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "replyMessageId": "quoted-message-id",
+    }
+
+    assert bot._mentioned_user(message) is None
+    assert bot._command_recipients(message) == []
+
+
+
+def test_command_prefers_native_uid_and_skips_reply_lookup():
+    bot = make_bot()
+    bot.settings = SimpleNamespace(command_prefix="!", sinner_uid="owner")
+    captured = []
+
+    async def forbidden_reply_lookup(*_args):
+        raise AssertionError("valid Anarchy mention must skip reply lookup")
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        captured.append(bot._mentioned_user(message))
+
+    bot._resolve_reply_target = forbidden_reply_lookup
+    bot._social_action = capture_social_action
+    message = {
+        "replyMessageId": "quoted-message-id",
+        "mentions": [{"uid": "mentioned-uid", "nickname": "Mentioned"}],
+    }
+
+    import asyncio
+    asyncio.run(bot._command(
+        "room", "sender-uid", "Sender", "acariciar @Mentioned", message
+    ))
+    assert captured == [("mentioned-uid", "Mentioned")]
+
+
+def test_reply_target_cannot_be_the_sender_or_stella():
+    bot = make_bot()
+    sender_reply = {
+        "author": {"uid": "sender-uid"},
+        "_stella_reply_target": {"uid": "sender-uid", "name": "Sender"},
+    }
+    stella_reply = {
+        "author": {"uid": "sender-uid"},
+        "_stella_reply_target": {"uid": "stella-bot", "name": "Stella"},
+    }
+
+    assert bot._mentioned_user(sender_reply) is None
+    assert bot._mentioned_user(stella_reply) is None
