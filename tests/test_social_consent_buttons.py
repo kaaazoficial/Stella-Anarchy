@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from stella.bot import (
     CONSENT_REQUIRED_SOCIAL_ACTIONS,
     SOCIAL_ACTION_COMMANDS,
+    SOCIAL_COUNTER_ACTIONS,
     SOCIAL_INTERACTION_TTL_SECONDS,
     StellaBot,
 )
@@ -55,7 +56,7 @@ def test_consent_catalogue_is_limited_to_intimate_interactions():
     assert SOCIAL_ACTION_COMMANDS["nalguear"] == "nalgada"
     assert "lamer" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert "nalgada" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
-    assert "nalgada" in __import__("stella.bot", fromlist=["SOCIAL_COUNTER_ACTIONS"]).SOCIAL_COUNTER_ACTIONS
+    assert "nalgada" in SOCIAL_COUNTER_ACTIONS
 
 
 def test_social_action_posts_buttons_and_binds_only_the_real_recipient():
