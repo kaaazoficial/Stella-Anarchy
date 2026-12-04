@@ -1086,7 +1086,7 @@ def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call
     assert b.platform.sent_options[0]["return_message_id"] is True
 
 
-def test_unverified_textual_target_does_not_override_verified_replied_author():
+def test_unresolvable_textual_target_preserves_verified_replied_author():
     b = bot()
     b._social_interactions = {}
     message = {
