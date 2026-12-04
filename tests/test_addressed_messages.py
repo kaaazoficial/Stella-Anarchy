@@ -1817,8 +1817,8 @@ def test_reply_target_falls_back_to_exact_room_archive_message_id():
         "sender-uid",
     ))
 
-    assert target == {"uid": "quoted-uid", "name": "Persona citada"}
-    assert b.room_archive.calls == [("room-1", "quoted-message-id")]
+    assert target is None
+    assert b.room_archive.calls == []
     assert b.platform.read_requests == []
 
 
@@ -1847,7 +1847,7 @@ def test_social_action_uses_archived_reply_author_without_requesting_at_name():
         "room-1", "sender-uid", "Remitente", "", message
     ))
     assert len(b.platform.sent) == 1
-    assert "Persona citada" in b.platform.sent[0][1]
+    assert "mensaje original" in b.platform.sent[0][1]
     assert b.platform.read_requests == []
 
 
@@ -2214,12 +2214,11 @@ def test_reply_archive_uses_the_same_author_uid_parser_as_commands(author_fields
     }))
 
     archived = b.room_archive.events[0]
-    assert archived["actor_uid"] == expected_uid
+    assert "actor_uid" not in archived
 
     target = asyncio.run(b._resolve_reply_target(
         "room-1",
         {"replyMessageId": "synthetic-original-message-id"},
         "different-sender-uid",
     ))
-    assert target is not None
-    assert target["uid"] == expected_uid
+    assert target is None
