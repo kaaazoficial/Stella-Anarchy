@@ -201,7 +201,7 @@ def test_nalgada_uses_its_own_counter_button():
     _, content, kwargs = bot.platform.sent[0]
     assert "nalgada" in content.casefold()
     assert kwargs["buttons"] == [{"id": "social_counter", "label": "DEVOLVER NALGADA"}]
-    assert bot._social_counter_interactions[(\"room-1\", \"prompt-1\")]["action"] == "nalgada"
+    assert bot._social_counter_interactions[("room-1", "prompt-1")]["action"] == "nalgada"
 
 
 def test_only_recipient_can_return_a_hit_once():
