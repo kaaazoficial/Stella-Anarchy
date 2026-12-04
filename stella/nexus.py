@@ -26,6 +26,7 @@ NATURAL_COMMAND_NAMES = frozenset({
     "paneladmin", "estado", "sistema", "diagnostico", "fuentes", "saludfuentes",
     "metricas", "rendimiento", "autotest", "laboratorio", "perfilbot", "avatarbot",
     "silenciarchat", "hablarchat", "mencionar",
+    "pruebaenvio", "estadocolas", "revisarsala", "estadoproveedores", "aviso",
     "traducir", "ia", "asistente",
     "investigar", "analizar", "analizartexto", "calcular", "fecha",
     "zona", "join", "salirsala", "voz", "tts", "leer", "noleer",
@@ -36,6 +37,8 @@ NATURAL_EXTRA_COMMAND_NAMES = frozenset({
     "acariciar", "mimar", "morder", "consolar", "felicitar", "saludar",
     "proteger", "bailar", "cosquillas", "chocar", "highfive", "ayudar",
     "regalar", "acompañar", "asustar", "curar", "cargar", "empujar",
+    "tomarmano", "tomardelamano", "chocar5", "arropar", "dedicar", "acurrucar",
+    "picar", "nalguear", "lamer",
     "regañar", "admirar", "apoyar", "dormir", "ignorar", "mirar", "invitar",
 })
 
