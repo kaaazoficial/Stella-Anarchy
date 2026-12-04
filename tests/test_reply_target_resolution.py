@@ -143,7 +143,7 @@ def test_reply_target_prefers_anarchy_api_as_authoritative_source():
     assert archive_calls == []
 
 
-def test_reply_target_uses_archive_only_when_anarchy_api_cannot_return_author():
+def test_reply_target_never_uses_qdrant_archive_when_anarchy_api_cannot_return_author():
     archive_calls = []
     api_calls = []
 
@@ -151,8 +151,8 @@ def test_reply_target_uses_archive_only_when_anarchy_api_cannot_return_author():
         async def find_message(self, room_id, message_id):
             archive_calls.append((room_id, message_id))
             return {
-                "actor_uid": "synthetic-archive-author",
-                "actor_name": "Persona archivada",
+                "actor_uid": "synthetic-stale-author",
+                "actor_name": "Stale archive record",
             }
 
     async def read_message(room_id, message_id):
@@ -160,7 +160,7 @@ def test_reply_target_uses_archive_only_when_anarchy_api_cannot_return_author():
         return {
             "reason": "http_error",
             "message": None,
-            "status": 503,
+            "status": 404,
         }
 
     bot = make_bot(Archive())
@@ -172,14 +172,11 @@ def test_reply_target_uses_archive_only_when_anarchy_api_cannot_return_author():
             {"messageId": "command-message-ref", "replyMessageId": "4696392"},
             "requester-uid",
         )
-        assert target == {
-            "uid": "synthetic-archive-author",
-            "name": "Persona archivada",
-        }
+        assert target is None
 
     asyncio.run(scenario())
     assert api_calls == [("room-1", "4696392")]
-    assert archive_calls == [("room-1", "4696392")]
+    assert archive_calls == []
 
 
 def test_reply_target_does_not_use_archive_to_override_api_confirmed_excluded_author():
