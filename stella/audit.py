@@ -111,8 +111,8 @@ def _log_chat_message(event: str, fields: dict[str, Any]) -> None:
     if event == "chat.message.out":
         author = "Stella"
     else:
-        # Display names make the transcript useful; private account IDs are
-        # deliberately never included in these log lines.
+        # Display names keep transcripts readable; the exact account UID is
+        # included separately below for operational message tracing.
         author = _one_line(
             fields.get("actor_name") or fields.get("nickname") or "Usuario",
             limit=80,
