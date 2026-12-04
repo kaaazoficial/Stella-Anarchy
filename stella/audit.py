@@ -158,7 +158,9 @@ def _log_chat_message(event: str, fields: dict[str, Any]) -> None:
         if safe_value:
             identity_parts.append(f"{label}={safe_value}")
     identity_suffix = f" | {' | '.join(identity_parts)}" if identity_parts else ""
-    log.info("%s | %s | %s%s: %s", prefix, room, author, identity_suffix, content)
+    # Keep the established transcript shape (author: message) intact; append
+    # searchable operational identifiers after the message text.
+    log.info("%s | %s | %s: %s%s", prefix, room, author, content, identity_suffix)
 
 def audit_event(event: str, **fields: Any) -> None:
     """Log chat transcripts and structured operational events with secrets redacted."""
