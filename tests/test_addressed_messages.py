@@ -258,11 +258,9 @@ def test_native_anarchy_mention_uid_resolves_target_without_name_lookup():
     assert b._mentioned_user(message) == ("target-uid", "Destino")
 
 
-def test_visible_at_name_without_native_uid_is_not_resolved():
+def test_visible_at_name_without_native_uid_is_not_resolved_when_unknown():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda *_args: [
-        {"uid": "target-uid", "nickname": "Destino"}
-    ]
+    b.store.find_user_by_normalized_nickname = lambda *_args: []
     message = {
         "content": "!acariciar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
@@ -271,17 +269,17 @@ def test_visible_at_name_without_native_uid_is_not_resolved():
     assert b._mentioned_user(message) is None
 
 
-def test_malformed_mention_metadata_does_not_guess_uid_from_visible_name():
+def test_malformed_mention_metadata_uses_exact_profile_fallback():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda *_args: [
-        {"uid": "target-uid", "nickname": "Destino"}
-    ]
+    b.store.find_user_by_normalized_nickname = lambda label: (
+        [{"uid": "target-uid", "nickname": "Destino"}] if label == "Destino" else []
+    )
     message = {
         "content": "!acariciar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
         "mentions": [{"nickname": "Destino"}],
     }
-    assert b._mentioned_user(message) is None
+    assert b._mentioned_user(message) == ("target-uid", "Destino")
 
 def test_invalid_zero_numeric_mention_uid_is_rejected():
     b = bot()
@@ -1088,7 +1086,7 @@ def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call
     assert b.platform.sent_options[0]["return_message_id"] is True
 
 
-def test_unverified_textual_target_does_not_override_verified_replied_author():
+def test_unresolvable_textual_target_preserves_verified_replied_author():
     b = bot()
     b._social_interactions = {}
     message = {

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from stella.bot import StellaBot
 
 
-def make_bot():
+def make_bot(store=None):
     bot = object.__new__(StellaBot)
     bot.platform = SimpleNamespace(identity={"uid": "stella-bot", "botId": "stella-bot"})
 
@@ -14,9 +14,9 @@ def make_bot():
             raise AssertionError("recipient resolution must not search profiles")
 
         def find_user_by_normalized_nickname(self, *_args):
-            raise AssertionError("recipient resolution must not match visible names")
+            raise AssertionError("native/reply UID resolution must not perform a fallback lookup")
 
-    bot.store = ForbiddenStore()
+    bot.store = store if store is not None else ForbiddenStore()
     return bot
 
 
@@ -95,16 +95,107 @@ def test_sender_and_stella_are_never_recipient_targets():
     ]
 
 
-def test_visible_at_name_without_native_uid_never_becomes_recipient():
-    bot = make_bot()
+def test_visible_at_name_without_native_uid_uses_katheryne_exact_lookup_fallback():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            return [{"uid": "target-uid", "nickname": "Destino"}] if label == "Destino" else []
+
+    bot = make_bot(store=ExactStore())
     message = {
         "author": {"uid": "sender-uid"},
         "mentions": [],
         "content": "!acariciar @Destino",
     }
 
-    assert bot._mentioned_user(message) is None
-    assert bot._command_recipients(message) == []
+    assert bot._mentioned_user(message) == ("target-uid", "Destino")
+    assert bot._command_recipients(message) == [
+        {"uid": "target-uid", "name": "Destino"}
+    ]
+
+
+def test_visible_at_fallback_requires_one_exact_nickname_match():
+    class AmbiguousStore:
+        def find_user_by_normalized_nickname(self, label):
+            if label == "Destino":
+                return [
+                    {"uid": "first-uid", "nickname": "Destino"},
+                    {"uid": "second-uid", "nickname": "Destino"},
+                ]
+            return []
+
+    bot = make_bot(store=AmbiguousStore())
+    assert bot._command_recipients({
+        "author": {"uid": "sender-uid"},
+        "mentions": [],
+        "content": "!acariciar @Destino",
+    }) == []
+
+
+def test_multiple_typed_at_labels_keep_order_and_resolve_to_uids():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            return {
+                "Alpha": [{"uid": "first-uid", "nickname": "Alpha"}],
+                "Beta": [{"uid": "second-uid", "nickname": "Beta"}],
+            }.get(label, [])
+
+    bot = make_bot(store=ExactStore())
+    assert bot._command_recipients({
+        "author": {"uid": "sender-uid"},
+        "content": "!ship @Alpha + @Beta",
+    }) == [
+        {"uid": "first-uid", "name": "Alpha"},
+        {"uid": "second-uid", "name": "Beta"},
+    ]
+
+
+def test_social_command_prefers_exact_at_fallback_and_skips_reply_lookup():
+    import asyncio
+
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            return [{"uid": "typed-target-uid", "nickname": "Destino"}] if label == "Destino" else []
+
+    bot = make_bot(store=ExactStore())
+    bot.settings = SimpleNamespace(command_prefix="!", sinner_uid="owner")
+    captured = []
+
+    async def forbidden_reply_lookup(*_args):
+        raise AssertionError("an explicit @label must be resolved before reply fallback")
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        captured.append(bot._mentioned_user(message))
+
+    bot._resolve_reply_target = forbidden_reply_lookup
+    bot._social_action = capture_social_action
+    message = {
+        "content": "!acariciar @Destino",
+        "replyMessageId": "quoted-message-id",
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+    }
+
+    asyncio.run(bot._command("room", "sender-uid", "Sender", "acariciar @Destino", message))
+    assert captured == [("typed-target-uid", "Destino")]
+
+
+def test_unresolved_or_ambiguous_typed_at_preserves_verified_reply_uid():
+    class AmbiguousStore:
+        def find_user_by_normalized_nickname(self, label):
+            return [
+                {"uid": "first-uid", "nickname": "Destino"},
+                {"uid": "second-uid", "nickname": "Destino"},
+            ] if label == "Destino" else []
+
+    bot = make_bot(store=AmbiguousStore())
+    message = {
+        "author": {"uid": "sender-uid"},
+        "content": "!acariciar @Destino",
+        "replyMessage": {"author": {"uid": "reply-uid", "nickname": "Reply"}},
+    }
+
+    assert bot._command_recipients(message) == [
+        {"uid": "reply-uid", "name": "Reply"}
+    ]
 
 
 def test_reply_message_id_alone_is_not_a_user_uid():

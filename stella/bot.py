@@ -1360,14 +1360,79 @@ class StellaBot:
             excluded_uids=self._stella_identity_ids(),
         )
 
+    def _exact_visible_mention_targets(
+        self, message: dict[str, Any], sender_uid: str = ""
+    ) -> list[dict[str, str]]:
+        """Resolve typed @labels like Katheryne, but only on one exact account match."""
+        sender = str(sender_uid or message.get("_stella_sender_uid") or self._author(message)[0]).strip()
+        excluded = self._stella_identity_ids() | ({sender} if sender else set())
+        if "_stella_recipient_text" in message:
+            content = str(message.get("_stella_recipient_text") or "")
+        else:
+            content = str(
+                message.get("_stella_original_content")
+                or message.get("content") or message.get("text") or message.get("body") or ""
+            )
+        labels = mention_system.visible_mention_labels(content)
+        lookup = getattr(getattr(self, "store", None), "find_user_by_normalized_nickname", None)
+        if not callable(lookup):
+            return []
+
+        targets: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for raw_label in labels[:20]:
+            label = str(raw_label or "").strip()
+            # Native <@uid> markers must be resolved from Anarchy's mentions
+            # metadata, never reinterpreted as visible nicknames.
+            if not label or label.startswith("<@"):
+                continue
+            # Match Katheryne's @word fallback for a typed visible label. Native
+            # mention metadata remains authoritative and supports display names.
+            label = label.split(maxsplit=1)[0].strip(" \\t\\r\\n.,;:!?¡¿()[]{}")
+            if not label:
+                continue
+            try:
+                matches = lookup(label)
+            except Exception as exc:
+                log.warning("Exact mention compatibility lookup failed (%s)", type(exc).__name__)
+                continue
+            if not isinstance(matches, (list, tuple)) or len(matches) != 1:
+                continue
+            record = matches[0]
+            if not isinstance(record, dict):
+                continue
+            target = mention_system.identity_from_object({
+                "uid": record.get("uid") or record.get("userId") or record.get("user_id"),
+                "nickname": record.get("nickname") or record.get("name") or label,
+            }, allow_generic_id=False)
+            if not target:
+                continue
+            target_uid = target["uid"]
+            if target_uid in excluded or target_uid in seen:
+                continue
+            seen.add(target_uid)
+            targets.append(target)
+        return targets
+
     def _command_recipients(
         self, message: dict[str, Any], sender_uid: str = ""
     ) -> list[dict[str, str]]:
-        """Resolve recipients from native mention UIDs, then the replied author's UID."""
+        """Resolve a UID from native @, an exact typed-label match, or the replied author."""
         sender = str(
             sender_uid or message.get("_stella_sender_uid") or self._author(message)[0]
         ).strip()
         native_targets = self._structured_mention_targets(message, sender)
+        cached_text_targets = message.get("_stella_text_mention_targets")
+        if native_targets:
+            text_targets = []
+        elif isinstance(cached_text_targets, list):
+            text_targets = [
+                item for item in cached_text_targets
+                if isinstance(item, dict) and str(item.get("uid") or "").strip()
+            ]
+        else:
+            text_targets = self._exact_visible_mention_targets(message, sender)
+
         reply = message.get("_stella_reply_target")
         if not isinstance(reply, dict):
             reply = mention_system.author_from_reply_objects(message)
@@ -1383,6 +1448,16 @@ class StellaBot:
         ):
             reply_target = None
 
+        if "_stella_recipient_text" in message:
+            content = str(message.get("_stella_recipient_text") or "")
+        else:
+            content = str(
+                message.get("_stella_original_content")
+                or message.get("content") or message.get("text") or message.get("body") or ""
+            )
+        visible_labels = mention_system.visible_mention_labels(content)
+        visible_label_count = len(visible_labels)
+        reply_fallback = reply_target
         raw_mentions = message.get("mentions")
         if raw_mentions is None:
             raw_entries: list[Any] = []
@@ -1405,7 +1480,8 @@ class StellaBot:
             message.get("_stella_mention_raw_entry_types")
             or ",".join(sorted({type(entry).__name__ for entry in raw_entries}))
         )
-        if raw_entries or reply_target:
+        if raw_count or reply_target or visible_label_count:
+            resolved_targets = native_targets or text_targets or ([reply_fallback] if reply_fallback else [])
             audit_event(
                 "chat.recipient.resolution",
                 room_id=str(message.get("_stella_room_id") or ""),
@@ -1414,11 +1490,14 @@ class StellaBot:
                     or message.get("_stella_social_action")
                     or "command"
                 )[:48],
-                outcome="resolved" if (native_targets or reply_target) else "unresolved",
-                source="native_mentions" if native_targets else (
-                    "reply_author" if reply_target else "no_uid"
+                outcome="resolved" if resolved_targets else "unresolved",
+                source=(
+                    "native_mentions" if native_targets else
+                    "exact_nickname" if text_targets else
+                    "reply_author" if reply_fallback else "no_uid"
                 ),
-                target_count=len(native_targets) if native_targets else int(bool(reply_target)),
+                target_count=len(resolved_targets),
+                visible_label_count=min(20, visible_label_count),
                 mention_raw_entry_count=min(20, raw_count),
                 mention_raw_entry_keys=raw_keys[:800],
                 mention_raw_entry_types=raw_types[:120],
@@ -1426,7 +1505,9 @@ class StellaBot:
 
         if native_targets:
             return native_targets
-        return [reply_target] if reply_target else []
+        if text_targets:
+            return text_targets
+        return [reply_fallback] if reply_fallback else []
 
     def _mention_targets(
         self, message: dict[str, Any], sender_uid: str
@@ -2305,6 +2386,9 @@ class StellaBot:
         )
         message["_stella_command"] = command
         args = parts[1].strip() if len(parts) > 1 else ""
+        # Resolve only the command's explicit arguments, not an @Stella prefix
+        # used to address the bot before the command token.
+        message["_stella_recipient_text"] = args
         # Accept the spaced spelling users naturally type as well.
         if command == "regalar" and args.casefold().startswith("puntos"):
             remainder = args[6:]
@@ -2421,7 +2505,18 @@ class StellaBot:
         message.pop("_stella_reply_target", None)
         message.pop("_stella_reply_target_unresolved", None)
         native_recipient_uids = self._structured_mention_targets(message, uid)
-        if command in target_commands and reply_context and not native_recipient_uids:
+        text_recipient_targets = (
+            self._exact_visible_mention_targets(message, uid)
+            if command in target_commands and not native_recipient_uids else []
+        )
+        if command in target_commands:
+            message["_stella_text_mention_targets"] = text_recipient_targets
+        if (
+            command in target_commands
+            and reply_context
+            and not native_recipient_uids
+            and not text_recipient_targets
+        ):
             message["_stella_resolving_command"] = command
             try:
                 reply_target = await self._resolve_reply_target(room_id, message, uid)
