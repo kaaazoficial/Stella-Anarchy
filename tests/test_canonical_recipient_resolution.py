@@ -131,6 +131,40 @@ def test_visible_at_fallback_requires_one_exact_nickname_match():
     }) == []
 
 
+def test_visible_at_label_with_trailing_command_text_uses_longest_exact_name():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            return (
+                [{"uid": "target-uid", "nickname": "María Sol"}]
+                if label == "María Sol" else []
+            )
+
+    bot = make_bot(store=ExactStore())
+    assert bot._command_recipients({
+        "author": {"uid": "sender-uid"},
+        "content": "!mencionar @María Sol ven aquí",
+    }) == [{"uid": "target-uid", "name": "María Sol"}]
+
+
+def test_ambiguous_longer_name_never_falls_back_to_a_shorter_unique_name():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            if label == "José Pérez":
+                return [
+                    {"uid": "first-uid", "nickname": "José Pérez"},
+                    {"uid": "second-uid", "nickname": "José Pérez"},
+                ]
+            if label == "José":
+                return [{"uid": "short-uid", "nickname": "José"}]
+            return []
+
+    bot = make_bot(store=ExactStore())
+    assert bot._command_recipients({
+        "author": {"uid": "sender-uid"},
+        "content": "!mencionar @José Pérez ven",
+    }) == []
+
+
 def test_visible_multiword_at_label_resolves_the_full_exact_nickname():
     class ExactStore:
         def find_user_by_normalized_nickname(self, label):
