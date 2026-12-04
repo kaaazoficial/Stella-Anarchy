@@ -1397,19 +1397,37 @@ class StellaBot:
             label = label.strip(" \t\r\n.,;:!?¡¿()[]{}")
             if not label:
                 continue
-            try:
-                matches = lookup(label)
-            except Exception as exc:
-                log.warning("Exact mention compatibility lookup failed (%s)", type(exc).__name__)
-                continue
-            if not isinstance(matches, (list, tuple)) or len(matches) != 1:
-                continue
-            record = matches[0]
-            if not isinstance(record, dict):
+            # The @label can be followed by command text (for example
+            # !mencionar @Nombre ven aquí). Try longest exact prefixes only;
+            # never use similarity or pick a duplicate nickname.
+            record = None
+            matched_label = ""
+            words = label.split()
+            for length in range(len(words), 0, -1):
+                candidate = " ".join(words[:length]).strip(" \\t\\r\\n.,;:!?¡¿()[]{}")
+                if not candidate:
+                    continue
+                try:
+                    matches = lookup(candidate)
+                except Exception as exc:
+                    log.warning("Exact mention compatibility lookup failed (%s)", type(exc).__name__)
+                    break
+                if not isinstance(matches, (list, tuple)) or not matches:
+                    continue
+                if len(matches) != 1:
+                    # A longer exact label is ambiguous; don't fall through to
+                    # a shorter nickname that might belong to another member.
+                    break
+                if not isinstance(matches[0], dict):
+                    break
+                record = matches[0]
+                matched_label = candidate
+                break
+            if record is None:
                 continue
             target = mention_system.identity_from_object({
                 "uid": record.get("uid") or record.get("userId") or record.get("user_id"),
-                "nickname": record.get("nickname") or record.get("name") or label,
+                "nickname": record.get("nickname") or record.get("name") or matched_label,
             }, allow_generic_id=False)
             if not target:
                 continue
