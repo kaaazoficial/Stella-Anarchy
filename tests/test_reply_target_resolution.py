@@ -89,24 +89,77 @@ def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monk
     assert "stella-bot" not in repr(diagnostic)
 
 
-def test_reply_target_does_not_read_anarchy_when_event_has_only_message_id():
+def test_reply_target_does_not_call_anarchy_for_opaque_non_numeric_message_id():
     calls = []
 
     async def forbidden_read(*args):
         calls.append(args)
-        raise AssertionError("reply recipient resolution must not call Anarchy")
+        raise AssertionError("the Anarchy message endpoint accepts numeric references only")
 
     bot = make_bot()
-    bot.platform.get_message = forbidden_read
+    bot.platform.get_message_result = forbidden_read
 
     async def scenario():
         target = await bot._resolve_reply_target(
-            "room-1", {"replyMessageId": "12345"}, "requester-7"
+            "room-1", {"replyMessageId": "opaque-message-ref"}, "requester-7"
         )
         assert target is None
 
     asyncio.run(scenario())
     assert calls == []
+
+
+def test_reply_target_falls_back_to_anarchy_message_api_when_archive_misses():
+    archive_calls = []
+    api_calls = []
+
+    class Archive:
+        async def find_message(self, room_id, message_id):
+            archive_calls.append((room_id, message_id))
+            return None
+
+    async def read_message(room_id, message_id):
+        api_calls.append((room_id, message_id))
+        return {
+            "reason": "author_found",
+            "message": {
+                "author": {"uid": "synthetic-api-author", "nickname": "Persona API"}
+            },
+        }
+
+    bot = make_bot(Archive())
+    bot.platform.get_message_result = read_message
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1",
+            {"messageId": "command-message-ref", "replyMessageId": "4696392"},
+            "requester-uid",
+        )
+        assert target == {"uid": "synthetic-api-author", "name": "Persona API"}
+
+    asyncio.run(scenario())
+    assert archive_calls == [("room-1", "4696392")]
+    assert api_calls == [("room-1", "4696392")]
+
+
+def test_reply_target_never_uses_anarchy_api_to_target_sender_or_stella():
+    async def read_sender(room_id, message_id):
+        return {
+            "reason": "author_found",
+            "message": {"author": {"uid": "requester-uid", "nickname": "Requester"}},
+        }
+
+    bot = make_bot()
+    bot.platform.get_message_result = read_sender
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1", {"replyMessageId": "4696392"}, "requester-uid"
+        )
+        assert target is None
+
+    asyncio.run(scenario())
 
 
 def test_reply_wrapper_numeric_message_id_is_lookup_only_not_an_author_uid():
