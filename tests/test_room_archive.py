@@ -51,6 +51,11 @@ class FakeQdrant:
                 if point["payload"]["room_id"] == room
             )
             return httpx.Response(200, request=request, json={"result": {"count": count}})
+        if url.endswith("/points/payload"):
+            for point in self.points.values():
+                for key in json.get("keys", []):
+                    point["payload"].pop(key, None)
+            return httpx.Response(200, request=request, json={"result": {"status": "completed"}})
         if "/points/delete" in url:
             cutoff = json["filter"]["must"][0]["range"]["lt"]
             expired = [
@@ -142,6 +147,8 @@ def test_archive_persists_complete_event_and_snapshot_without_expiry(monkeypatch
                     "message": {
                         "content": "Hola, token=private-value",
                         "attachments": [{"type": "image", "name": "dibujo.png"}],
+                        "author": {"uid": "member-uid", "nickname": "Miembro"},
+                        "mentions": [{"uid": "other-member-uid", "nickname": "Otra persona"}],
                     },
                 }
             },
@@ -152,12 +159,16 @@ def test_archive_persists_complete_event_and_snapshot_without_expiry(monkeypatch
         payload = next(iter(fake.points.values()))["payload"]
         assert payload["room_id"] == "room-191"
         assert payload["event_type"] == "chat.message.in"
-        assert payload["actor_uid"] == "member-uid"
+        assert payload["actor_uid"] == ""
         assert payload["actor_name"] == "Miembro"
         assert payload["message_id"] == "12345"
         assert payload["reply_to_message_id"] == "12340"
         assert payload["content"] == "Hola, token=[REDACTED]"
         assert payload["metadata"]["webhook_event"]["message"]["attachments"][0]["name"] == "dibujo.png"
+        assert "author" not in payload["metadata"]["webhook_event"]["message"]
+        assert "mentions" not in payload["metadata"]["webhook_event"]["message"]
+        assert "member-uid" not in repr(payload)
+        assert "other-member-uid" not in repr(payload)
         assert "private-value" not in repr(payload)
         assert "expires_at" not in payload
         assert archive.status.startswith("conectado")
@@ -235,7 +246,7 @@ def test_find_message_resolves_contentless_message_from_local_archive_cache(monk
         )
         found = await archive.find_message("room-1", "sticker-message")
         assert found is not None
-        assert found["actor_uid"] == "target-uid"
+        assert found.get("actor_uid") in (None, "")
         assert found["actor_name"] == "Persona citada"
         # The outbox can resolve this before the asynchronous Qdrant write.
         assert not any(
@@ -265,7 +276,7 @@ def test_find_message_uses_exact_room_scoped_qdrant_lookup_after_restart(monkeyp
 
         found = await archive.find_message("room-1", "quoted-123")
         assert found is not None
-        assert found["actor_uid"] == "target-uid"
+        assert found.get("actor_uid") in (None, "")
         request = next(
             call[2] for call in fake.calls
             if call[0] == "POST" and call[1].endswith("/points/scroll")
@@ -326,7 +337,7 @@ def test_archive_search_filters_by_content_user_and_timestamp(monkeypatch):
             if call[0] == "POST" and call[1].endswith("/points/scroll")
         )
         assert request["order_by"]["direction"] == "desc"
-        assert {"key": "actor_uid", "match": {"value": "uid-a"}} in request["filter"]["must"]
+        assert not any(item.get("key") == "actor_uid" for item in request["filter"]["must"])
         assert {"key": "content", "match": {"text": "reglas"}} in request["filter"]["must"]
         assert any(item.get("key") == "occurred_at_ms" for item in request["filter"]["must"])
         await archive.close()
