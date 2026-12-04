@@ -41,7 +41,7 @@ from stella.nexus import interpret_natural_request
 from stella.matching import normalize_command_name, suggest_command
 from stella.spelling import detect_spanish_spelling_issues
 from stella.anarchy_events import update_voice_room_event, clear_voice_room, format_voice_state
-from stella.text import format_stella_text
+from stella.text import format_stella_text, safe_display_name
 from stella.audit import audit_event
 from stella.utilities import calculate_expression, format_calculation_result
 from stella.link_analysis import extract_message_urls, inspect_link_signals, format_link_signals, classify_link_policy
@@ -1156,7 +1156,8 @@ class StellaBot:
         self._schedule_background(self._save_ai_memory(room_id, uid, session_key), label="memory-save")
 
     @staticmethod
-    def _author(message: dict[str, Any]) -> tuple[str, str]:
+    def _author_raw(message: dict[str, Any]) -> tuple[str, str]:
+        """Read original Anarchy author fields for the local profile index."""
         author = next(
             (
                 message.get(key) for key in ("author", "sender", "user", "member")
@@ -1175,6 +1176,11 @@ class StellaBot:
             or author.get("name") or message.get("nickname") or "Usuario"
         )[:80]
         return uid, name
+
+    @staticmethod
+    def _author(message: dict[str, Any]) -> tuple[str, str]:
+        uid, raw_name = StellaBot._author_raw(message)
+        return uid, safe_display_name(raw_name)
 
     def _is_admin(self, uid: str) -> bool:
         privileged = set(_uid_set(getattr(self.settings, "admin_uids", "")))
@@ -1873,7 +1879,8 @@ class StellaBot:
             for key in ("author", "sender", "user", "member"):
                 if key not in message and isinstance(source.get(key), dict):
                     message[key] = source[key]
-        uid, name = self._author(message)
+        uid, raw_name = self._author_raw(message)
+        name = safe_display_name(raw_name)
         content = str(message.get("content") or message.get("text") or message.get("body") or "")
         if not content.strip():
             command_payload = next(
@@ -2038,7 +2045,9 @@ class StellaBot:
                     await self._resume_chat(room_id, uid, name, "", message)
             return
 
-        self.store.touch_user(uid, name)
+        # Keep the provider's original nickname for exact @label lookup;
+        # only its display form is sanitized before it enters chat output.
+        self.store.touch_user(uid, raw_name)
         self.store.record_activity(room_id, uid)
         blocked, reason = self._check_antispam(room_id, uid, content, message)
         if blocked:
@@ -3870,7 +3879,10 @@ class StellaBot:
     async def _social_action(self, room_id, uid, name, args, message):
         action = str(message.get("_stella_social_action") or "").casefold()
         action = SOCIAL_ACTION_COMMANDS.get(action, action)
+        name = safe_display_name(name)
         mentioned = self._mentioned_user({**message, "content": str(args or "")})
+        if mentioned:
+            mentioned = (str(mentioned[0]), safe_display_name(mentioned[1]))
         if not mentioned or mentioned[0] == uid:
             reply_context = bool(
                 message.get("_stella_reply_target_unresolved")
@@ -4335,9 +4347,15 @@ class StellaBot:
             editor = getattr(self.platform, "edit_message", None)
             if callable(editor):
                 await editor(str(room_id), message_id, remove_buttons=True)
+            counter_target = safe_display_name(
+                counter.get("target_name"), fallback="La persona destinataria"
+            )
+            counter_sender = safe_display_name(
+                counter.get("sender_name"), fallback="quien inició la interacción"
+            )
             counter_text = (
-                f"🥊 @{counter.get('target_name') or 'La persona destinataria'} "
-                f"devuelve el golpe a @{counter.get('sender_name') or 'quien inició la interacción'}."
+                f"🥊 @{counter_target} "
+                f"devuelve el golpe a @{counter_sender}."
             )
             await self.platform.send_message(str(room_id), format_stella_text(counter_text), reply_id=message_id)
             audit_event("chat.social_counter.used", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid)
@@ -4387,9 +4405,15 @@ class StellaBot:
             if sender_uid and sender_uid != actor_uid:
                 self.store.add_affinity(sender_uid, actor_uid, 1)
         else:
+            target_name = safe_display_name(
+                session.get("target_name"), fallback="La persona destinataria"
+            )
+            sender_name = safe_display_name(
+                session.get("sender_name"), fallback="otra persona"
+            )
             result_text = (
-                f"🙅 @{session.get('target_name') or 'La persona destinataria'} "
-                f"rechazó la interacción de {session.get('sender_name') or 'otra persona'}."
+                f"🙅 @{target_name} "
+                f"rechazó la interacción de {sender_name}."
             )
         await self.platform.send_message(
             str(room_id),
