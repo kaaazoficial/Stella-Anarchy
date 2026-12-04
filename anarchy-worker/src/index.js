@@ -1,5 +1,5 @@
 const MODEL_DEFAULT = "@cf/zai-org/glm-4.7-flash";
-const GATEWAY_VERSION = "2026-11-29.2";
+const GATEWAY_VERSION = "2026-12-04.1";
 const MAX_BODY_BYTES = 96 * 1024;
 const MAX_MESSAGES = 24;
 const MAX_MESSAGE_CHARS = MAX_BODY_BYTES;
@@ -60,20 +60,49 @@ function normalizeMessages(value) {
   return { messages };
 }
 
-function extractText(result) {
-  if (typeof result === "string") return result;
-  if (!result || typeof result !== "object") return "";
-  const candidate = result.response ?? result.output_text ?? result.text ?? result.result
-    ?? result.choices?.[0]?.message?.content ?? result.choices?.[0]?.text;
-  if (typeof candidate === "string") return candidate;
-  if (Array.isArray(candidate)) {
-    return candidate.map((part) => typeof part === "string" ? part : part?.text ?? "").join("\n");
+const TEXT_CANDIDATE_KEYS = [
+  "response", "output_text", "text", "result", "content", "generated_text",
+];
+const NESTED_TEXT_KEYS = [
+  "choices", "message", "output", "data", "results", "candidates", "parts", "delta",
+];
+
+function extractText(result, depth = 0, seen = new Set()) {
+  if (typeof result === "string") return result.trim() ? result : "";
+  if (!result || typeof result !== "object" || depth > 8) return "";
+  if (seen.has(result)) return "";
+  seen.add(result);
+
+  if (Array.isArray(result)) {
+    return result
+      .map((item) => extractText(item, depth + 1, seen))
+      .filter((item) => typeof item === "string" && item.trim())
+      .join("");
   }
-  if (candidate && typeof candidate === "object") {
-    if (typeof candidate.content === "string") return candidate.content;
-    if (typeof candidate.text === "string") return candidate.text;
+
+  // Probe supported fields independently. An empty "response" must not mask
+  // populated choices/output fields from a compatible Workers AI wrapper.
+  for (const key of TEXT_CANDIDATE_KEYS) {
+    if (!(key in result)) continue;
+    const text = extractText(result[key], depth + 1, seen);
+    if (text.trim()) return text;
+  }
+  for (const key of NESTED_TEXT_KEYS) {
+    if (!(key in result)) continue;
+    const text = extractText(result[key], depth + 1, seen);
+    if (text.trim()) return text;
   }
   return "";
+}
+
+function responseShape(value) {
+  if (!value || typeof value !== "object") {
+    return { response_type: typeof value, response_keys: [] };
+  }
+  return {
+    response_type: Array.isArray(value) ? "array" : "object",
+    response_keys: Object.keys(value).slice(0, 24),
+  };
 }
 
 function boundedInteger(value, fallback, minimum, maximum) {
@@ -136,7 +165,13 @@ export default {
         response_format: { type: "json_object" },
       });
       const content = extractText(result).trim();
-      if (!content) return json({ error: "empty_model_response" }, 502);
+      if (!content) {
+        console.warn("[stella-gateway] model response contained no extractable text", {
+          model,
+          ...responseShape(result),
+        });
+        return json({ error: "empty_model_response" }, 502);
+      }
       return json({
         id: crypto.randomUUID(),
         object: "chat.completion",
