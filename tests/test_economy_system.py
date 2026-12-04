@@ -382,7 +382,7 @@ def test_work_salary_is_10000_every_30_seconds_and_limited_to_50000_per_24h(tmp_
     bot = make_bot(store)
     asyncio.run(bot._work("room", "member", "Miembro", "", {}))
     assert store.points_balance("member") == 10000
-    assert "+10.000 puntos" in bot.replies[-1]
+    assert "+10000 puntos" in bot.replies[-1]
     status, balance, paid, earned, wait = store.claim_work_reward(
         "member", 10_000, 30, 50_000
     )
