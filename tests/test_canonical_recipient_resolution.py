@@ -131,6 +131,24 @@ def test_visible_at_fallback_requires_one_exact_nickname_match():
     }) == []
 
 
+def test_visible_multiword_at_label_resolves_the_full_exact_nickname():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            return (
+                [{"uid": "target-uid", "nickname": "José Pérez"}]
+                if label == "José Pérez" else []
+            )
+
+    bot = make_bot(store=ExactStore())
+    message = {
+        "author": {"uid": "sender-uid"},
+        "mentions": ["José Pérez"],
+        "content": "!acariciar @José Pérez",
+    }
+
+    assert bot._mentioned_user(message) == ("target-uid", "José Pérez")
+
+
 def test_multiple_typed_at_labels_keep_order_and_resolve_to_uids():
     class ExactStore:
         def find_user_by_normalized_nickname(self, label):
