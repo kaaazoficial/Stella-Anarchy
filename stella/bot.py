@@ -1404,7 +1404,7 @@ class StellaBot:
             matched_label = ""
             words = label.split()
             for length in range(len(words), 0, -1):
-                candidate = " ".join(words[:length]).strip(" \\t\\r\\n.,;:!?¡¿()[]{}")
+                candidate = " ".join(words[:length]).strip(" \t\r\n.,;:!?¡¿()[]{}")
                 if not candidate:
                     continue
                 try:
