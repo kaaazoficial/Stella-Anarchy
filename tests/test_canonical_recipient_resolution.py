@@ -319,3 +319,83 @@ def test_author_display_name_is_safe_but_raw_name_remains_available_for_storage(
     }
     assert StellaBot._author(message) == ("sender-uid", "Nameˋ＊＿［C］ Other")
     assert StellaBot._author_raw(message) == ("sender-uid", raw_name)
+
+
+def test_new_social_actions_use_the_shared_native_mention_uid_resolver():
+    import asyncio
+
+    bot = make_bot()
+    bot.settings = SimpleNamespace(command_prefix="!", sinner_uid="owner-uid")
+    captured = []
+
+    async def forbidden_reply_lookup(*_args):
+        raise AssertionError("native Anarchy mentions must skip reply lookup")
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        captured.append((
+            message["_stella_social_action"],
+            bot._mentioned_user(message),
+        ))
+
+    bot._resolve_reply_target = forbidden_reply_lookup
+    bot._social_action = capture_social_action
+
+    async def scenario():
+        for command, canonical in (
+            ("lamer", "lamer"),
+            ("nalgada", "nalgada"),
+            ("nalguear", "nalgada"),
+        ):
+            message = {
+                "author": {"uid": "sender-uid"},
+                "mentions": [{"uid": "target-uid", "nickname": "Target"}],
+                "replyMessageId": "quoted-message-id",
+            }
+            await bot._command(
+                "room", "sender-uid", "Sender", f"{command} @Target", message
+            )
+
+    asyncio.run(scenario())
+    assert captured == [
+        ("lamer", ("target-uid", "Target")),
+        ("nalgada", ("target-uid", "Target")),
+        ("nalgada", ("target-uid", "Target")),
+    ]
+
+
+def test_new_social_actions_use_the_shared_reply_author_uid_resolver():
+    import asyncio
+
+    bot = make_bot()
+    bot.settings = SimpleNamespace(command_prefix="!", sinner_uid="owner-uid")
+    captured = []
+
+    async def resolve_reply_target(*_args):
+        return {"uid": "reply-target-uid", "name": "ReplyTarget"}
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        captured.append((
+            message["_stella_social_action"],
+            bot._mentioned_user(message),
+        ))
+
+    bot._resolve_reply_target = resolve_reply_target
+    bot._social_action = capture_social_action
+
+    async def scenario():
+        for command, canonical in (
+            ("lamer", "lamer"),
+            ("nalgada", "nalgada"),
+            ("nalguear", "nalgada"),
+        ):
+            message = {"replyMessageId": "quoted-message-id"}
+            await bot._command(
+                "room", "sender-uid", "Sender", command, message
+            )
+
+    asyncio.run(scenario())
+    assert captured == [
+        ("lamer", ("reply-target-uid", "ReplyTarget")),
+        ("nalgada", ("reply-target-uid", "ReplyTarget")),
+        ("nalgada", ("reply-target-uid", "ReplyTarget")),
+    ]
