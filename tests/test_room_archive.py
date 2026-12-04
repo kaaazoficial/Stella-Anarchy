@@ -51,7 +51,7 @@ class FakeQdrant:
                 if point["payload"]["room_id"] == room
             )
             return httpx.Response(200, request=request, json={"result": {"count": count}})
-        if url.endswith("/points/payload"):
+        if url.endswith("/points/payload/delete"):
             for point in self.points.values():
                 for key in json.get("keys", []):
                     point["payload"].pop(key, None)
