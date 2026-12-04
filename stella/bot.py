@@ -1160,7 +1160,8 @@ class StellaBot:
         """Read original Anarchy author fields for the local profile index."""
         author = next(
             (
-                message.get(key) for key in ("author", "sender", "user", "member")
+                message.get(key)
+                for key in ("author", "sender", "user", "member", "from", "participant", "account")
                 if isinstance(message.get(key), dict)
             ),
             {},
@@ -1168,12 +1169,14 @@ class StellaBot:
         uid = str(
             author.get("uid") or author.get("userId") or author.get("user_id")
             or author.get("userID") or author.get("id")
-            or message.get("uid") or message.get("userId") or message.get("user_id") or ""
+            or message.get("uid") or message.get("userId") or message.get("user_id")
+            or message.get("userID") or ""
         ).strip()
         name = str(
             author.get("nickname") or author.get("displayName")
             or author.get("display_name") or author.get("username")
-            or author.get("name") or message.get("nickname") or "Usuario"
+            or author.get("name") or message.get("nickname")
+            or message.get("displayName") or message.get("display_name") or "Usuario"
         )[:80]
         return uid, name
 
@@ -1723,17 +1726,6 @@ class StellaBot:
             or message_data.get("messageId") or message_data.get("message_id")
             or message_data.get("id") or ""
         ).strip()
-        archive_author = next(
-            (
-                container.get(key)
-                for container in (message_data, *event_containers)
-                for key in ("author", "sender", "user", "member")
-                if isinstance(container.get(key), dict)
-            ),
-            {},
-        )
-        if not isinstance(archive_author, dict):
-            archive_author = {}
         archive_thread = event.get("thread") or event.get("room") or {}
         if not isinstance(archive_thread, dict):
             archive_thread = {}
@@ -1744,18 +1736,15 @@ class StellaBot:
             or event_payload.get("roomName") or event_payload.get("room_name")
             or archive_thread.get("name") or archive_thread.get("title")
         )
-        archive_uid = (
-            archive_author.get("uid")
-            or archive_author.get("userId")
-            or archive_author.get("user_id")
-            or archive_author.get("id")
-        )
-        archive_name = (
-            archive_author.get("nickname")
-            or archive_author.get("displayName")
-            or archive_author.get("username")
-            or archive_author.get("name")
-        )
+        # Archive identity must use the same parser as command routing. The
+        # previous copy only read a subset of author aliases, so a message
+        # could be processed with a valid UID but stored without actor_uid.
+        archive_uid, archive_name = self._author_raw(message_data)
+        if not archive_uid:
+            for source in event_containers:
+                archive_uid, archive_name = self._author_raw(source)
+                if archive_uid:
+                    break
         archive_content = (
             message_data.get("content")
             or message_data.get("text")
