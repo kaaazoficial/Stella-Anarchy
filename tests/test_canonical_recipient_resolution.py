@@ -118,6 +118,32 @@ def test_reply_message_id_alone_is_not_a_user_uid():
     assert bot._command_recipients(message) == []
 
 
+
+def test_command_prefers_native_uid_and_skips_reply_lookup():
+    bot = make_bot()
+    bot.settings = SimpleNamespace(command_prefix="!", sinner_uid="owner")
+    captured = []
+
+    async def forbidden_reply_lookup(*_args):
+        raise AssertionError("valid Anarchy mention must skip reply lookup")
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        captured.append(bot._mentioned_user(message))
+
+    bot._resolve_reply_target = forbidden_reply_lookup
+    bot._social_action = capture_social_action
+    message = {
+        "replyMessageId": "quoted-message-id",
+        "mentions": [{"uid": "mentioned-uid", "nickname": "Mentioned"}],
+    }
+
+    import asyncio
+    asyncio.run(bot._command(
+        "room", "sender-uid", "Sender", "acariciar @Mentioned", message
+    ))
+    assert captured == [("mentioned-uid", "Mentioned")]
+
+
 def test_reply_target_cannot_be_the_sender_or_stella():
     bot = make_bot()
     sender_reply = {
