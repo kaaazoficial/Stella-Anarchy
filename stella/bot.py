@@ -2703,10 +2703,75 @@ class StellaBot:
             )
             return embedded
 
+        # Anarchy's exact message-read endpoint is authoritative for the quoted
+        # author. Qdrant is a historical fallback, not a prerequisite: webhooks
+        # can be delayed, missed, or still be waiting in the local outbox.
+        api_lookup_attempted = False
+        api_lookup_outcome: str | None = None
+        api_author_confirmed = False
+        get_message_result = getattr(self.platform, "get_message_result", None)
+        if has_reference and callable(get_message_result):
+            for reply_id in reply_ids[:2]:
+                if not reply_id.isdigit():
+                    continue
+                api_lookup_attempted = True
+                try:
+                    api_result = await asyncio.wait_for(
+                        get_message_result(str(room_id), reply_id),
+                        timeout=3.0,
+                    )
+                except asyncio.TimeoutError:
+                    api_lookup_outcome = "timeout"
+                    log.warning("Reply author Anarchy API lookup timed out.")
+                    break
+                except Exception as exc:
+                    api_lookup_outcome = "exception"
+                    log.warning(
+                        "Reply author Anarchy API lookup failed (%s).",
+                        type(exc).__name__,
+                    )
+                    break
+
+                if not isinstance(api_result, dict):
+                    api_lookup_outcome = "unexpected_result"
+                    continue
+                api_lookup_outcome = str(api_result.get("reason") or "unknown")[:48]
+                record = api_result.get("message")
+                target = mention_system.author_from_message_record(record)
+                if target:
+                    # A confirmed author is authoritative, including when the
+                    # author is the command sender or Stella. Never override
+                    # that fact with a stale archive record.
+                    api_author_confirmed = True
+                    if target["uid"] not in excluded:
+                        audit_event(
+                            "chat.reply_target.resolution",
+                            room_id=str(room_id),
+                            command=command,
+                            outcome="resolved",
+                            source="anarchy_message_api",
+                            lookup_attempted=False,
+                            api_lookup_attempted=True,
+                            api_lookup_outcome=api_lookup_outcome,
+                            embedded_author_present=bool(embedded),
+                            resolved_target_uid=target["uid"],
+                            reply_message_reference=reply_id,
+                            message_reference=str(
+                                message.get("messageId") or message.get("message_id")
+                                or message.get("id") or ""
+                            )[:160] or None,
+                        )
+                        return target
+                    api_lookup_outcome = "excluded_author"
+                    break
+
         archive = getattr(self, "room_archive", None)
         find_message = getattr(archive, "find_message", None)
         archive_lookup_attempted = False
-        if has_reference and callable(find_message):
+        # Do not replace an API-confirmed author with an archive guess. If the
+        # API cannot provide an author (timeout/404), use exact room-scoped
+        # archive records as a resilience fallback.
+        if has_reference and not api_author_confirmed and callable(find_message):
             for reply_id in reply_ids:
                 archive_lookup_attempted = True
                 try:
@@ -2738,63 +2803,9 @@ class StellaBot:
                         room_id=str(room_id),
                         command=command,
                         outcome="resolved",
-                        source="room_archive",
+                        source="room_archive_fallback",
                         lookup_attempted=True,
-                        api_lookup_attempted=False,
-                        embedded_author_present=bool(embedded),
-                        resolved_target_uid=target["uid"],
-                        reply_message_reference=reply_id,
-                        message_reference=str(
-                            message.get("messageId") or message.get("message_id")
-                            or message.get("id") or ""
-                        )[:160] or None,
-                    )
-                    return target
-
-        # Qdrant is the primary historical index, but it must not be a single
-        # point of failure for reply commands. Anarchy already exposes an exact
-        # room/message read endpoint; use it only after the archive misses and
-        # only for numeric message references accepted by that API.
-        api_lookup_attempted = False
-        api_lookup_outcome: str | None = None
-        get_message_result = getattr(self.platform, "get_message_result", None)
-        if has_reference and callable(get_message_result):
-            for reply_id in reply_ids[:2]:
-                if not reply_id.isdigit():
-                    continue
-                api_lookup_attempted = True
-                try:
-                    api_result = await asyncio.wait_for(
-                        get_message_result(str(room_id), reply_id),
-                        timeout=4.0,
-                    )
-                except asyncio.TimeoutError:
-                    api_lookup_outcome = "timeout"
-                    log.warning("Reply author Anarchy API lookup timed out.")
-                    break
-                except Exception as exc:
-                    api_lookup_outcome = "exception"
-                    log.warning(
-                        "Reply author Anarchy API lookup failed (%s).",
-                        type(exc).__name__,
-                    )
-                    break
-
-                if not isinstance(api_result, dict):
-                    api_lookup_outcome = "unexpected_result"
-                    continue
-                api_lookup_outcome = str(api_result.get("reason") or "unknown")[:48]
-                record = api_result.get("message")
-                target = mention_system.author_from_message_record(record)
-                if target and target["uid"] not in excluded:
-                    audit_event(
-                        "chat.reply_target.resolution",
-                        room_id=str(room_id),
-                        command=command,
-                        outcome="resolved",
-                        source="anarchy_message_api",
-                        lookup_attempted=archive_lookup_attempted,
-                        api_lookup_attempted=True,
+                        api_lookup_attempted=api_lookup_attempted,
                         api_lookup_outcome=api_lookup_outcome,
                         embedded_author_present=bool(embedded),
                         resolved_target_uid=target["uid"],
@@ -2807,8 +2818,12 @@ class StellaBot:
                     return target
 
         if has_reference:
-            if api_lookup_attempted:
-                unresolved_source = "room_archive_and_anarchy_api_miss"
+            if api_author_confirmed:
+                unresolved_source = "quoted_author_excluded"
+            elif api_lookup_attempted and archive_lookup_attempted:
+                unresolved_source = "anarchy_api_and_room_archive_miss"
+            elif api_lookup_attempted:
+                unresolved_source = "anarchy_api_miss"
             elif archive_lookup_attempted:
                 unresolved_source = "room_archive_miss"
             else:
