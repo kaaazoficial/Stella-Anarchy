@@ -161,15 +161,17 @@ def test_owner_grant_is_idempotent_for_retried_anarchy_event(tmp_path):
     assert store.points_balance("member") == 5000
 
 
-def test_mentioned_user_ignores_anarchy_single_object_and_nested_variants(tmp_path):
+
+def test_mentioned_user_accepts_single_object_and_nested_native_variants(tmp_path):
     bot = make_bot(make_store(tmp_path, (("owner", "Dueño", 0),)))
     assert StellaBot._mentioned_user(bot, {
-        "mentions": {"uid": "target-1", "nickname": "Destino"}
-    }) is None
+        "author": {"uid": "owner"},
+        "mentions": {"uid": "target-1", "nickname": "Destino"},
+    }) == ("target-1", "Destino")
     assert StellaBot._mentioned_user(bot, {
-        "mentions": [{"uid": "target-2", "nickname": "Otro"}]
-    }) is None
-
+        "author": {"uid": "owner"},
+        "mentions": [{"user": {"userId": "target-2", "displayName": "Otro"}}],
+    }) == ("target-2", "Otro")
 
 def test_owner_grant_command_does_not_duplicate_on_webhook_retry(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0),))
@@ -214,33 +216,31 @@ def test_owner_grant_accepts_dot_thousands_separator(tmp_path):
     assert "10000 puntos" in bot.replies[-1]
 
 
-def test_owner_grant_does_not_use_hidden_anarchy_mention_metadata(tmp_path):
-    store = make_store(tmp_path, (("owner", "Dueño", 0),))
-    bot = make_bot(store)
-    message = {"mentions": [{"uid": "target-uid", "nickname": "hawks"}]}
-    asyncio.run(
-        bot._command("room", "owner", "Dueño", "regalar puntos 10.000", message)
-    )
 
-    assert store.points_balance("target-uid") == 0
-    assert "Uso:" in bot.replies[-1]
-
-
-def test_owner_grant_does_not_use_nested_anarchy_mention_metadata(tmp_path):
+def test_owner_grant_uses_native_anarchy_mention_uid_even_without_visible_at_text(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0),))
     bot = make_bot(store)
     message = {
-        "mentions": [
-            {"uid": "target-nested", "nickname": "Destino"}
-        ]
+        "author": {"uid": "owner"},
+        "mentions": [{"uid": "target-uid", "nickname": "hawks"}],
+    }
+    asyncio.run(
+        bot._command("room", "owner", "Dueño", "regalar puntos 10.000", message)
+    )
+    assert store.points_balance("target-uid") == 10000
+
+
+def test_owner_grant_uses_nested_native_anarchy_mention_uid(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0),))
+    bot = make_bot(store)
+    message = {
+        "author": {"uid": "owner"},
+        "mentions": [{"user": {"uid": "target-nested", "nickname": "Destino"}}],
     }
     asyncio.run(
         bot._command("room", "owner", "Dueño", "regalarpuntos 2500", message)
     )
-
-    assert store.points_balance("target-nested") == 0
-    assert "Uso:" in bot.replies[-1]
-
+    assert store.points_balance("target-nested") == 2500
 
 def test_owner_grant_uses_native_mention_uid_without_reply(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0), ("member-uid", "UsuarioDestino_123", 0)))
@@ -547,28 +547,34 @@ def test_payment_accepts_formatted_amount_and_is_idempotent(tmp_path):
     assert store.points_balance("target") == 10000
 
 
-def test_payment_uses_verified_reply_target_when_no_structured_mention(tmp_path):
+
+def test_payment_uses_verified_reply_target_when_no_native_mention(tmp_path):
     store = make_store(tmp_path, (("sender", "Emisor", 1000), ("target", "Destino", 0)))
     bot = make_bot(store)
-    bot._mentioned_user = lambda _message: None
-    message = {"_stella_reply_target": {"uid": "target", "name": "Destino"}}
+    message = {
+        "author": {"uid": "sender"},
+        "_stella_reply_target": {"uid": "target", "name": "Destino"},
+    }
     asyncio.run(bot._pay("room", "sender", "Emisor", "100", message))
     assert store.points_balance("sender") == 900
     assert store.points_balance("target") == 100
 
 
-def test_payment_parses_invisible_formatting_and_resolves_plain_mention(tmp_path):
-    store = make_store(tmp_path, (("sender", "Emisor", 1000), ("member-uid", "UsuarioDestino_123", 0)))
+def test_payment_parses_invisible_formatting_with_native_mention_uid(tmp_path):
+    store = make_store(
+        tmp_path,
+        (("sender", "Emisor", 1000), ("member-uid", "UsuarioDestino_123", 0)),
+    )
     bot = make_bot(store)
-    def no_target(message):
-        return None
-    bot._mentioned_user = no_target
-    message = {"content": "!pagar ‎‏@UsuarioDestino_123 ‌‬‭100"}
-    asyncio.run(bot._pay("room", "sender", "Emisor", "‎‏@UsuarioDestino_123 ‌‬‭100", message))
-    assert store.points_balance("sender") == 1000
-    assert store.points_balance("member-uid") == 0
-
-
+    message = {
+        "author": {"uid": "sender"},
+        "mentions": [{"uid": "member-uid", "nickname": "UsuarioDestino_123"}],
+    }
+    asyncio.run(
+        bot._pay("room", "sender", "Emisor", "‎‏@UsuarioDestino_123 ‌‬‭100", message)
+    )
+    assert store.points_balance("sender") == 900
+    assert store.points_balance("member-uid") == 100
 
 def test_gift_transfer_wall_entry_and_affinity_are_atomic_and_idempotent(tmp_path):
     store = make_store(tmp_path, (("sender", "Emisor", 100), ("target", "Destino", 0)))
@@ -617,54 +623,42 @@ def test_economy_admin_command_is_owner_only_and_shows_global_totals(tmp_path):
 
 
 
-def test_owner_grant_by_reply_ignores_unrelated_mention_metadata(tmp_path):
+
+def test_owner_grant_uses_native_mention_uid_before_reply_author(tmp_path):
     store = make_store(
         tmp_path,
         (("owner", "Dueño", 0), ("reply-target", "Destinatario", 0), ("user-l", "L", 0)),
     )
     bot = make_bot(store)
-
     async def resolve_reply_target(room_id, message, requester_uid):
         return {"uid": "reply-target", "name": "Destinatario"}
-
     bot._resolve_reply_target = resolve_reply_target
-    # Some Anarchy payloads attach a separate mention alongside reply metadata.
-    # The replied-to author must win for the amount-only command form.
     message = {
+        "author": {"uid": "owner"},
         "replyMessageId": "quoted-message",
         "mentions": [{"uid": "user-l", "nickname": "L"}],
     }
     asyncio.run(
         bot._command("room", "owner", "Dueño", "regalarpuntos 10.000", message)
     )
+    assert store.points_balance("reply-target") == 0
+    assert store.points_balance("user-l") == 10000
+    assert "L" in bot.replies[-1]
 
-    assert store.points_balance("reply-target") == 10000
-    assert store.points_balance("user-l") == 0
-    assert "Destinatario" in bot.replies[-1]
 
-
-def test_owner_reply_grant_never_falls_back_to_unrelated_mention(tmp_path):
-    store = make_store(
-        tmp_path,
-        (("owner", "Dueño", 0), ("user-l", "L", 0)),
-    )
+def test_owner_grant_uses_mention_uid_even_when_reply_author_is_unresolved(tmp_path):
+    store = make_store(tmp_path, (("owner", "Dueño", 0), ("user-l", "L", 0)))
     bot = make_bot(store)
-
     async def unresolved_reply_target(room_id, message, requester_uid):
         return None
-
     bot._resolve_reply_target = unresolved_reply_target
     message = {
+        "author": {"uid": "owner"},
         "replyMessageId": "quoted-message",
         "mentions": [{"uid": "user-l", "nickname": "L"}],
     }
-    asyncio.run(
-        bot._command("room", "owner", "Dueño", "regalarpuntos 10", message)
-    )
-
-    assert store.points_balance("user-l") == 0
-    assert "No se entregaron puntos" in bot.replies[-1]
-
+    asyncio.run(bot._command("room", "owner", "Dueño", "regalarpuntos 10", message))
+    assert store.points_balance("user-l") == 10
 
 def test_reply_target_keeps_author_from_outer_reply_wrapper(tmp_path):
     store = make_store(
@@ -721,7 +715,8 @@ def test_owner_grant_does_not_resolve_visible_at_label_without_anarchy_uid(tmp_p
 
 
 
-def test_owner_grant_resolves_exact_visible_nickname_from_command_arguments(tmp_path):
+
+def test_owner_grant_uses_native_uid_instead_of_visible_nickname_lookup(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0), ("member", "Jose Antonio", 0)))
     bot = make_bot(store)
     asyncio.run(
@@ -730,28 +725,30 @@ def test_owner_grant_resolves_exact_visible_nickname_from_command_arguments(tmp_
             "owner",
             "Dueño",
             "@Jose Antonio 1500",
-            {"author": {"uid": "owner", "nickname": "Dueño"}},
+            {
+                "author": {"uid": "owner", "nickname": "Dueño"},
+                "mentions": [{"uid": "member", "nickname": "Jose Antonio"}],
+            },
         )
     )
     assert store.points_balance("member") == 1500
     assert "Jose Antonio" in bot.replies[-1]
 
 
-def test_owner_grant_keeps_reply_target_ahead_of_incidental_structured_mentions(tmp_path):
+def test_owner_grant_uses_native_mention_before_reply_target(tmp_path):
     store = make_store(
         tmp_path,
         (("owner", "Dueño", 0), ("reply-target", "Persona citada", 0), ("incidental", "Incidental", 0)),
     )
     bot = make_bot(store)
     message = {
-        "_stella_reply_only_target": True,
+        "author": {"uid": "owner"},
         "_stella_reply_target": {"uid": "reply-target", "name": "Persona citada"},
         "mentions": [{"uid": "incidental", "nickname": "Incidental"}],
     }
     asyncio.run(bot._give_points("room", "owner", "Dueño", "250", message))
-    assert store.points_balance("reply-target") == 250
-    assert store.points_balance("incidental") == 0
-
+    assert store.points_balance("reply-target") == 0
+    assert store.points_balance("incidental") == 250
 
 def test_work_reward_uses_30_second_cooldown_and_caps_at_50000(tmp_path, monkeypatch):
     store = make_store(tmp_path, (("member", "Miembro", 0),))
