@@ -109,14 +109,14 @@ def test_reply_target_does_not_call_anarchy_for_opaque_non_numeric_message_id():
     assert calls == []
 
 
-def test_reply_target_falls_back_to_anarchy_message_api_when_archive_misses():
+def test_reply_target_prefers_anarchy_api_as_authoritative_source():
     archive_calls = []
     api_calls = []
 
     class Archive:
         async def find_message(self, room_id, message_id):
             archive_calls.append((room_id, message_id))
-            return None
+            return {"actor_uid": "stale-archive-author", "actor_name": "Stale"}
 
     async def read_message(room_id, message_id):
         api_calls.append((room_id, message_id))
@@ -139,8 +139,79 @@ def test_reply_target_falls_back_to_anarchy_message_api_when_archive_misses():
         assert target == {"uid": "synthetic-api-author", "name": "Persona API"}
 
     asyncio.run(scenario())
-    assert archive_calls == [("room-1", "4696392")]
     assert api_calls == [("room-1", "4696392")]
+    assert archive_calls == []
+
+
+def test_reply_target_uses_archive_only_when_anarchy_api_cannot_return_author():
+    archive_calls = []
+    api_calls = []
+
+    class Archive:
+        async def find_message(self, room_id, message_id):
+            archive_calls.append((room_id, message_id))
+            return {
+                "actor_uid": "synthetic-archive-author",
+                "actor_name": "Persona archivada",
+            }
+
+    async def read_message(room_id, message_id):
+        api_calls.append((room_id, message_id))
+        return {
+            "reason": "http_error",
+            "message": None,
+            "status": 503,
+        }
+
+    bot = make_bot(Archive())
+    bot.platform.get_message_result = read_message
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1",
+            {"messageId": "command-message-ref", "replyMessageId": "4696392"},
+            "requester-uid",
+        )
+        assert target == {
+            "uid": "synthetic-archive-author",
+            "name": "Persona archivada",
+        }
+
+    asyncio.run(scenario())
+    assert api_calls == [("room-1", "4696392")]
+    assert archive_calls == [("room-1", "4696392")]
+
+
+def test_reply_target_does_not_use_archive_to_override_api_confirmed_excluded_author():
+    archive_calls = []
+
+    class Archive:
+        async def find_message(self, room_id, message_id):
+            archive_calls.append((room_id, message_id))
+            return {
+                "actor_uid": "synthetic-other-author",
+                "actor_name": "Incorrect archive identity",
+            }
+
+    async def read_sender(room_id, message_id):
+        return {
+            "reason": "author_found",
+            "message": {
+                "author": {"uid": "requester-uid", "nickname": "Requester"}
+            },
+        }
+
+    bot = make_bot(Archive())
+    bot.platform.get_message_result = read_sender
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1", {"replyMessageId": "4696392"}, "requester-uid"
+        )
+        assert target is None
+
+    asyncio.run(scenario())
+    assert archive_calls == []
 
 
 def test_reply_target_never_uses_anarchy_api_to_target_sender_or_stella():

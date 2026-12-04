@@ -588,6 +588,7 @@ def test_get_message_result_distinguishes_http_error_from_missing_author():
             {"ok": False, "status": 403, "error_code": "forbidden", "data": {"error": "hidden"}},
             {"ok": True, "status": 200, "data": {"message": {"messageId": "90210", "content": "private text"}}},
             {"ok": True, "status": 200, "data": {"message": {"sender": {"uid": "target-uid"}}}},
+            {"ok": True, "status": 200, "data": {"message": {"account": {"uid": "account-author-uid"}}}},
         ]
 
         async def fake_request(method, path, *, json_body=None):
@@ -597,6 +598,7 @@ def test_get_message_result_distinguishes_http_error_from_missing_author():
         forbidden = await client.get_message_result("room", "90210")
         missing = await client.get_message_result("room", "90210")
         found = await client.get_message_result("room", "90210")
+        account_found = await client.get_message_result("room", "90210")
 
         assert forbidden["reason"] == "http_error"
         assert forbidden["status"] == 403
@@ -607,6 +609,9 @@ def test_get_message_result_distinguishes_http_error_from_missing_author():
         assert found["reason"] == "author_found"
         assert found["author_field"] == "sender"
         assert found["message"]["sender"]["uid"] == "target-uid"
+        assert account_found["reason"] == "author_found"
+        assert account_found["author_field"] == "account"
+        assert account_found["message"]["account"]["uid"] == "account-author-uid"
         await client.close()
 
     asyncio.run(scenario())
