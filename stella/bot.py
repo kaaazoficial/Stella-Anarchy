@@ -1932,14 +1932,27 @@ class StellaBot:
         )
         # Keep the author UID for six hours so replies can still resolve when
         # Anarchy sends only the referenced message ID and archive indexing lags.
-        if event_type != "message.edited" and uid and not self._is_bot_message(message):
+        # Use the same normalized identity as the persistent archive. Some
+        # Anarchy webhook variants expose the author only as userId/user_id/id
+        # or nickname only as displayName/username/name; _author() intentionally
+        # stays conservative for command execution, but the reply cache must not
+        # drop an otherwise authenticated archive identity.
+        reply_cache_uid = str(uid or archive_uid or "").strip()
+        reply_cache_name = str(name or archive_name or reply_cache_uid).strip()
+        if (
+            event_type != "message.edited"
+            and reply_cache_uid
+            and not self._is_bot_message(message)
+        ):
             current_message_id = (
                 message_data.get("messageId")
                 or message_data.get("message_id")
                 or message_data.get("id")
                 or archive_message_id
             )
-            self._remember_reply_author(room_id, current_message_id, uid, name)
+            self._remember_reply_author(
+                room_id, current_message_id, reply_cache_uid, reply_cache_name
+            )
 
         # Edited messages are logged for visibility but never execute commands again.
         if event_type == "message.edited":
