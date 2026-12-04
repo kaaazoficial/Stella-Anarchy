@@ -1363,25 +1363,61 @@ class StellaBot:
     def _command_recipients(
         self, message: dict[str, Any], sender_uid: str = ""
     ) -> list[dict[str, str]]:
-        """Get recipient UID(s) from Anarchy mentions, or from the replied author."""
+        """Resolve recipients from native mention UIDs, then the replied author's UID."""
         sender = str(
             sender_uid or message.get("_stella_sender_uid") or self._author(message)[0]
         ).strip()
         native_targets = self._structured_mention_targets(message, sender)
-        if native_targets:
-            return native_targets
-
         reply = message.get("_stella_reply_target")
         if not isinstance(reply, dict):
             reply = mention_system.author_from_reply_objects(message)
-        target = mention_system.identity_from_object(reply, allow_generic_id=False)
+        reply_target = mention_system.identity_from_object(
+            reply, allow_generic_id=False
+        )
         if (
-            target
-            and target["uid"] != sender
-            and target["uid"] not in self._stella_identity_ids()
+            reply_target
+            and (
+                reply_target["uid"] == sender
+                or reply_target["uid"] in self._stella_identity_ids()
+            )
         ):
-            return [target]
-        return []
+            reply_target = None
+
+        raw_mentions = message.get("mentions")
+        if raw_mentions is None:
+            raw_entries: list[Any] = []
+        elif isinstance(raw_mentions, list):
+            raw_entries = raw_mentions
+        else:
+            raw_entries = [raw_mentions]
+        raw_keys = sorted({
+            str(key)
+            for entry in raw_entries if isinstance(entry, dict)
+            for key in entry.keys()
+        })
+        raw_types = sorted({type(entry).__name__ for entry in raw_entries})
+        if raw_entries or reply_target:
+            audit_event(
+                "chat.recipient.resolution",
+                room_id=str(message.get("_stella_room_id") or ""),
+                command=str(
+                    message.get("_stella_command")
+                    or message.get("_stella_social_action")
+                    or "command"
+                )[:48],
+                outcome="resolved" if (native_targets or reply_target) else "unresolved",
+                source="native_mentions" if native_targets else (
+                    "reply_author" if reply_target else "no_uid"
+                ),
+                target_count=len(native_targets) if native_targets else int(bool(reply_target)),
+                mention_raw_entry_count=len(raw_entries),
+                mention_raw_entry_keys=",".join(raw_keys[:24]),
+                mention_raw_entry_types=",".join(raw_types[:12]),
+            )
+
+        if native_targets:
+            return native_targets
+        return [reply_target] if reply_target else []
 
     def _mention_targets(
         self, message: dict[str, Any], sender_uid: str
@@ -2364,6 +2400,7 @@ class StellaBot:
             "mencionar", "mention", "perfil", "warnings", "advertencias",
         }
         message["_stella_sender_uid"] = str(uid or "").strip()
+        message["_stella_room_id"] = str(room_id or "").strip()
         reply_context = bool(
             mention_system.reply_reference_objects(message)
             or mention_system.reply_message_ids(message)
@@ -2571,7 +2608,7 @@ class StellaBot:
     ) -> tuple[str, str] | None:
         """Resolve one recipient UID from native @ metadata or a verified reply."""
         targets = self._command_recipients(message)
-        if len(targets) != 1:
+        if not targets:
             return None
         target = targets[0]
         return target["uid"], target["name"][:80]
