@@ -431,7 +431,6 @@ class RoomArchive:
         safe_source_id = str(source_event_id or "").strip()[:160]
         # The room archive is not an identity store. Keep the display label
         # only when useful for human-readable history; never persist account UIDs.
-        safe_actor_uid = ""
         safe_actor_name = _safe_text(str(actor_name or ""))[:120]
         safe_message_id = str(message_id or "").strip()[:160]
         safe_reply_id = str(reply_to_message_id or "").strip()[:160]
