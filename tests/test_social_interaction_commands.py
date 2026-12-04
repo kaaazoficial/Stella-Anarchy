@@ -65,6 +65,11 @@ NEW_INTERACTIONS = {
     "deciradios": "despedir",
     "recibir": "recibir",
     "darbienvenida": "recibir",
+    "chocar5": "chocar",
+    "tomardelamano": "tomarmano",
+    "picar": "picar",
+    "nalguear": "nalguear",
+    "lamer": "lamer",
 }
 
 
@@ -134,5 +139,6 @@ def test_new_social_commands_appear_in_public_help_catalogue():
         "!cocinar", "!compartir", "!arropar", "!peinar", "!sorprender",
         "!brindar", "!dedicar", "!rescatar", "!bromear", "!masajear",
         "!acurrucar", "!despeinar", "!despedir", "!recibir",
+        "!chocar5", "!tomardelamano", "!picar", "!nalguear", "!lamer",
     ):
         assert command in help_text
