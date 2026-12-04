@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from stella.bot import (
     CONSENT_REQUIRED_SOCIAL_ACTIONS,
     SOCIAL_ACTION_COMMANDS,
+    SOCIAL_COUNTER_ACTIONS,
     SOCIAL_INTERACTION_TTL_SECONDS,
     StellaBot,
 )
@@ -51,6 +52,11 @@ def test_consent_catalogue_is_limited_to_intimate_interactions():
     assert "saludar" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert "patada" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
     assert SOCIAL_ACTION_COMMANDS["besar"] == "beso"
+    assert SOCIAL_ACTION_COMMANDS["lamer"] == "lamer"
+    assert SOCIAL_ACTION_COMMANDS["nalguear"] == "nalgada"
+    assert "lamer" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert "nalgada" not in CONSENT_REQUIRED_SOCIAL_ACTIONS
+    assert "nalgada" in SOCIAL_COUNTER_ACTIONS
 
 
 def test_social_action_posts_buttons_and_binds_only_the_real_recipient():
@@ -186,6 +192,18 @@ def test_counterattack_button_is_created_for_hit_actions():
     assert bot._social_counter_interactions[("room-1", "prompt-1")]["target_uid"] == "target-uid"
 
 
+def test_nalgada_uses_its_own_counter_button():
+    bot = make_bot()
+    message = {"_stella_social_action": "nalgada", "messageId": "source-message"}
+
+    asyncio.run(bot._social_action("room-1", "sender-uid", "Miembro", "@Destino", message))
+
+    _, content, kwargs = bot.platform.sent[0]
+    assert "nalgada" in content.casefold()
+    assert kwargs["buttons"] == [{"id": "social_counter", "label": "DEVOLVER NALGADA"}]
+    assert bot._social_counter_interactions[("room-1", "prompt-1")]["action"] == "nalgada"
+
+
 def test_only_recipient_can_return_a_hit_once():
     bot = make_bot()
     bot._social_counter_interactions = {
@@ -217,6 +235,30 @@ def test_only_recipient_can_return_a_hit_once():
     assert bot.platform.edited == [("room-1", "prompt-1", True)]
     assert len(bot.platform.sent) == 1
     assert "devuelve el golpe" in bot.platform.sent[0][1]
+
+
+def test_nalgada_counter_button_returns_a_nalgada_not_a_generic_hit():
+    bot = make_bot()
+    bot._social_counter_interactions = {
+        ("room-1", "prompt-1"): {
+            "target_uid": "target-uid",
+            "sender_uid": "sender-uid",
+            "sender_name": "Remitente",
+            "target_name": "Destino",
+            "action": "nalgada",
+            "created_at": 1,
+            "expires_at": 10**12,
+        }
+    }
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_counter", "user": {"uid": "target-uid"}},
+    ))
+
+    assert handled is True
+    assert len(bot.platform.sent) == 1
+    assert "devuelve la nalgada" in bot.platform.sent[0][1]
 
 
 def test_sinner_owner_bypasses_consent_prompt_for_intimate_actions():

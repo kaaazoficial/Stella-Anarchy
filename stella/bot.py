@@ -108,6 +108,8 @@ SOCIAL_ACTION_COMMANDS = {
     "golpe": "golpe", "golpear": "golpe",
     "cachetada": "cachetada", "abofetear": "cachetada",
     "acariciar": "acariciar", "mimar": "mimar", "morder": "morder",
+    "lamer": "lamer",
+    "nalgada": "nalgada", "nalguear": "nalgada",
     "consolar": "consolar", "felicitar": "felicitar", "saludar": "saludar",
     "proteger": "proteger", "bailar": "bailar", "cosquillas": "cosquillas",
     "chocar": "chocar", "highfive": "chocar", "ayudar": "ayudar",
@@ -146,7 +148,7 @@ SOCIAL_ACTION_COMMANDS = {
 # Only intimate or notably close-contact interactions ask for explicit consent.
 # Friendly gestures, greetings, jokes and ordinary social actions execute normally.
 CONSENT_REQUIRED_SOCIAL_ACTIONS = frozenset({"beso", "abrazo"})
-SOCIAL_COUNTER_ACTIONS = frozenset({"golpe", "patada", "cachetada"})
+SOCIAL_COUNTER_ACTIONS = frozenset({"golpe", "patada", "cachetada", "nalgada"})
 SOCIAL_INTERACTION_TTL_SECONDS = 300
 MAX_PENDING_SOCIAL_INTERACTIONS = 1000
 
@@ -4041,6 +4043,16 @@ class StellaBot:
                 "🐺 {name} se acerca y amaga con morder a {target}.",
                 "😼 {name} le lanza a {target} un mordisco de broma.",
             ),
+            "lamer": (
+                "😛 {name} le da un lametón juguetón en la mejilla a {target}.",
+                "🐶 {name} sorprende a {target} con un lametón de broma.",
+                "✨ {name} se acerca y le deja a {target} un pequeño lametón, solo por molestar.",
+            ),
+            "nalgada": (
+                "🙈 {name} le da una nalgada juguetona a {target}.",
+                "💥 {name} sorprende a {target} con una nalgada de broma.",
+                "😼 {name} le dedica a {target} una nalgada teatral, como en una comedia.",
+            ),
             "consolar": (
                 "🤍 {name} se queda junto a {target} y le ofrece apoyo.",
                 "🫂 {name} escucha a {target} y trata de darle un poco de tranquilidad.",
@@ -4364,8 +4376,9 @@ class StellaBot:
                 return
             target_uid, target_name = mentioned
             source_id = message.get("messageId") or message.get("id")
+            counter_label = "DEVOLVER NALGADA" if action == "nalgada" else "DEVOLVER GOLPE"
             buttons = [
-                {"id": "social_counter", "label": "DEVOLVER GOLPE"}
+                {"id": "social_counter", "label": counter_label}
             ]
             sent_id = await self.platform.send_message(
                 str(room_id),
@@ -4438,10 +4451,16 @@ class StellaBot:
             counter_sender = safe_display_name(
                 counter.get("sender_name"), fallback="quien inició la interacción"
             )
-            counter_text = (
-                f"🥊 @{counter_target} "
-                f"devuelve el golpe a @{counter_sender}."
+            counter_verbs = {
+                "golpe": "devuelve el golpe",
+                "patada": "devuelve la patada",
+                "cachetada": "devuelve la cachetada",
+                "nalgada": "devuelve la nalgada",
+            }
+            counter_verb = counter_verbs.get(
+                str(counter.get("action") or ""), "devuelve el golpe"
             )
+            counter_text = f"🥊 @{counter_target} {counter_verb} a @{counter_sender}."
             await self.platform.send_message(str(room_id), format_stella_text(counter_text), reply_id=message_id)
             audit_event("chat.social_counter.used", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid)
             return True

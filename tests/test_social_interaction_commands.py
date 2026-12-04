@@ -10,6 +10,9 @@ def test_interaction_alias_catalogue_has_direct_verbs():
     assert SOCIAL_ACTION_COMMANDS["golpear"] == "golpe"
     assert SOCIAL_ACTION_COMMANDS["patear"] == "patada"
     assert SOCIAL_ACTION_COMMANDS["abofetear"] == "cachetada"
+    assert SOCIAL_ACTION_COMMANDS["lamer"] == "lamer"
+    assert SOCIAL_ACTION_COMMANDS["nalgada"] == "nalgada"
+    assert SOCIAL_ACTION_COMMANDS["nalguear"] == "nalgada"
 
 
 def test_interaction_aliases_route_to_canonical_actions():
@@ -52,6 +55,9 @@ NEW_INTERACTIONS = {
     "compartir": "compartir",
     "arropar": "arropar",
     "peinar": "peinar",
+    "lamer": "lamer",
+    "nalgada": "nalgada",
+    "nalguear": "nalgada",
     "sorprender": "sorprender",
     "brindar": "brindar",
     "dedicar": "dedicar",
@@ -89,7 +95,7 @@ def test_new_interactions_are_registered_and_route_to_their_canonical_actions():
 
 
 def test_every_new_interaction_has_a_specific_response_or_consent_prompt():
-    from stella.bot import CONSENT_REQUIRED_SOCIAL_ACTIONS
+    from stella.bot import CONSENT_REQUIRED_SOCIAL_ACTIONS, SOCIAL_COUNTER_ACTIONS
 
     bot = object.__new__(StellaBot)
     bot.settings = SimpleNamespace(command_prefix="!")
@@ -115,12 +121,19 @@ def test_every_new_interaction_has_a_specific_response_or_consent_prompt():
             await bot._social_action("room", "member", "Miembro", "@Destino", message)
 
     asyncio.run(scenario())
-    expected_direct = set(NEW_INTERACTIONS.values()) - CONSENT_REQUIRED_SOCIAL_ACTIONS
+    expected_direct = (
+        set(NEW_INTERACTIONS.values())
+        - CONSENT_REQUIRED_SOCIAL_ACTIONS
+        - SOCIAL_COUNTER_ACTIONS
+    )
     assert len(replies) == len(expected_direct)
     assert all("@Destino" in response for response in replies)
     assert all("comparte un momento" not in response for response in replies)
     assert len(bot._social_interactions) == len(
         set(NEW_INTERACTIONS.values()) & CONSENT_REQUIRED_SOCIAL_ACTIONS
+    )
+    assert len(bot._social_counter_interactions) == len(
+        set(NEW_INTERACTIONS.values()) & SOCIAL_COUNTER_ACTIONS
     )
 
 
@@ -133,6 +146,7 @@ def test_new_social_commands_appear_in_public_help_catalogue():
         "!disculparse", "!aplaudir", "!sonreir", "!guinar", "!cantar",
         "!cocinar", "!compartir", "!arropar", "!peinar", "!sorprender",
         "!brindar", "!dedicar", "!rescatar", "!bromear", "!masajear",
-        "!acurrucar", "!despeinar", "!despedir", "!recibir",
+        "!acurrucar", "!despeinar", "!despedir", "!recibir", "!lamer",
+        "!nalgada|nalguear",
     ):
         assert command in help_text
