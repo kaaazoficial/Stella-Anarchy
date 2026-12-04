@@ -376,18 +376,20 @@ def test_transfer_can_send_entire_balance_above_previous_cap(tmp_path):
     assert store.points_balance("target") == huge + 5
 
 
-def test_work_salary_is_350_every_minute_and_limited_to_50000_per_24h(tmp_path):
+
+def test_work_salary_is_10000_every_30_seconds_and_limited_to_50000_per_24h(tmp_path):
     store = make_store(tmp_path, (("member", "Miembro", 0),))
     bot = make_bot(store)
     asyncio.run(bot._work("room", "member", "Miembro", "", {}))
-    assert store.points_balance("member") == 350
-    assert "+350 puntos" in bot.replies[-1]
-    status, balance, paid, earned, wait = store.claim_work_reward("member", 350, 60, 50_000)
+    assert store.points_balance("member") == 10000
+    assert "+10.000 puntos" in bot.replies[-1]
+    status, balance, paid, earned, wait = store.claim_work_reward(
+        "member", 10_000, 30, 50_000
+    )
     assert status == "cooldown"
-    assert balance == 350
+    assert balance == 10_000
     assert paid == 0
-    assert 0 < wait <= 60
-
+    assert 0 < wait <= 30
 
 def test_work_daily_cap_pays_only_the_remaining_amount_and_resets(tmp_path, monkeypatch):
     from stella import storage as storage_module
@@ -682,7 +684,8 @@ def test_reply_target_keeps_author_from_outer_reply_wrapper(tmp_path):
     assert target == {"uid": "reply-target", "name": "Destinatario"}
 
 
-def test_owner_grant_by_nested_reply_wrapper_credits_quoted_author(tmp_path):
+
+def test_owner_grant_uses_native_mention_uid_before_nested_reply_author(tmp_path):
     store = make_store(
         tmp_path,
         (("owner", "Dueño", 0), ("reply-target", "Destinatario", 0), ("user-l", "L", 0)),
@@ -695,13 +698,10 @@ def test_owner_grant_by_nested_reply_wrapper_credits_quoted_author(tmp_path):
         },
         "mentions": [{"uid": "user-l", "nickname": "L"}],
     }
-
     asyncio.run(bot._command("room", "owner", "Dueño", "regalarpuntos 10", message))
-
-    assert store.points_balance("reply-target") == 10
-    assert store.points_balance("user-l") == 0
-    assert "Destinatario" in bot.replies[-1]
-
+    assert store.points_balance("user-l") == 10
+    assert store.points_balance("reply-target") == 0
+    assert "L" in bot.replies[-1]
 
 def test_owner_grant_does_not_resolve_visible_at_label_without_anarchy_uid(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0), ("target", "Target", 0)))
