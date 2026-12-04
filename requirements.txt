@@ -1,6 +1,8 @@
 # Minimum versions verified for Python 3.12 on 2026-11-28.
 # Upper bounds prevent an unreviewed major/minor release from changing runtime behavior.
-fastapi>=0.165.0,<0.166.0
+# Keep the current FastAPI patch line; its native OTel logs are disabled in main.py
+# until FastAPI updates its legacy logger call for OpenTelemetry API 1.46+.
+fastapi>=0.165.1,<0.166.0
 uvicorn[standard]>=0.54.0,<0.55.0
 httpx>=0.29.0,<0.30.0
 
