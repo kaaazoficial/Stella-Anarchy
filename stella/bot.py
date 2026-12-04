@@ -1392,10 +1392,9 @@ class StellaBot:
             # metadata, never reinterpreted as visible nicknames.
             if not label or label.startswith("<@"):
                 continue
-            # Match Katheryne's @word fallback for a typed visible label. Native
-            # mention metadata remains authoritative and supports display names.
-            # Keep full labels: Anarchy display nicknames may contain spaces.
-            label = label.strip(" \\t\\r\\n.,;:!?¡¿()[]{}")
+            # Resolve typed labels by whole-profile exact match. Native UID
+            # metadata remains authoritative when the client provides it.
+            label = label.strip(" \t\r\n.,;:!?¡¿()[]{}")
             if not label:
                 continue
             try:
