@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 
 _TAG = re.compile(r"^\[(?:CB|C)\]\s*", re.IGNORECASE)
@@ -9,6 +10,34 @@ _BULLET = re.compile(r"^(?:[-*•▪◦▸]|\d+[.)])\s+")
 _CODE_FENCE = re.compile(r"^\s*```")
 _TITLE_PUNCTUATION = (".", "!", "?", "…")
 
+
+_DISPLAY_NAME_TRANSLATION = str.maketrans({
+    "\u0060": "ˋ",
+    "*": "＊",
+    "_": "＿",
+    "~": "～",
+    "\\": "＼",
+    "[": "［",
+    "]": "］",
+})
+
+
+def safe_display_name(value: object, *, fallback: str = "Usuario", max_length: int = 80) -> str:
+    """Render an Anarchy account label without injecting Markdown or message tags."""
+    raw = str(value or "")
+    cleaned: list[str] = []
+    for character in raw:
+        category = unicodedata.category(character)
+        if category in {"Cf", "Cs"}:
+            continue
+        if category in {"Cc", "Zl", "Zp"}:
+            cleaned.append(" ")
+            continue
+        if character in {"@", "<", ">"}:
+            continue
+        cleaned.append(character)
+    text = " ".join("".join(cleaned).split()).translate(_DISPLAY_NAME_TRANSLATION)
+    return text[:max(1, int(max_length))] or fallback
 
 def _is_heading(line: str, *, first_content_line: bool, line_count: int) -> bool:
     value = line.strip()
