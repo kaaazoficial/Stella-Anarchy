@@ -4969,9 +4969,11 @@ class StellaBot:
             lines = ["✦ TU BANDEJA DE NOTIFICACIONES ✦"]
             for item in rows:
                 stamp = datetime.fromtimestamp(float(item["created_at"]), timezone.utc).astimezone().strftime("%d-%m %H:%M")
-                lines.append(f"#{item['id']} · {item['title']}\n{item['body']} · {stamp}")
+                title = safe_display_name(item.get("title"), fallback="Aviso", max_length=100)
+                body = safe_display_name(item.get("body"), fallback="Sin contenido", max_length=300)
+                lines.append(f"#{item['id']} · {title}\n{body} · {stamp}")
             lines.append(f"Marca los avisos como leídos con {self.settings.command_prefix}notificaciones marcar.")
-            await self._reply(room_id, "\\n".join(lines), message)
+            await self._reply(room_id, "\n".join(lines), message)
         elif action in {"marcar", "leidas", "leídos", "leidos", "read"}:
             ids = None
             if rest:
