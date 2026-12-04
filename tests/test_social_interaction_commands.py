@@ -147,6 +147,6 @@ def test_new_social_commands_appear_in_public_help_catalogue():
         "!cocinar", "!compartir", "!arropar", "!peinar", "!sorprender",
         "!brindar", "!dedicar", "!rescatar", "!bromear", "!masajear",
         "!acurrucar", "!despeinar", "!despedir", "!recibir", "!lamer",
-        "!nalgada", "!nalguear",
+        "!nalgada|nalguear",
     ):
         assert command in help_text
