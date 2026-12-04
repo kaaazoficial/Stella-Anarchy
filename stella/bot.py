@@ -91,6 +91,7 @@ ECONOMY_COMMANDS = frozenset({
     "regalarpuntos", "darpuntos", "darmepuntos", "quitarpuntos", "quitarbanco",
     "ruleta", "apostar", "aceptarapuesta", "rechazarapuesta", "misapuestas",
     "diario", "daily", "trabajar", "pagar", "transferir", "regalo", "muro",
+    "tienda", "titulo", "titulopersonalizado",
 })
 
 
@@ -195,7 +196,7 @@ _PRIVATE_ADMIN_COMMANDS = AI_ADMIN_COMMANDS | frozenset({
     "eliminarmensajes", "historial",
     "idbot", "botid", "identidadbot", "salas",
     "silenciarchat", "hablarchat", "despertar",
-    "regalarpuntos", "darpuntos",
+    "regalarpuntos", "darpuntos", "auditarconomia",
 })
 
 
@@ -2449,6 +2450,8 @@ class StellaBot:
             "calcular": self._calculate,
             "fecha": self._date_time, "zona": self._date_time,
             "perfil": self._profile, "bio": self._bio, "miestado": self._my_status,
+            "tienda": self._shop, "titulo": self._custom_title, "titulopersonalizado": self._custom_title,
+            "auditarconomia": self._economy_audit,
             "puntos": self._points, "saldo": self._points, "ranking": self._ranking, "banco": self._bank,
             "movimientos": self._movements, "economia": self._economy_admin,
             "regalarpuntos": self._give_points, "darpuntos": self._give_points,
@@ -3380,9 +3383,96 @@ class StellaBot:
         if not profile:
             await self._reply(room_id, "Todavía no hay un perfil disponible para esa persona.", message)
             return
+        title = str(profile.get("custom_title") or "").strip()
         await self._reply(
             room_id,
-            f"👤 PERFIL · {profile['nickname']}\nUID: {target_uid}\nBiografía: {profile['bio'] or 'Sin biografía'}\nEstado: {profile['status'] or 'Sin estado'}\nPuntos: {profile['points']}",
+            f"👤 PERFIL · {profile['nickname']}"
+            + (f"\n✦ {title}" if title else "")
+            + f"\nUID: {target_uid}\nBiografía: {profile['bio'] or 'Sin biografía'}"
+            + f"\nEstado: {profile['status'] or 'Sin estado'}\nPuntos: {profile['points']}",
+            message,
+        )
+
+    async def _shop(self, room_id, uid, name, args, message):
+        action = str(args or "").strip().casefold()
+        profile = await asyncio.to_thread(self.store.get_profile, uid)
+        if not profile:
+            await self._reply(room_id, "Primero necesitas crear tu perfil con !perfil.", message)
+            return
+        if action in {"", "ver", "lista", "catalogo", "catálogo"}:
+            state = "Desbloqueado" if profile.get("custom_title_unlocked") else "Disponible"
+            await self._reply(
+                room_id,
+                "🛍️ TIENDA DE STELLA\n"
+                f"1. Título personalizado de perfil · 1.000.000 puntos · {state}\n"
+                "Compra una sola vez; después podrás cambiarlo gratis con !titulo <texto>.",
+                message,
+            )
+            return
+        if action not in {"comprar titulo", "comprar título", "titulo", "título"}:
+            await self._reply(room_id, "Uso: !tienda o !tienda comprar titulo.", message)
+            return
+        status, balance = await asyncio.to_thread(
+            self.store.purchase_custom_title, uid, 1_000_000,
+            operation_id=str(message.get("_stella_event_id") or "").strip() or None,
+        )
+        if status == "ok":
+            await self._reply(room_id, f"✦ Desbloqueaste el título personalizado. Saldo: {balance:,} puntos. Usa !titulo <texto> para configurarlo.".replace(",", "."), message)
+        elif status == "owned":
+            await self._reply(room_id, "Ya tienes desbloqueado el título personalizado. Puedes cambiarlo gratis con !titulo <texto>.", message)
+        elif status == "insufficient":
+            await self._reply(room_id, f"No tienes suficientes puntos. Necesitas 1.000.000 y tienes {balance:,}.".replace(",", "."), message)
+        elif status == "missing":
+            await self._reply(room_id, "Primero necesitas crear tu perfil con !perfil.", message)
+        else:
+            await self._reply(room_id, "No pude confirmar la compra; no se descontaron puntos.", message)
+
+    async def _custom_title(self, room_id, uid, name, args, message):
+        value = str(args or "").strip()
+        if not value:
+            profile = await asyncio.to_thread(self.store.get_profile, uid) or {}
+            current = str(profile.get("custom_title") or "").strip()
+            await self._reply(
+                room_id,
+                f"Tu título actual: {current or 'Ninguno'}. Uso: !titulo <texto> (máximo 32 caracteres) o !titulo - para quitarlo.",
+                message,
+            )
+            return
+        status, title = await asyncio.to_thread(
+            self.store.set_custom_title, uid, "" if value == "-" else value
+        )
+        if status == "ok":
+            await self._reply(room_id, f"Título actualizado: {title or 'eliminado'}.", message)
+        elif status == "locked":
+            await self._reply(room_id, "Primero desbloquea el título personalizado en !tienda por 1.000.000 puntos.", message)
+        elif status == "invalid":
+            await self._reply(room_id, "El título admite hasta 32 caracteres y no permite saltos de línea ni caracteres de control.", message)
+        else:
+            await self._reply(room_id, "Primero necesitas crear tu perfil con !perfil.", message)
+
+    async def _economy_audit(self, room_id, uid, name, args, message):
+        authorized = self._is_owner(uid)
+        _audit_admin_operation("auditarconomia", room_id, authorized)
+        if not authorized:
+            await self._reply(room_id, "Este comando está reservado al propietario de Stella.", message)
+            return
+        report = await asyncio.to_thread(self.store.economy_integrity_check)
+        problems = sum(
+            int(report[key]) for key in (
+                "negative_wallets", "negative_banks", "invalid_balances",
+                "legacy_mismatches", "invalid_work_windows",
+            )
+        )
+        await self._reply(
+            room_id,
+            "🔎 AUDITORÍA DE ECONOMÍA\n"
+            f"Cuentas revisadas: {report['accounts']}\n"
+            f"Saldos negativos en cartera: {report['negative_wallets']}\n"
+            f"Saldos negativos en banco: {report['negative_banks']}\n"
+            f"Saldos inválidos: {report['invalid_balances']}\n"
+            f"Desajustes de compatibilidad: {report['legacy_mismatches']}\n"
+            f"Límites de trabajo inválidos: {report['invalid_work_windows']}\n"
+            + ("Se detectaron inconsistencias; requiere revisión." if problems else "Integridad correcta."),
             message,
         )
 
@@ -3661,13 +3751,18 @@ class StellaBot:
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _daily(self, room_id, uid, name, args, message):
-        ok, result = await asyncio.to_thread(self.store.claim_reward, uid, "daily", 1000, 86400)
+        ok, result = await asyncio.to_thread(
+            self.store.claim_reward, uid, "daily", 5000, 86400,
+            operation_id=str(message.get("_stella_event_id") or "").strip() or None,
+        )
         if ok:
-            await self._reply(room_id, f"🎁 Recompensa diaria: +1.000 puntos. Saldo: {result}.", message)
+            await self._reply(room_id, f"🎁 Recompensa diaria: +5.000 puntos. Saldo: {result:,}.".replace(",", "."), message)
         elif result == -1:
             await self._reply(room_id, "No pude encontrar tu perfil para entregar la recompensa. Vuelve a intentarlo.", message)
         elif result == -2:
             await self._reply(room_id, "Tu saldo alcanzó el límite técnico de almacenamiento; no se entregó la recompensa.", message)
+        elif result == -3:
+            await self._reply(room_id, "Este evento ya fue procesado; no se volvió a entregar la recompensa.", message)
         else:
             hours, remainder = divmod(result, 3600)
             minutes, seconds = divmod(remainder, 60)
@@ -3675,7 +3770,8 @@ class StellaBot:
 
     async def _work(self, room_id, uid, name, args, message):
         status, balance, paid, earned, wait = await asyncio.to_thread(
-            self.store.claim_work_reward, uid, 350, 60, 50_000
+            self.store.claim_work_reward, uid, 10_000, 30, 50_000,
+            operation_id=str(message.get("_stella_event_id") or "").strip() or None,
         )
         if status == "ok":
             await self._reply(
@@ -3690,8 +3786,9 @@ class StellaBot:
         elif status == "capped":
             await self._reply(room_id, "Ya alcanzaste el tope de 50.000 puntos por trabajo en este período de 24 horas. Tu límite se renovará automáticamente.", message)
         elif status == "cooldown":
-            minutes, seconds = divmod(wait, 60)
-            await self._reply(room_id, f"Necesitas descansar. Vuelve en {minutes} min {seconds} s.", message)
+            await self._reply(room_id, f"Necesitas esperar {wait} segundos antes de volver a trabajar.", message)
+        elif status == "duplicate":
+            await self._reply(room_id, "Este evento de trabajo ya fue procesado; no se abonaron puntos otra vez.", message)
         else:
             await self._reply(room_id, "No pude procesar el salario; no se modificó tu saldo.", message)
 
@@ -3997,6 +4094,23 @@ class StellaBot:
         amount_text = parts[1].casefold() if len(parts) > 1 else "todo"
         amount_match = re.fullmatch(r"(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)", amount_text)
         amount = int(re.sub(r"[.,\s]", "", amount_text)) if amount_match else None
+        if action in {"historial", "movimientos", "historia"}:
+            raw_limit = parts[1] if len(parts) > 1 else "10"
+            if not raw_limit.isdigit() or not 1 <= int(raw_limit) <= 20:
+                await self._reply(room_id, "Uso: !banco historial [1-20].", message)
+                return
+            rows = await asyncio.to_thread(self.store.bank_transactions_for_user, uid, int(raw_limit))
+            if not rows:
+                await self._reply(room_id, "Todavía no tienes movimientos bancarios registrados.", message)
+                return
+            lines = [f"📒 HISTORIAL BANCARIO · {name}"]
+            for row in rows:
+                stamp = time.strftime("%d/%m %H:%M", time.localtime(float(row["created_at"])))
+                amount_value = f"{abs(int(row['bank_delta'])):,}".replace(",", ".")
+                verb = "Ingreso" if int(row["bank_delta"]) > 0 else "Retiro"
+                lines.append(f"• {stamp} · {verb} {amount_value} · {row['summary']}")
+            await self._reply(room_id, "\n".join(lines), message)
+            return
         if action in {"", "estado", "saldo", "ver"}:
             wallet, bank = await asyncio.gather(
                 asyncio.to_thread(self.store.points_balance, uid),
