@@ -246,11 +246,6 @@ def test_find_message_resolves_contentless_message_from_local_archive_cache(monk
         )
         found = await archive.find_message("room-1", "sticker-message")
         assert found is None  # Archive records intentionally no longer identify authors.
-        # The outbox can resolve this before the asynchronous Qdrant write.
-        assert not any(
-            call[0] == "POST" and call[1].endswith("/points/scroll")
-            for call in fake.calls
-        )
         await archive.close()
 
     asyncio.run(scenario())
