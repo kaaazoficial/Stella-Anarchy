@@ -461,3 +461,81 @@ def test_visible_name_string_is_not_assumed_to_be_an_account_uid():
         {"mentions": [{"uid": "actual-uid", "nickname": "Display label"}]}, "sender"
     ) == [{"uid": "actual-uid", "name": "Display label"}]
 
+
+
+def _make_safe_output_bot(store):
+    from stella.bot import StellaBot
+    bot = object.__new__(StellaBot)
+    bot.store = store
+    sent = []
+    async def reply(_room, content, _message):
+        sent.append(content)
+    bot._reply = reply
+    return bot, sent
+
+
+def test_profile_output_sanitizes_stored_nickname_and_custom_title():
+    import asyncio
+    from types import SimpleNamespace
+    from stella.bot import StellaBot
+    hostile = f"Miembro{chr(96)}*Nombre"
+    bot, sent = _make_safe_output_bot(SimpleNamespace(get_profile=lambda _uid: {
+        "nickname": hostile, "custom_title": f"Titulo{chr(96)}",
+        "bio": "Bio", "status": "Activo", "points": 25,
+    }))
+    bot._mentioned_user = lambda *_args, **_kwargs: None
+    asyncio.run(bot._profile("room", "member-uid", "Miembro", "", {}))
+    assert len(sent) == 1
+    assert "Miembroˋ＊Nombre" in sent[0]
+    assert "Tituloˋ" in sent[0]
+    assert chr(96) not in sent[0]
+
+
+def test_ranking_output_sanitizes_legacy_stored_nicknames():
+    import asyncio
+    from types import SimpleNamespace
+    hostile = f"Cuenta{chr(96)}_123"
+    bot, sent = _make_safe_output_bot(SimpleNamespace(points_ranking=lambda: [
+        {"nickname": hostile, "points": 500},
+    ]))
+    asyncio.run(bot._ranking("room", "viewer-uid", "Viewer", "", {}))
+    assert "Cuentaˋ＿123" in sent[0]
+    assert chr(96) not in sent[0]
+
+
+def test_wall_output_sanitizes_legacy_gift_sender_name():
+    import asyncio
+    from types import SimpleNamespace
+    hostile = f"Regalador{chr(96)}Nombre"
+    bot, sent = _make_safe_output_bot(SimpleNamespace(received_gifts=lambda _uid: [
+        {"sender_name": hostile, "message": "Un detalle"},
+    ]))
+    asyncio.run(bot._wall("room", "recipient-uid", "Recipient", "", {}))
+    assert "RegaladorˋNombre: Un detalle" in sent[0]
+    assert chr(96) not in sent[0]
+
+
+def test_warnings_output_sanitizes_legacy_target_name():
+    import asyncio
+    from types import SimpleNamespace
+    hostile = f"Advertido{chr(96)}Nombre"
+    bot, sent = _make_safe_output_bot(SimpleNamespace(warnings=lambda *_args: [
+        {"id": 7, "target_name": hostile, "active": True, "reason": "Motivo"},
+    ]))
+    bot._is_admin = lambda _uid: True
+    bot._mentioned_user = lambda *_args, **_kwargs: None
+    asyncio.run(bot._warnings("room", "admin-uid", "Admin", "", {}))
+    assert "AdvertidoˋNombre" in sent[0]
+    assert chr(96) not in sent[0]
+
+
+def test_bet_history_output_sanitizes_legacy_player_names():
+    import asyncio
+    from types import SimpleNamespace
+    bot, sent = _make_safe_output_bot(SimpleNamespace(point_wager_history=lambda _uid: [
+        {"id": 3, "challenger_name": f"Retador{chr(96)}", "target_name": "Objetivo",
+         "stake": 10, "status": "pending"},
+    ]))
+    asyncio.run(bot._bet_history("room", "member-uid", "Miembro", "", {}))
+    assert "Retadorˋ" in sent[0]
+    assert chr(96) not in sent[0]
