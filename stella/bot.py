@@ -935,9 +935,15 @@ class StellaBot:
                 or re.fullmatch(r"\d{8,}", tail)
             )
             if looks_like_uid:
-                events = await archive.list_room_events(room_id, actor_uid=tail, reverse=True, limit=30)
-            else:
-                events = await archive.list_room_events(room_id, actor_name=tail[:100], reverse=True, limit=30)
+                await self._reply(
+                    room_id,
+                    "El archivo de sala ya no conserva UID de cuentas. Busca por el nombre visible de la persona.",
+                    message,
+                )
+                return
+            events = await archive.list_room_events(
+                room_id, actor_name=tail[:100], reverse=True, limit=30
+            )
             title = f"ACTIVIDAD · {tail[:70]}"
         elif action in {"desde", "fecha", "rango"}:
             pieces = tail.split()
