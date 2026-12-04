@@ -1230,6 +1230,13 @@ def test_sleep_social_action_does_not_assume_the_sender_gender():
     b.store.set_setting("room-a", "ai_memory_opt_out:member", "0")
     assert asyncio.run(b._ai_memory_enabled("room-a", "member")) is True
 
+@pytest.mark.parametrize(("content", "expected"), [
+    ("Necesito ayuda, Stella", "Necesito ayuda"),
+    ("Oye, Stella, mira esto", "mira esto"),
+    ("Tengo una duda, Stella: ¿puedes revisarla?", "Tengo una duda ¿puedes revisarla?"),
+    ("¿Puedes ayudarme, Stella?", "¿Puedes ayudarme?"),
+    ("Mira esto, Stella", "Mira esto"),
+])
 def test_stella_call_is_recognized_at_the_start_middle_and_end(content, expected):
     from stella.identity import extract_stella_call
 
@@ -1879,6 +1886,10 @@ def test_reply_target_is_resolved_from_reply_event_without_duplicate_cache():
     assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
 
+@pytest.mark.parametrize(
+    "reply_field",
+    ["reply", "parentMessage", "replyContext", "messageReply", "referenceMessage"],
+)
 def test_reply_author_in_outer_webhook_envelope_is_resolved_without_lookup(reply_field):
     b = bot()
     event = {
@@ -2046,6 +2057,15 @@ def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     assert "Uso:" not in b.platform.sent[-1][1]
     assert not hasattr(b, "_reply_author_cache")
 
+@pytest.mark.parametrize(
+    ("native_mentions", "expected_uid"),
+    [
+        ([{"uid": "native-target-uid", "nickname": "Quimera"}], "native-target-uid"),
+        ([{"user": {"userId": "nested-target-uid", "displayName": "Quimera"}}], "nested-target-uid"),
+        (["123456789"], "123456789"),
+    ],
+    ids=["native-object", "nested-user-object", "numeric-scalar-uid"],
+)
 def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
     native_mentions, expected_uid
 ):
