@@ -391,8 +391,6 @@ async def test_ship_keeps_unmarked_names_literal_and_never_resolves_them_to_acco
 
 
 @pytest.mark.asyncio
-async 
-@pytest.mark.asyncio
 async def test_ship_uses_one_native_uid_and_never_searches_profiles():
     sent = []
     bot = _mention_test_bot()
@@ -431,8 +429,6 @@ def test_stella_mention_detection_uses_documented_mention_objects():
     })
 
 
-@pytest.mark.asyncio
-async 
 @pytest.mark.asyncio
 async def test_ship_uses_two_native_uids_in_anarchy_order():
     sent = []
