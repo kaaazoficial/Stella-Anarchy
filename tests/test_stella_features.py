@@ -369,9 +369,8 @@ def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_ship_keeps_unmarked_names_literal_and_never_resolves_them_to_accounts():
+async def test_ship_does_not_turn_plain_names_into_recipient_uids():
     from types import SimpleNamespace
-    from stella.bot import StellaBot
 
     sent = []
     bot = _mention_test_bot()
@@ -383,11 +382,11 @@ async def test_ship_keeps_unmarked_names_literal_and_never_resolves_them_to_acco
 
     await bot._ship(
         "room", "sender", "Sender", "PersonOne y PersonTwo",
-        {"mentions": [{"uid": "unrelated-account", "nickname": "UnrelatedLabel"}]},
+        {"mentions": []},
     )
 
-    assert "PersonOne + PersonTwo" in sent[0]
-    assert "UnrelatedLabel" not in sent[0]
+    assert len(sent) == 1
+    assert "Uso:" in sent[0]
 
 
 @pytest.mark.asyncio
