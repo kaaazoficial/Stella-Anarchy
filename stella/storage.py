@@ -754,9 +754,14 @@ class Store:
                         prior_result = json.loads(str(prior["result_json"] or "{}"))
                     except (TypeError, ValueError, json.JSONDecodeError):
                         return "duplicate", wallet, bank
+                    requested = "todo" if amount is None else str(int(amount))
+                    stored_requested = prior_result.get("requested_amount")
+                    stored_amount = str(prior_result.get("amount") or "")
                     if (
                         str(prior["operation_type"]) != "bank_deposit"
                         or str(prior_result.get("uid") or "") != str(uid)
+                        or (str(stored_requested) != requested if stored_requested is not None
+                            else (amount is not None and stored_amount != requested))
                     ):
                         return "duplicate", wallet, bank
                     return "ok", wallet, bank
@@ -819,9 +824,14 @@ class Store:
                         prior_result = json.loads(str(prior["result_json"] or "{}"))
                     except (TypeError, ValueError, json.JSONDecodeError):
                         return "duplicate", wallet, bank
+                    requested = "todo" if amount is None else str(int(amount))
+                    stored_requested = prior_result.get("requested_amount")
+                    stored_amount = str(prior_result.get("amount") or "")
                     if (
                         str(prior["operation_type"]) != "bank_withdraw"
                         or str(prior_result.get("uid") or "") != str(uid)
+                        or (str(stored_requested) != requested if stored_requested is not None
+                            else (amount is not None and stored_amount != requested))
                     ):
                         return "duplicate", wallet, bank
                     return "ok", wallet, bank
