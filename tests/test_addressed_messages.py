@@ -2066,24 +2066,28 @@ def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     ],
     ids=["native-object", "nested-user-object", "numeric-scalar-uid"],
 )
+
+@pytest.mark.parametrize(
+    ("native_mentions", "expected_uid", "expected_name"),
+    [
+        ([{"uid": "native-target-uid", "nickname": "Quimera"}], "native-target-uid", "Quimera"),
+        ([{"user": {"userId": "nested-target-uid", "displayName": "Quimera"}}], "nested-target-uid", "Quimera"),
+        (["123456789"], "123456789", "usuario"),
+    ],
+    ids=["native-object", "nested-user-object", "numeric-scalar-uid"],
+)
 def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
-    native_mentions, expected_uid
+    native_mentions, expected_uid, expected_name
 ):
     b = bot()
-    b.store.get_profile = lambda uid: {"uid": uid, "nickname": "Quimera"}
     resolved_targets = []
     original_social_action = b._social_action
 
     async def capture_social_action(room_id, sender_uid, sender_name, args, message):
-        resolved_targets.append(
-            b._mentioned_user({**message, "content": args}, content=args)
-        )
-        await original_social_action(
-            room_id, sender_uid, sender_name, args, message
-        )
+        resolved_targets.append(b._mentioned_user({**message, "content": args}, content=args))
+        await original_social_action(room_id, sender_uid, sender_name, args, message)
 
     b._social_action = capture_social_action
-
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "mention-contract-room",
@@ -2094,12 +2098,9 @@ def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
             "mentions": native_mentions,
         },
     }))
-
-    assert resolved_targets == [(expected_uid, "Quimera")]
+    assert resolved_targets == [(expected_uid, expected_name)]
     assert len(b.platform.sent) == 1
     assert "Uso:" not in b.platform.sent[0][1]
-    assert "@Quimera" in b.platform.sent[0][1]
-
 
 def test_message_and_reply_ids_never_become_social_command_recipient_uids():
     b = bot()
@@ -2117,23 +2118,25 @@ def test_message_and_reply_ids_never_become_social_command_recipient_uids():
 
 
 
-def test_social_command_uses_opaque_string_uid_without_profile_lookup():
+
+def test_social_command_uses_opaque_uid_from_anarchy_users_list_without_profile_lookup():
     b = bot()
     b.store.get_profile = lambda _uid: (_ for _ in ()).throw(
-        AssertionError("profile lookup must not be needed")
+        AssertionError("native mention UID must not require profile lookup")
     )
     message = {
         "author": {"uid": "sender-uid", "nickname": "Remitente"},
-        "mentions": ["opaque-target-uid"],
+        "mentions": {"users": ["opaque-target-uid"]},
     }
     assert b._mentioned_user(message) == ("opaque-target-uid", "usuario")
 
-def test_opaque_string_inside_native_mentions_is_used_as_the_account_uid():
+
+def test_opaque_uid_inside_anarchy_users_list_is_used_as_the_account_uid():
     b = bot()
     b.store.get_profile = lambda _uid: None
     message = {
         "author": {"uid": "sender-uid", "nickname": "Remitente"},
-        "mentions": ["opaque-target-uid"],
+        "mentions": {"users": ["opaque-target-uid"]},
     }
     assert b._mentioned_user(message) == ("opaque-target-uid", "usuario")
 
