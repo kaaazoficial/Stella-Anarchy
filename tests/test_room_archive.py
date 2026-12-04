@@ -241,9 +241,17 @@ def test_find_message_resolves_contentless_message_from_local_archive_cache(monk
         archive, fake = _archive(monkeypatch)
         assert await archive.enqueue_event(
             "room-1", "chat.message.in",
-            actor_uid="target-uid", actor_name="Persona citada",
+            actor_uid="synthetic-target-uid", actor_name="Persona citada",
             message_id="sticker-message", content=None,
         )
+        db = archive._outbox_connection()
+        try:
+            queued = db.execute(
+                "SELECT payload_json FROM room_archive_outbox"
+            ).fetchone()[0]
+        finally:
+            db.close()
+        assert "synthetic-target-uid" not in queued
         found = await archive.find_message("room-1", "sticker-message")
         assert found is None  # Archive records intentionally no longer identify authors.
         await archive.close()
