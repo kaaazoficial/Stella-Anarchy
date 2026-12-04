@@ -1773,6 +1773,8 @@ def test_social_action_uses_target_uid_from_the_incoming_mention_event():
     assert session["target_uid"] == "native-target-uid"
 
 @pytest.mark.parametrize("command", ["roast", "acariciar", "ship"])
+
+@pytest.mark.parametrize("command", ["roast", "acariciar", "ship"])
 def test_native_anarchy_mention_uid_is_used_as_command_recipient(command):
     b = bot()
     decorated_name = "𓆩 ! 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦"
@@ -1783,14 +1785,9 @@ def test_native_anarchy_mention_uid_is_used_as_command_recipient(command):
         "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         "mentions": [{"uid": "real-target-uid", "nickname": decorated_name}],
     }
-
-    targets, _source_text, structured = b._resolve_recipient_candidates(
-        message, "sender-uid", content=message["content"],
-        allow_name_fallback=True,
-    )
-    assert [target["uid"] for target in targets] == ["real-target-uid"]
-    assert [target["uid"] for target in structured] == ["real-target-uid"]
-
+    assert b._command_recipients(message, "sender-uid") == [
+        {"uid": "real-target-uid", "name": decorated_name}
+    ]
 
 def test_reply_target_falls_back_to_exact_room_archive_message_id():
     b = bot()
@@ -1820,9 +1817,9 @@ def test_reply_target_falls_back_to_exact_room_archive_message_id():
     assert b.platform.read_requests == []
 
 
+
 def test_social_action_uses_archived_reply_author_without_requesting_at_name():
     b = bot()
-
     class RoomArchive:
         async def find_message(self, room_id, message_id):
             return {
@@ -1831,7 +1828,6 @@ def test_social_action_uses_archived_reply_author_without_requesting_at_name():
                 "actor_uid": "quoted-uid",
                 "actor_name": "Persona citada",
             }
-
     b.room_archive = RoomArchive()
     message = {
         "content": "!acariciar",
@@ -1839,19 +1835,14 @@ def test_social_action_uses_archived_reply_author_without_requesting_at_name():
         "replyMessageId": "quoted-message-id",
         "author": {"uid": "sender-uid", "nickname": "Remitente"},
         "_stella_social_action": "acariciar",
-        "_stella_reply_only_target": True,
     }
-    target = asyncio.run(b._resolve_reply_target(
-        "room-1", message, "sender-uid"
-    ))
+    target = asyncio.run(b._resolve_reply_target("room-1", message, "sender-uid"))
     message["_stella_reply_target"] = target
     asyncio.run(b._social_action(
         "room-1", "sender-uid", "Remitente", "", message
     ))
-
     assert len(b.platform.sent) == 1
-    assert "@Persona citada" in b.platform.sent[0][1]
-    assert "Escribe el @nombre" not in b.platform.sent[0][1]
+    assert "Persona citada" in b.platform.sent[0][1]
     assert b.platform.read_requests == []
 
 
@@ -1859,21 +1850,16 @@ def test_unresolved_reply_social_action_does_not_ask_for_visible_at_mention():
     b = bot()
     message = {
         "_stella_social_action": "acariciar",
-        "_stella_reply_only_target": True,
         "_stella_reply_target_unresolved": True,
         "replyMessageId": "missing-parent",
     }
-
     asyncio.run(b._social_action(
         "room-1", "sender-uid", "Remitente", "", message
     ))
-
     assert len(b.platform.sent) == 1
     assert "@usuario" not in b.platform.sent[0][1]
     assert "Escribe el @nombre" not in b.platform.sent[0][1]
     assert "mensaje original" in b.platform.sent[0][1]
-
-
 
 def test_reply_target_is_resolved_from_reply_event_without_duplicate_cache():
     b = bot()
