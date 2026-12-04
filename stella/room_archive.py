@@ -839,7 +839,7 @@ class RoomArchive:
     async def find_message(
         self, room_id: str, message_id: str
     ) -> dict[str, Any] | None:
-        """Find a message by exact room-scoped ID and return its recorded author."""
+        """Legacy compatibility lookup; identity-free archive records return no author."""
         room = str(room_id or "").strip()
         target_id = str(message_id or "").strip()
         if not room or not target_id:
@@ -849,9 +849,8 @@ class RoomArchive:
             "chat.message.in", "chat.message.out", "chat.message.edited",
             "message.created", "message.create", "message.edited",
         }
-        # The local cache is updated before webhook acknowledgement, so the
-        # just-received message and contentless attachments are immediately
-        # addressable even while Qdrant delivery is pending.
+        # The archive deliberately stores no account UID. This method remains
+        # for compatibility but cannot be used to identify a recipient.
         for event in self._recent_context_cache.get(room, []):
             if (
                 str(event.get("message_id") or "").strip() == target_id
@@ -860,8 +859,7 @@ class RoomArchive:
             ):
                 return dict(event)
 
-        # Exact indexed lookup covers older messages and survives Render
-        # restarts. The ID is always scoped to the originating room.
+        # Historical Qdrant points are scrubbed of author identity as well.
         events = await self.list_room_events(
             room, message_id=target_id, reverse=True, limit=10
         )
