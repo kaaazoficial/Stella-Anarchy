@@ -1788,8 +1788,9 @@ def test_native_anarchy_mention_uid_is_used_as_command_recipient(command):
         "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         "mentions": [{"uid": "real-target-uid", "nickname": decorated_name}],
     }
+    from stella.text import safe_display_name
     assert b._command_recipients(message, "sender-uid") == [
-        {"uid": "real-target-uid", "name": decorated_name}
+        {"uid": "real-target-uid", "name": safe_display_name(decorated_name)}
     ]
 
 def test_reply_target_falls_back_to_exact_room_archive_message_id():
@@ -2060,7 +2061,7 @@ def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     [
         ([{"uid": "native-target-uid", "nickname": "Quimera"}], "native-target-uid", "Quimera"),
         ([{"user": {"userId": "nested-target-uid", "displayName": "Quimera"}}], "nested-target-uid", "Quimera"),
-        (["123456789"], "123456789", "usuario"),
+        (["123456789"], "123456789", "Quimera"),
     ],
     ids=["native-object", "nested-user-object", "numeric-scalar-uid"],
 )

@@ -133,6 +133,39 @@ test("inference rejects oversized request bodies", async () => {
   assert.equal(response.status, 413);
 });
 
+test("inference skips a blank response field when choices contains text", async () => {
+  const env = gatewayEnv({
+    AI: {
+      run: async () => ({
+        response: "",
+        choices: [{ message: { content: '{"answer":"Texto recuperado"}' } }],
+      }),
+    },
+  });
+  const response = await worker.fetch(inferRequest(samplePayload), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.choices[0].message.content, '{"answer":"Texto recuperado"}');
+});
+
+test("inference extracts text from nested response objects and content-part arrays", async () => {
+  const env = gatewayEnv({
+    AI: {
+      run: async () => ({
+        response: {
+          output: {
+            content: [{ text: '{"answer":' }, { text: '"Anidado"}' }],
+          },
+        },
+      }),
+    },
+  });
+  const response = await worker.fetch(inferRequest(samplePayload), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.choices[0].message.content, '{"answer":"Anidado"}');
+});
+
 test("inference returns a gateway error when Workers AI returns no text", async () => {
   const env = gatewayEnv({ AI: { run: async () => ({ response: "" }) } });
   const response = await worker.fetch(inferRequest(samplePayload), env);

@@ -131,6 +131,58 @@ def test_visible_at_fallback_requires_one_exact_nickname_match():
     }) == []
 
 
+def test_visible_at_label_with_trailing_command_text_uses_longest_exact_name():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            return (
+                [{"uid": "target-uid", "nickname": "María Sol"}]
+                if label == "María Sol" else []
+            )
+
+    bot = make_bot(store=ExactStore())
+    assert bot._command_recipients({
+        "author": {"uid": "sender-uid"},
+        "content": "!mencionar @María Sol ven aquí",
+    }) == [{"uid": "target-uid", "name": "María Sol"}]
+
+
+def test_ambiguous_longer_name_never_falls_back_to_a_shorter_unique_name():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            if label == "José Pérez":
+                return [
+                    {"uid": "first-uid", "nickname": "José Pérez"},
+                    {"uid": "second-uid", "nickname": "José Pérez"},
+                ]
+            if label == "José":
+                return [{"uid": "short-uid", "nickname": "José"}]
+            return []
+
+    bot = make_bot(store=ExactStore())
+    assert bot._command_recipients({
+        "author": {"uid": "sender-uid"},
+        "content": "!mencionar @José Pérez ven",
+    }) == []
+
+
+def test_visible_multiword_at_label_resolves_the_full_exact_nickname():
+    class ExactStore:
+        def find_user_by_normalized_nickname(self, label):
+            return (
+                [{"uid": "target-uid", "nickname": "José Pérez"}]
+                if label == "José Pérez" else []
+            )
+
+    bot = make_bot(store=ExactStore())
+    message = {
+        "author": {"uid": "sender-uid"},
+        "mentions": ["José Pérez"],
+        "content": "!acariciar @José Pérez",
+    }
+
+    assert bot._mentioned_user(message) == ("target-uid", "José Pérez")
+
+
 def test_multiple_typed_at_labels_keep_order_and_resolve_to_uids():
     class ExactStore:
         def find_user_by_normalized_nickname(self, label):
@@ -248,3 +300,22 @@ def test_reply_target_cannot_be_the_sender_or_stella():
 
     assert bot._mentioned_user(sender_reply) is None
     assert bot._mentioned_user(stella_reply) is None
+
+
+def test_native_opaque_string_uid_beats_a_different_visible_at_label():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "content": "!acariciar @VisibleName",
+        "mentions": ["opaque-target-uid"],
+    }
+    assert bot._mentioned_user(message) == ("opaque-target-uid", "VisibleName")
+
+
+def test_author_display_name_is_safe_but_raw_name_remains_available_for_storage():
+    raw_name = f"Name{chr(96)}*_[C]{chr(10)}Other"
+    message = {
+        "author": {"uid": "sender-uid", "nickname": raw_name},
+    }
+    assert StellaBot._author(message) == ("sender-uid", "Nameˋ＊＿［C］ Other")
+    assert StellaBot._author_raw(message) == ("sender-uid", raw_name)

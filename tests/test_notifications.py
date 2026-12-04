@@ -67,7 +67,8 @@ def test_notification_handler_lists_marks_and_clears_only_callers_items():
 
     asyncio.run(bot._notifications("room", "user", "Persona", "", {}))
     assert "TU BANDEJA" in replies[-1]
-    assert "Recibiste 10 puntos" in replies[-1]
+    assert "\\nRecibiste" not in replies[-1]
+    assert "\nRecibiste 10 puntos" in replies[-1]
     asyncio.run(bot._notifications("room", "user", "Persona", "marcar 7", {}))
     assert bot.store.marked == ("room", "user", [7])
     asyncio.run(bot._notifications("room", "user", "Persona", "borrar", {}))

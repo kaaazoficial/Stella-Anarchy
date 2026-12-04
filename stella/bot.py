@@ -41,7 +41,7 @@ from stella.nexus import interpret_natural_request
 from stella.matching import normalize_command_name, suggest_command
 from stella.spelling import detect_spanish_spelling_issues
 from stella.anarchy_events import update_voice_room_event, clear_voice_room, format_voice_state
-from stella.text import format_stella_text
+from stella.text import format_stella_text, safe_display_name
 from stella.audit import audit_event
 from stella.utilities import calculate_expression, format_calculation_result
 from stella.link_analysis import extract_message_urls, inspect_link_signals, format_link_signals, classify_link_policy
@@ -857,7 +857,7 @@ class StellaBot:
             content = " ".join(str(event.get("content") or "").split())
             if not content:
                 continue
-            actor_name = str(event.get("actor_name") or "Alguien").strip()[:64] or "Alguien"
+            actor_name = safe_display_name(event.get("actor_name"), fallback="Alguien", max_length=64)
             stamp = str(event.get("occurred_at") or "")
             try:
                 clock = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%H:%M")
@@ -1022,7 +1022,7 @@ class StellaBot:
         lines = [f"[CB] ✦ {title} ✦"]
         for item in events:
             stamp = str(item.get("occurred_at") or "fecha desconocida").replace("T", " ")[:19]
-            actor = str(item.get("actor_name") or "Actividad de sala")[:48]
+            actor = safe_display_name(item.get("actor_name"), fallback="Actividad de sala", max_length=48)
             kind = str(item.get("event_type") or "evento")
             body = " ".join(str(item.get("content") or "").split())
             if not body:
@@ -1156,7 +1156,8 @@ class StellaBot:
         self._schedule_background(self._save_ai_memory(room_id, uid, session_key), label="memory-save")
 
     @staticmethod
-    def _author(message: dict[str, Any]) -> tuple[str, str]:
+    def _author_raw(message: dict[str, Any]) -> tuple[str, str]:
+        """Read original Anarchy author fields for the local profile index."""
         author = next(
             (
                 message.get(key) for key in ("author", "sender", "user", "member")
@@ -1175,6 +1176,11 @@ class StellaBot:
             or author.get("name") or message.get("nickname") or "Usuario"
         )[:80]
         return uid, name
+
+    @staticmethod
+    def _author(message: dict[str, Any]) -> tuple[str, str]:
+        uid, raw_name = StellaBot._author_raw(message)
+        return uid, safe_display_name(raw_name)
 
     def _is_admin(self, uid: str) -> bool:
         privileged = set(_uid_set(getattr(self.settings, "admin_uids", "")))
@@ -1386,24 +1392,42 @@ class StellaBot:
             # metadata, never reinterpreted as visible nicknames.
             if not label or label.startswith("<@"):
                 continue
-            # Match Katheryne's @word fallback for a typed visible label. Native
-            # mention metadata remains authoritative and supports display names.
-            label = label.split(maxsplit=1)[0].strip(" \\t\\r\\n.,;:!?¡¿()[]{}")
+            # Resolve typed labels by whole-profile exact match. Native UID
+            # metadata remains authoritative when the client provides it.
+            label = label.strip(" \t\r\n.,;:!?¡¿()[]{}")
             if not label:
                 continue
-            try:
-                matches = lookup(label)
-            except Exception as exc:
-                log.warning("Exact mention compatibility lookup failed (%s)", type(exc).__name__)
-                continue
-            if not isinstance(matches, (list, tuple)) or len(matches) != 1:
-                continue
-            record = matches[0]
-            if not isinstance(record, dict):
+            # The @label can be followed by command text (for example
+            # !mencionar @Nombre ven aquí). Try longest exact prefixes only;
+            # never use similarity or pick a duplicate nickname.
+            record = None
+            matched_label = ""
+            words = label.split()
+            for length in range(len(words), 0, -1):
+                candidate = " ".join(words[:length]).strip(" \t\r\n.,;:!?¡¿()[]{}")
+                if not candidate:
+                    continue
+                try:
+                    matches = lookup(candidate)
+                except Exception as exc:
+                    log.warning("Exact mention compatibility lookup failed (%s)", type(exc).__name__)
+                    break
+                if not isinstance(matches, (list, tuple)) or not matches:
+                    continue
+                if len(matches) != 1:
+                    # A longer exact label is ambiguous; don't fall through to
+                    # a shorter nickname that might belong to another member.
+                    break
+                if not isinstance(matches[0], dict):
+                    break
+                record = matches[0]
+                matched_label = candidate
+                break
+            if record is None:
                 continue
             target = mention_system.identity_from_object({
                 "uid": record.get("uid") or record.get("userId") or record.get("user_id"),
-                "nickname": record.get("nickname") or record.get("name") or label,
+                "nickname": record.get("nickname") or record.get("name") or matched_label,
             }, allow_generic_id=False)
             if not target:
                 continue
@@ -1457,6 +1481,12 @@ class StellaBot:
             )
         visible_labels = mention_system.visible_mention_labels(content)
         visible_label_count = len(visible_labels)
+        # When the API supplies bare UID strings, use the visible @label only
+        # as a display name; the account identity remains the native UID.
+        if native_targets and len(native_targets) == visible_label_count:
+            for target, label in zip(native_targets, visible_labels):
+                if target.get("name") == "usuario" and not label.startswith("<@"):
+                    target["name"] = safe_display_name(label)
         reply_fallback = reply_target
         raw_mentions = message.get("mentions")
         if raw_mentions is None:
@@ -1873,7 +1903,8 @@ class StellaBot:
             for key in ("author", "sender", "user", "member"):
                 if key not in message and isinstance(source.get(key), dict):
                     message[key] = source[key]
-        uid, name = self._author(message)
+        uid, raw_name = self._author_raw(message)
+        name = safe_display_name(raw_name)
         content = str(message.get("content") or message.get("text") or message.get("body") or "")
         if not content.strip():
             command_payload = next(
@@ -2038,7 +2069,9 @@ class StellaBot:
                     await self._resume_chat(room_id, uid, name, "", message)
             return
 
-        self.store.touch_user(uid, name)
+        # Keep the provider's original nickname for exact @label lookup;
+        # only its display form is sanitized before it enters chat output.
+        self.store.touch_user(uid, raw_name)
         self.store.record_activity(room_id, uid)
         blocked, reason = self._check_antispam(room_id, uid, content, message)
         if blocked:
@@ -2807,7 +2840,7 @@ class StellaBot:
             return
         if section == "historial":
             records = self.store.warnings(room_id)
-            lines = ["⚖️ HISTORIAL DE MODERACIÓN"] + [f"#{r['id']} · {r['target_name']} · {'activa' if r['active'] else 'retirada'} · {r['reason']}" for r in records[:10]]
+            lines = ["⚖️ HISTORIAL DE MODERACIÓN"] + [f"#{r['id']} · {safe_display_name(r.get('target_name'))} · {'activa' if r['active'] else 'retirada'} · {r['reason']}" for r in records[:10]]
             await self._reply(room_id, "\n".join(lines) if records else "El historial está vacío.", message)
             return
         if section not in {"resumen", "summary"}:
@@ -3061,10 +3094,10 @@ class StellaBot:
         if not profile:
             await self._reply(room_id, "Todavía no hay un perfil disponible para esa persona.", message)
             return
-        title = str(profile.get("custom_title") or "").strip()
+        title = safe_display_name(profile.get("custom_title"), fallback="", max_length=32)
         await self._reply(
             room_id,
-            f"👤 PERFIL · {profile['nickname']}"
+            f"👤 PERFIL · {safe_display_name(profile.get('nickname'))}"
             + (f"\n✦ {title}" if title else "")
             + f"\nUID: {target_uid}\nBiografía: {profile['bio'] or 'Sin biografía'}"
             + f"\nEstado: {profile['status'] or 'Sin estado'}\nPuntos: {profile['points']}",
@@ -3242,7 +3275,7 @@ class StellaBot:
         ]
         if ranking:
             lines.append("MAYOR PATRIMONIO")
-            lines.extend(f"{i}. {row['nickname']} · {fmt(row['points'])} pts" for i, row in enumerate(ranking, 1))
+            lines.extend(f"{i}. {safe_display_name(row.get('nickname'))} · {fmt(row['points'])} pts" for i, row in enumerate(ranking, 1))
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _ranking(self, room_id, uid, name, args, message):
@@ -3251,7 +3284,7 @@ class StellaBot:
             await self._reply(room_id, "Todavía no hay posiciones en el ranking.", message)
             return
         lines = ["🏆 RANKING DE PUNTOS"]
-        lines.extend(f"{i}. {row['nickname']} · {row['points']} pts" for i, row in enumerate(rows, 1))
+        lines.extend(f"{i}. {safe_display_name(row.get('nickname'))} · {row['points']} pts" for i, row in enumerate(rows, 1))
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _roulette(self, room_id, uid, name, args, message):
@@ -3394,11 +3427,11 @@ class StellaBot:
         elif status != "ok":
             await self._reply(room_id, "No encontré ese reto en esta sala.", message)
         elif wager["status"] == "tie":
-            await self._reply(room_id, f"🎲 EMPATE · #{wager_id}\n{wager['challenger_name']}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\nSe devolvieron los {wager['stake']} puntos a cada participante.", message)
+            await self._reply(room_id, f"🎲 EMPATE · #{wager_id}\n{safe_display_name(wager.get('challenger_name'))}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\nSe devolvieron los {wager['stake']} puntos a cada participante.", message)
         else:
-            winner = wager["challenger_name"] if wager["winner_uid"] == wager["challenger_uid"] else name
-            loser = name if wager["winner_uid"] == wager["challenger_uid"] else wager["challenger_name"]
-            await self._reply(room_id, f"🎲 RESULTADO · #{wager_id}\n{wager['challenger_name']}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\n🏆 {winner} gana {wager['stake'] * 2} puntos. {loser} pierde su apuesta. ¡Bien jugado!", message)
+            winner = safe_display_name(wager.get("challenger_name")) if wager["winner_uid"] == wager["challenger_uid"] else name
+            loser = name if wager["winner_uid"] == wager["challenger_uid"] else safe_display_name(wager.get("challenger_name"))
+            await self._reply(room_id, f"🎲 RESULTADO · #{wager_id}\n{safe_display_name(wager.get('challenger_name'))}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\n🏆 {winner} gana {wager['stake'] * 2} puntos. {loser} pierde su apuesta. ¡Bien jugado!", message)
 
     async def _reject_bet(self, room_id, uid, name, args, message):
         try:
@@ -3416,7 +3449,7 @@ class StellaBot:
         elif status != "ok":
             reply = "No encontré ese reto en esta sala."
         else:
-            reply = f"🚫 Reto #{wager_id} rechazado. Se devolvieron {wager['stake']} puntos a {wager['challenger_name']}."
+            reply = f"🚫 Reto #{wager_id} rechazado. Se devolvieron {wager['stake']} puntos a {safe_display_name(wager.get('challenger_name'))}."
         await self._reply(room_id, reply, message)
 
     async def _bet_history(self, room_id, uid, name, args, message):
@@ -3427,7 +3460,7 @@ class StellaBot:
         labels = {"pending": "pendiente", "settled": "resuelta", "tie": "empate", "rejected": "rechazada", "expired": "caducada"}
         lines = ["🎲 TUS APUESTAS · ÚLTIMOS 5"]
         for row in rows:
-            lines.append(f"#{row['id']} · {row['challenger_name']} vs {row['target_name']} · {row['stake']} pts · {labels.get(row['status'], row['status'])}")
+            lines.append(f"#{row['id']} · {safe_display_name(row.get('challenger_name'))} vs {safe_display_name(row.get('target_name'))} · {row['stake']} pts · {labels.get(row['status'], row['status'])}")
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _daily(self, room_id, uid, name, args, message):
@@ -3821,7 +3854,7 @@ class StellaBot:
             await self._reply(room_id, "Tu muro todavía no tiene regalos recientes.", message)
             return
         lines = ["🎁 TU MURO · ÚLTIMOS REGALOS"]
-        lines.extend(f"• {gift['sender_name']}: {gift['message'] or 'Te envió un detalle.'}" for gift in gifts)
+        lines.extend(f"• {safe_display_name(gift.get('sender_name'))}: {gift['message'] or 'Te envió un detalle.'}" for gift in gifts)
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _affinity(self, room_id, uid, name, args, message):
@@ -3870,7 +3903,10 @@ class StellaBot:
     async def _social_action(self, room_id, uid, name, args, message):
         action = str(message.get("_stella_social_action") or "").casefold()
         action = SOCIAL_ACTION_COMMANDS.get(action, action)
+        name = safe_display_name(name)
         mentioned = self._mentioned_user({**message, "content": str(args or "")})
+        if mentioned:
+            mentioned = (str(mentioned[0]), safe_display_name(mentioned[1]))
         if not mentioned or mentioned[0] == uid:
             reply_context = bool(
                 message.get("_stella_reply_target_unresolved")
@@ -4335,9 +4371,15 @@ class StellaBot:
             editor = getattr(self.platform, "edit_message", None)
             if callable(editor):
                 await editor(str(room_id), message_id, remove_buttons=True)
+            counter_target = safe_display_name(
+                counter.get("target_name"), fallback="La persona destinataria"
+            )
+            counter_sender = safe_display_name(
+                counter.get("sender_name"), fallback="quien inició la interacción"
+            )
             counter_text = (
-                f"🥊 @{counter.get('target_name') or 'La persona destinataria'} "
-                f"devuelve el golpe a @{counter.get('sender_name') or 'quien inició la interacción'}."
+                f"🥊 @{counter_target} "
+                f"devuelve el golpe a @{counter_sender}."
             )
             await self.platform.send_message(str(room_id), format_stella_text(counter_text), reply_id=message_id)
             audit_event("chat.social_counter.used", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid)
@@ -4387,9 +4429,15 @@ class StellaBot:
             if sender_uid and sender_uid != actor_uid:
                 self.store.add_affinity(sender_uid, actor_uid, 1)
         else:
+            target_name = safe_display_name(
+                session.get("target_name"), fallback="La persona destinataria"
+            )
+            sender_name = safe_display_name(
+                session.get("sender_name"), fallback="otra persona"
+            )
             result_text = (
-                f"🙅 @{session.get('target_name') or 'La persona destinataria'} "
-                f"rechazó la interacción de {session.get('sender_name') or 'otra persona'}."
+                f"🙅 @{target_name} "
+                f"rechazó la interacción de {sender_name}."
             )
         await self.platform.send_message(
             str(room_id),
@@ -4729,7 +4777,7 @@ class StellaBot:
         lines = ["⚖️ REGISTRO DE MODERACIÓN"]
         for row in records[:10]:
             state = "activa" if row["active"] else "retirada"
-            lines.append(f"#{row['id']} · {row['target_name']} · {state} · {row['reason']}")
+            lines.append(f"#{row['id']} · {safe_display_name(row.get('target_name'))} · {state} · {row['reason']}")
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _unwarn(self, room_id, moderator_uid, name, args, message):
@@ -4921,9 +4969,11 @@ class StellaBot:
             lines = ["✦ TU BANDEJA DE NOTIFICACIONES ✦"]
             for item in rows:
                 stamp = datetime.fromtimestamp(float(item["created_at"]), timezone.utc).astimezone().strftime("%d-%m %H:%M")
-                lines.append(f"#{item['id']} · {item['title']}\n{item['body']} · {stamp}")
+                title = safe_display_name(item.get("title"), fallback="Aviso", max_length=100)
+                body = safe_display_name(item.get("body"), fallback="Sin contenido", max_length=300)
+                lines.append(f"#{item['id']} · {title}\n{body} · {stamp}")
             lines.append(f"Marca los avisos como leídos con {self.settings.command_prefix}notificaciones marcar.")
-            await self._reply(room_id, "\\n".join(lines), message)
+            await self._reply(room_id, "\n".join(lines), message)
         elif action in {"marcar", "leidas", "leídos", "leidos", "read"}:
             ids = None
             if rest:
