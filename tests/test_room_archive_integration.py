@@ -65,4 +65,3 @@ def test_standard_message_and_room_lifecycle_event_types_are_preserved():
 
     for source, archived in expected.items():
         assert archive_event_type(source) == archived
-}
