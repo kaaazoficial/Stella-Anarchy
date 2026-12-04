@@ -107,16 +107,17 @@ SOCIAL_ACTION_COMMANDS = {
     "golpe": "golpe", "golpear": "golpe",
     "cachetada": "cachetada", "abofetear": "cachetada",
     "acariciar": "acariciar", "mimar": "mimar", "morder": "morder",
+    "lamer": "lamer", "nalguear": "nalguear", "picar": "picar",
     "consolar": "consolar", "felicitar": "felicitar", "saludar": "saludar",
     "proteger": "proteger", "bailar": "bailar", "cosquillas": "cosquillas",
-    "chocar": "chocar", "highfive": "chocar", "ayudar": "ayudar",
+    "chocar": "chocar", "highfive": "chocar", "chocar5": "chocar", "ayudar": "ayudar",
     "regalar": "regalar", "acompanar": "acompanar", "asustar": "asustar",
     "curar": "curar", "cargar": "cargar", "empujar": "empujar",
     "reganar": "reganar", "admirar": "admirar", "apoyar": "apoyar",
     "dormir": "dormir", "ignorar": "ignorar", "mirar": "mirar",
     "invitar": "invitar",
     # New social and roleplay interactions. Aliases share one response catalogue.
-    "tomarmano": "tomarmano", "tomarlamano": "tomarmano", "agarrarlamano": "tomarmano",
+    "tomarmano": "tomarmano", "tomarlamano": "tomarmano", "tomardelamano": "tomarmano", "agarrarlamano": "tomarmano",
     "pasear": "pasear", "paseo": "pasear", "caminar": "pasear",
     "escuchar": "escuchar", "oír": "escuchar", "oir": "escuchar",
     "animar": "animar", "alentar": "animar",
@@ -187,7 +188,8 @@ def archive_event_type(event_type: str) -> str:
 _PRIVATE_ADMIN_COMMANDS = AI_ADMIN_COMMANDS | frozenset({
     "admin", "centro", "nexus", "paneladmin",
     "estado", "status", "sistema", "diagnostico",
-    "fuentes", "saludfuentes", "metricas", "rendimiento",
+    "fuentes", "saludfuentes", "estadoproveedores", "metricas", "rendimiento",
+    "pruebaenvio", "estadocolas", "revisarsala", "aviso",
     "autotest", "laboratorio",
     "advertir", "warn", "advertencias", "warnings",
     "quitaradvertencia", "unwarn", "antispam",
@@ -493,64 +495,8 @@ def build_stella_comeback(kind: str, value: str = "") -> str:
     return random.choice(_STELLA_HUMILIATION_COMEBACKS + _STELLA_JOKE_COMEBACKS)
 
 
-_SILENCE_REQUESTS = frozenset({
-    "no le hables a nadie",
-    "no les hables a nadie",
-    "no hables con nadie",
-    "no respondas a nadie",
-    "no le respondas a nadie",
-    "no contestes a nadie",
-    "no le contestes a nadie",
-    "no interactues con nadie",
-    "no respondas mensajes",
-    "no digas nada",
-    "quedate callada",
-    "quedate en silencio",
-    "mantente en silencio",
-    "guarda silencio",
-    "entra en modo silencio",
-    "entra en silencio",
-    "modo silencio",
-    "silencio global",
-    "activa el silencio global",
-    "activa silencio global",
-    "activar el silencio global",
-    "activar silencio global",
-    "enciende el silencio global",
-    "silencia el chat global",
-    "silencia todos los chats",
-    "silencia todos los chat",
-    "no hables en ningun chat",
-    "no respondas en ningun chat",
-    "no hables en los chats",
-    "callate",
-})
-_RESUME_REQUESTS = frozenset({
-    "ya puedes hablar",
-    "ya puedes volver a hablar",
-    "puedes hablar de nuevo",
-    "puedes volver a hablar",
-    "vuelve a hablar",
-    "habla de nuevo",
-    "habla otra vez",
-    "ya puedes responder",
-    "puedes volver a responder",
-    "vuelve a responder",
-    "sal del silencio",
-    "quita el silencio",
-    "reactiva tus respuestas",
-    "deja el modo silencio",
-    "desactiva el silencio global",
-    "desactiva silencio global",
-    "desactivar el silencio global",
-    "desactivar silencio global",
-    "reactiva el silencio global",
-    "reactiva silencio global",
-    "reactiva el chat global",
-    "reactiva todos los chats",
-    "vuelve a hablar en todos los chats",
-    "ya puedes hablar en todos los chats",
-})
+
+# Global chat silence is controlled only through explicit owner commands.
 
 
 def ship_verdict(score: int, first: str, second: str) -> str:
@@ -1268,13 +1214,15 @@ class StellaBot:
                 normalized = normalized[:-len(suffix)].strip()
         return normalized
 
-    @classmethod
-    def _is_silence_request(cls, value: str) -> bool:
-        return cls._normalize_chat_control_phrase(value) in _SILENCE_REQUESTS
+    @staticmethod
+    def _is_silence_request(value: str) -> bool:
+        """Natural-language messages never toggle global chat silence."""
+        return False
 
-    @classmethod
-    def _is_resume_request(cls, value: str) -> bool:
-        return cls._normalize_chat_control_phrase(value) in _RESUME_REQUESTS
+    @staticmethod
+    def _is_resume_request(value: str) -> bool:
+        """Only !hablarchat and !despertar can restore the global chat."""
+        return False
 
     async def _silence_chat(self, room_id, uid, name, args, message):
         if not self._is_owner(uid):
@@ -1989,17 +1937,12 @@ class StellaBot:
             else command_content
         )
         prefix = next((item for item in prefixes if item and request_text.startswith(item)), None)
-        owner_control_request = self._is_owner(uid) and (
-            self._is_silence_request(request_text)
-            or self._is_resume_request(request_text)
-        )
         addressed = (
             direct_call is not None
             or mentioned
             or replied
             or prefixed_command is not None
             or prefixed_named_call is not None
-            or owner_control_request
         )
         mention_items = self._mention_payload_items(message.get("mentions"))
         mention_shapes = [f"message.mentions=array:{len(mention_items)}"] if mention_items else []
@@ -2048,9 +1991,7 @@ class StellaBot:
                 if prefix:
                     restore_raw = request_text[len(prefix):].strip()
                     restore_command = restore_raw.split(maxsplit=1)[0].casefold() if restore_raw else ""
-                if restore_command in {"hablarchat", "despertar"} or (
-                    not prefix and self._is_resume_request(request_text)
-                ):
+                if restore_command in {"hablarchat", "despertar"}:
                     await self._resume_chat(room_id, uid, name, "", message)
             return
 
@@ -2112,12 +2053,6 @@ class StellaBot:
             # Stella never initiates or joins ordinary room conversations.
             return
 
-        if self._is_silence_request(request_text):
-            if self._is_owner(uid):
-                await self._silence_chat(room_id, uid, name, "", message)
-            else:
-                _audit_admin_operation("global_silence", room_id, False)
-            return
         # A direct call containing only Stella's name (possibly with
         # punctuation or a short greeting) is a presence check, never an AI query.
         normalized_call = re.sub(r"[\s,;:!?¡¿.]+", "", request_text).casefold()
@@ -2464,7 +2399,10 @@ class StellaBot:
             "multimedia": self._multimedia, "imagen": self._image_search,
             "video": self._video_search, "audio": self._audio_search,
             "admin": self._admin_panel, "centro": self._admin_panel,
-            "fuentes": self._sources, "saludfuentes": self._sources, "metricas": self._metrics,
+            "fuentes": self._sources, "saludfuentes": self._sources,
+            "estadoproveedores": self._sources, "metricas": self._metrics,
+            "pruebaenvio": self._test_send, "estadocolas": self._queue_status,
+            "revisarsala": self._review_room, "aviso": self._announce,
             "autotest": self._autotest, "laboratorio": self._autotest,
             "sistema": self._status, "diagnostico": self._status,
             "rendimiento": self._metrics, "nexus": self._admin_panel, "paneladmin": self._admin_panel,
@@ -3144,6 +3082,91 @@ class StellaBot:
             return
         await self._reply(room_id, "FUENTES Y PROVEEDORES\n" + self.ai.status() + "\nInvestigación: DuckDuckGo, Wikipedia, Wikidata, GDELT, OpenAlex, Crossref, arXiv, Europe PMC, NASA, Internet Archive, MusicBrainz y Jamendo.\nMúsica: Internet Archive, Wikimedia Commons, Openverse, ccMixter, Audius y Jamendo. YouTube: búsqueda externa, reproducción oficial fuera de LiveKit.\nMultimedia: Wikimedia Commons e Internet Archive.", message)
 
+    async def _test_send(self, room_id, uid, name, args, message):
+        if not self._is_admin(uid):
+            return
+        _audit_admin_operation("test_send", room_id, True)
+        reply_id = message.get("messageId") or message.get("id")
+        sent_id = await self.platform.send_message(
+            str(room_id),
+            format_stella_text("✅ PRUEBA DE ENVÍO\\nStella pudo publicar este mensaje en la sala actual."),
+            reply_id=str(reply_id) if reply_id else None,
+            return_message_id=True,
+        )
+        if not sent_id:
+            await self._reply(room_id, "No pude confirmar el envío de prueba en esta sala.", message)
+            return
+        _audit_admin_operation("test_send_succeeded", room_id, True)
+
+    async def _queue_status(self, room_id, uid, name, args, message):
+        if not self._is_admin(uid):
+            return
+        try:
+            snapshot = getattr(getattr(self, "voice", None), "diagnostics", {}) or {}
+        except Exception as exc:
+            log.warning("Unable to read voice queue diagnostics (%s).", type(exc).__name__)
+            snapshot = {}
+        dependencies = snapshot.get("dependencies", {}) if isinstance(snapshot, dict) else {}
+        lines = [
+            "📦 ESTADO DE COLAS",
+            f"Salas de voz activas: {int(snapshot.get('active_rooms', 0) or 0)}",
+            f"Salas conectadas: {int(snapshot.get('connected_rooms', 0) or 0)}",
+            f"Salas reconectando: {int(snapshot.get('reconnecting_rooms', 0) or 0)}",
+            f"Pistas en espera: {int(snapshot.get('queued_tracks', 0) or 0)}",
+            f"Mensajes TTS pendientes: {int(snapshot.get('speech_queues', 0) or 0)}",
+            f"Salas con TTS activo: {int(snapshot.get('tts_enabled_rooms', 0) or 0)}",
+            "LiveKit: " + ("disponible" if dependencies.get("livekit_loaded") else "no cargado"),
+            "TTS: " + ("disponible" if dependencies.get("tts_loaded") else "no cargado"),
+        ]
+        await self._reply(room_id, "\\n".join(lines), message)
+
+    async def _review_room(self, room_id, uid, name, args, message):
+        if not self._is_admin(uid):
+            return
+        archive = getattr(self, "room_archive", None)
+        if archive is None:
+            await self._reply(room_id, "El archivo de salas no está disponible en este proceso.", message)
+            return
+        diagnostics = getattr(archive, "diagnostics", {}) or {}
+        try:
+            checker = getattr(archive, "integrity_check", None)
+            result = await checker(str(room_id), sample_limit=100) if callable(checker) else {}
+        except Exception as exc:
+            log.warning("Room review failed (%s).", type(exc).__name__)
+            await self._reply(room_id, "No pude completar la revisión del archivo de esta sala.", message)
+            return
+        result = result if isinstance(result, dict) else {}
+        lines = [
+            "🔎 REVISIÓN DE LA SALA ACTUAL",
+            "Qdrant: " + ("configurado" if diagnostics.get("qdrant_configured") else "no configurado"),
+            "Worker de archivo: " + ("activo" if diagnostics.get("worker_running") else "inactivo"),
+            f"Eventos pendientes: {int(diagnostics.get('pending_events', 0) or 0)}",
+            f"Eventos registrados: {int(result.get('total', 0) or 0)}",
+            f"Eventos revisados: {int(result.get('sampled', 0) or 0)}",
+            f"Mensajes sin ID: {int(result.get('missing_message_ids', 0) or 0)}",
+            f"Eventos sin fecha: {int(result.get('missing_timestamps', 0) or 0)}",
+            f"IDs de mensaje duplicados: {int(result.get('duplicate_message_ids', 0) or 0)}",
+            f"IDs de evento duplicados: {int(result.get('duplicate_event_ids', 0) or 0)}",
+        ]
+        await self._reply(room_id, "\\n".join(lines), message)
+
+    async def _announce(self, room_id, uid, name, args, message):
+        if not self._is_admin(uid):
+            return
+        announcement = str(args or "").strip()
+        if not announcement:
+            await self._reply(room_id, "Uso: !aviso <texto>. El anuncio se publica solo en esta sala.", message)
+            return
+        if len(announcement) > 1400:
+            await self._reply(room_id, "El aviso es demasiado largo; el límite es de 1.400 caracteres.", message)
+            return
+        _audit_admin_operation("room_announcement", room_id, True)
+        await self._reply(
+            room_id,
+            "📢 AVISO DE ADMINISTRACIÓN\\n" + format_stella_text(announcement),
+            message,
+        )
+
     async def _metrics(self, room_id, uid, name, args, message):
         if not self._is_admin(uid):
             await self._reply(room_id, "Solo un administrador puede consultar las métricas.", message)
@@ -3221,10 +3244,9 @@ class StellaBot:
                 and command_suggestion[1] >= 86,
             ),
             (
-                "silencio global",
-                self._is_silence_request("No le hables a nadie")
-                and self._is_silence_request("Stella, no le hables a nadie")
-                and self._is_resume_request("Ya puedes volver a hablar"),
+                "frases naturales no alteran el silencio",
+                not self._is_silence_request("Cállate, Stella")
+                and not self._is_resume_request("Ya puedes volver a hablar"),
             ),
             ("fecha", bool(datetime_text("America/Santiago"))),
             ("perfil de usuario", self.store.get_profile(uid) is not None),
@@ -4210,6 +4232,21 @@ class StellaBot:
                 "🦷 {name} intenta darle un mordisco juguetón a {target}.",
                 "🐺 {name} se acerca y amaga con morder a {target}.",
                 "😼 {name} le lanza a {target} un mordisco de broma.",
+            ),
+            "picar": (
+                "👉 {name} le da un toque juguetón a {target} para llamar su atención.",
+                "😼 {name} pica suavemente a {target} y espera su reacción.",
+                "✨ {name} toca a {target} con un dedo, en tono de broma.",
+            ),
+            "nalguear": (
+                "🍑 {name} le da a {target} una nalgada juguetona, claramente en tono de broma.",
+                "😼 {name} sorprende a {target} con una palmada traviesa y se aparta riendo.",
+                "😂 {name} le da a {target} una nalgada teatral, como parte de una broma.",
+            ),
+            "lamer": (
+                "😛 {name} le da a {target} una lamida juguetona en la mejilla.",
+                "🐾 {name} se acerca y le da a {target} una lamida rápida, en tono de broma.",
+                "😹 {name} sorprende a {target} con una lamida traviesa en la mejilla.",
             ),
             "consolar": (
                 "🤍 {name} se queda junto a {target} y le ofrece apoyo.",
