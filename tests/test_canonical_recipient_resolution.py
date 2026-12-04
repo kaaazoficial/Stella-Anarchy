@@ -261,7 +261,7 @@ def test_native_opaque_string_uid_beats_a_different_visible_at_label():
 
 
 def test_author_display_name_is_safe_but_raw_name_remains_available_for_storage():
-    raw_name = f"Name{chr(96)}*_[C]\\nOther"
+    raw_name = f"Name{chr(96)}*_[C]{chr(10)}Other"
     message = {
         "author": {"uid": "sender-uid", "nickname": raw_name},
     }
