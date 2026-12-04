@@ -244,49 +244,44 @@ def test_anarchy_string_uid_mention_arrays_are_resolved_and_named_from_store():
     })
 
 
-def test_visible_at_mention_resolves_only_one_exact_registered_nickname():
+
+def test_native_anarchy_mention_uid_resolves_target_without_name_lookup():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "target-uid", "nickname": "Destino"}]
-        if value == "Destino" else []
+    b.store.find_user_by_normalized_nickname = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("must not search nickname")
     )
     message = {
         "content": "!besar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
+        "mentions": [{"uid": "target-uid", "nickname": "Destino"}],
     }
-
     assert b._mentioned_user(message) == ("target-uid", "Destino")
 
 
-def test_empty_structured_mentions_do_not_disable_exact_cached_nickname_resolution():
+def test_visible_at_name_without_native_uid_is_not_resolved():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "target-uid", "nickname": "Destino"}]
-        if value == "Destino" else []
-    )
+    b.store.find_user_by_normalized_nickname = lambda *_args: [
+        {"uid": "target-uid", "nickname": "Destino"}
+    ]
     message = {
         "content": "!acariciar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
         "mentions": [],
     }
+    assert b._mentioned_user(message) is None
 
-    assert b._mentioned_user(message) == ("target-uid", "Destino")
 
-
-def test_unusable_structured_mentions_do_not_disable_exact_cached_nickname_resolution():
+def test_malformed_mention_metadata_does_not_guess_uid_from_visible_name():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "target-uid", "nickname": "Destino"}]
-        if value == "Destino" else []
-    )
+    b.store.find_user_by_normalized_nickname = lambda *_args: [
+        {"uid": "target-uid", "nickname": "Destino"}
+    ]
     message = {
         "content": "!acariciar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
         "mentions": [{"nickname": "Destino"}],
     }
-
-    assert b._mentioned_user(message) == ("target-uid", "Destino")
-
+    assert b._mentioned_user(message) is None
 
 def test_invalid_zero_numeric_mention_uid_is_rejected():
     b = bot()
@@ -295,34 +290,29 @@ def test_invalid_zero_numeric_mention_uid_is_rejected():
     }, "sender-uid") == []
 
 
-def test_visible_at_mention_rejects_ambiguous_registered_nicknames():
+
+def test_ambiguous_or_known_visible_name_without_native_uid_is_not_resolved():
     b = bot()
     b.store.find_user_by_normalized_nickname = lambda _value: [
         {"uid": "target-1", "nickname": "Destino"},
         {"uid": "target-2", "nickname": "Destino"},
     ]
-
     assert b._mentioned_user({
         "content": "!besar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
     }) is None
 
 
-def test_social_interaction_with_exact_visible_mention_keeps_consent_prompt():
+def test_native_mention_uid_keeps_consent_prompt():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "target-uid", "nickname": "Destino"}]
-        if value == "Destino" else []
-    )
     message = {
         "content": "!besar @Destino",
         "messageId": "source-message",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
+        "mentions": [{"uid": "target-uid", "nickname": "Destino"}],
         "_stella_social_action": "beso",
     }
-
     asyncio.run(b._social_action("r", "sender-uid", "Emisor", "@Destino", message))
-
     assert len(b.platform.sent) == 1
     assert "quiere realizar la interacción" in b.platform.sent[0][1]
     session = b._social_interactions[("r", "sent-1")]
@@ -330,42 +320,33 @@ def test_social_interaction_with_exact_visible_mention_keeps_consent_prompt():
     assert session["target_name"] == "Destino"
 
 
-def test_sinner_can_use_exact_visible_mention_without_consent_prompt():
+def test_owner_can_use_native_mention_without_consent_prompt():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "target-uid", "nickname": "Destino"}]
-        if value == "Destino" else []
-    )
     message = {
         "content": "!besar @Destino",
         "messageId": "source-message",
         "author": {"uid": "owner", "nickname": "SINNER"},
+        "mentions": [{"uid": "target-uid", "nickname": "Destino"}],
         "_stella_social_action": "beso",
     }
-
     asyncio.run(b._social_action("r", "owner", "SINNER", "@Destino", message))
-
     assert len(b.platform.sent) == 1
     assert "quiere realizar la interacción" not in b.platform.sent[0][1]
     assert b.platform.sent_options[0]["buttons"] is None
 
 
-def test_ship_resolves_exact_visible_at_mentions_from_room_accounts():
+def test_ship_uses_native_mention_uid_for_target():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "target-uid", "nickname": "Destino"}]
-        if value == "Destino" else []
-    )
-
     asyncio.run(b._ship(
         "r", "sender-uid", "Emisor", "Yo + @Destino",
-        {"content": "!ship Yo + @Destino"},
+        {
+            "content": "!ship Yo + @Destino",
+            "mentions": [{"uid": "target-uid", "nickname": "Destino"}],
+        },
     ))
-
     assert len(b.platform.sent) == 1
     assert "Emisor" in b.platform.sent[0][1]
     assert "Destino" in b.platform.sent[0][1]
-
 
 def test_author_resolution_accepts_sender_user_id_and_flattened_events():
     b = bot()
@@ -401,70 +382,47 @@ def test_author_resolution_accepts_sender_user_id_and_flattened_events():
 
 
 
-def test_visible_mention_resolves_multiword_nickname_with_format_controls():
-    b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "jose-uid", "nickname": "Jose Antonio"}]
-        if value == "Jose Antonio" else []
-    )
 
+def test_native_mention_uid_is_used_even_with_format_controls_in_text():
+    b = bot()
     target = b._mentioned_user({
         "content": "!beso \u200e@Jose Antonio\u200f",
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
+        "mentions": [{"uid": "jose-uid", "nickname": "Jose Antonio"}],
     })
-
     assert target == ("jose-uid", "Jose Antonio")
 
 
-def test_visible_mention_parser_resolves_multiple_multiword_targets():
-    b = bot()
-    records = {
-        "Jose Antonio": [{"uid": "jose-uid", "nickname": "Jose Antonio"}],
-        "Maria Sol": [{"uid": "maria-uid", "nickname": "Maria Sol"}],
-    }
-    b.store.find_user_by_normalized_nickname = lambda value: records.get(value, [])
-
-    targets = b._resolve_visible_mentions_in_text(
-        "!ship @Jose Antonio + @Maria Sol",
-        "sender-uid",
-    )
-
-    assert targets == [
-        {"uid": "jose-uid", "name": "Jose Antonio"},
-        {"uid": "maria-uid", "name": "Maria Sol"},
-    ]
-
-
-def test_visible_mention_parser_does_not_match_email_addresses():
+def test_multiple_visible_names_without_native_uid_are_not_resolved():
     b = bot()
     b.store.find_user_by_normalized_nickname = lambda _value: [
-        {"uid": "target-uid", "nickname": "persona"}
+        {"uid": "jose-uid", "nickname": "Jose Antonio"},
+        {"uid": "maria-uid", "nickname": "Maria Sol"},
     ]
-
-    assert b._resolve_visible_mentions_in_text(
-        "contacto persona@example.com",
-        "sender-uid",
-    ) == []
+    assert b._mention_targets({
+        "content": "!ship @Jose Antonio + @Maria Sol",
+    }, "sender-uid") == []
 
 
-def test_mention_users_resolves_visible_multiword_target_without_structured_metadata():
+def test_email_address_is_not_treated_as_a_native_mention_uid():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "jose-uid", "nickname": "Jose Antonio"}]
-        if value == "Jose Antonio" else []
-    )
+    assert b._mention_targets({
+        "content": "contacto persona@example.com",
+        "mentions": [],
+    }, "sender-uid") == []
 
+
+def test_mention_users_uses_native_uid_instead_of_nickname_lookup():
+    b = bot()
+    message = {
+        "content": "!mencionar @Jose Antonio ven a ver esto",
+        "mentions": [{"uid": "jose-uid", "nickname": "Jose Antonio"}],
+    }
     asyncio.run(b._mention_users(
-        "r",
-        "sender-uid",
-        "SINNER",
-        "@Jose Antonio ven a ver esto",
-        {"content": "!mencionar @Jose Antonio ven a ver esto"},
+        "r", "sender-uid", "SINNER", "@Jose Antonio ven a ver esto", message
     ))
-
     assert len(b.platform.sent) == 1
     assert "@Jose Antonio" in b.platform.sent[0][1]
-
 
 def test_event_level_user_mentions_alias_is_forwarded_to_stella_detection(monkeypatch):
     import stella.bot as bot_module
@@ -1152,26 +1110,20 @@ def test_unverified_textual_target_does_not_override_verified_replied_author():
     assert "OtraPersona" not in session["target_name"]
 
 
-def test_native_mention_metadata_does_not_override_verified_reply_author():
+
+def test_native_mention_uid_takes_priority_over_reply_author():
     b = bot()
     b._social_interactions = {}
     message = {
         "_stella_social_action": "beso",
         "messageId": "source-message",
-        "_stella_reply_target": {
-            "uid": "reply-uid",
-            "name": "Persona del reply",
-        },
-        "mentions": [{"uid": "ignored-mention-uid", "nickname": "OtraPersona"}],
+        "_stella_reply_target": {"uid": "reply-uid", "name": "Persona del reply"},
+        "mentions": [{"uid": "mentioned-uid", "nickname": "OtraPersona"}],
     }
-
-    asyncio.run(b._social_action(
-        "r", "sender-uid", "Persona", "", message
-    ))
-
+    asyncio.run(b._social_action("r", "sender-uid", "Persona", "", message))
     session = b._social_interactions[("r", "sent-1")]
-    assert session["target_uid"] == "reply-uid"
-    assert session["target_name"] == "Persona del reply"
+    assert session["target_uid"] == "mentioned-uid"
+    assert session["target_name"] == "OtraPersona"
 
 def test_affinity_and_duel_can_use_the_replied_to_author():
     b = bot()
@@ -1806,20 +1758,20 @@ def test_mentioned_user_uses_native_uid_without_profile_lookup():
         content="!acariciar @Jose Antonio",
     ) == ("native-target-uid", "José Antonio")
 
-def test_native_mention_uid_is_not_replaced_by_a_different_registered_profile():
+
+def test_native_mention_uid_remains_authoritative_over_visible_name():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "registered-uid", "nickname": "Destino"}]
-        if value == "Destino" else []
-    )
+    b.store.find_user_by_normalized_nickname = lambda _value: [
+        {"uid": "registered-uid", "nickname": "Destino"}
+    ]
     message = {
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
         "_stella_command": "beso",
         "mentions": [{"uid": "native-uid", "nickname": "OtraPersona"}],
     }
-
-    assert b._mentioned_user(message, content="!beso @Destino") is None
-
+    assert b._mentioned_user(message, content="!beso @Destino") == (
+        "native-uid", "OtraPersona"
+    )
 
 def test_mention_command_includes_the_verified_reply_target_without_reply_wrapper():
     b = bot()
@@ -1953,9 +1905,9 @@ def test_unresolved_reply_social_action_does_not_ask_for_visible_at_mention():
     assert "mensaje original" in b.platform.sent[0][1]
 
 
-def test_reply_target_is_resolved_from_reply_event_without_cache_or_render_read_api():
-    b = bot()
 
+def test_reply_target_is_resolved_from_reply_event_without_duplicate_cache():
+    b = bot()
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "room-1",
@@ -1969,17 +1921,11 @@ def test_reply_target_is_resolved_from_reply_event_without_cache_or_render_read_
             "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         },
     }))
-
-    assert hasattr(b, "_reply_author_cache")
+    assert not hasattr(b, "_reply_author_cache")
     assert b.platform.read_requests == []
     assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
 
-
-@pytest.mark.parametrize(
-    "reply_field",
-    ["reply", "parentMessage", "replyContext", "messageReply", "referenceMessage"],
-)
 def test_reply_author_in_outer_webhook_envelope_is_resolved_without_lookup(reply_field):
     b = bot()
     event = {
@@ -2003,53 +1949,39 @@ def test_reply_author_in_outer_webhook_envelope_is_resolved_without_lookup(reply
     assert "Uso:" not in b.platform.sent[-1][1]
 
 
-def test_native_mention_uid_cannot_fill_an_unregistered_visible_name():
-    b = bot()
-    b.store.get_profile = lambda _uid: None
-    message = {
-        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
-        "mentions": [{"uid": "actual-uid"}],
-    }
 
-    target = b._mentioned_user(
-        {**message, "_stella_command": "roast"},
-        content="!roast @𐙚 nombre decorado",
-    )
-    assert target is not None
-    assert target[0] == "actual-uid"
-
-
-def test_structured_mention_with_a_different_known_nickname_is_not_selected():
+def test_native_mention_uid_is_used_even_if_visible_label_differs():
     b = bot()
     message = {
-        "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
-        "mentions": [{"uid": "actual-uid", "nickname": "OtraPersona"}],
+        "author": {"uid": "sender-uid", "nickname": "Remitente"},
+        "mentions": [{"uid": "native-uid", "nickname": "Native Name"}],
+        "content": "!acariciar @Unregistered Name",
     }
-
-    assert b._mentioned_user(
-        message,
-        content="!roast @NombreDistinto",
-    ) is None
+    assert b._mentioned_user(message) == ("native-uid", "Native Name")
 
 
-def test_reply_target_wins_over_incidental_mentions_for_mencionar():
+def test_structured_mention_uid_is_the_target_even_when_label_differs():
+    b = bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "mentions": [{"uid": "native-uid", "nickname": "Native Name"}],
+        "content": "!acariciar @Different Name",
+    }
+    assert b._mentioned_user(message) == ("native-uid", "Native Name")
+
+def test_native_mention_uid_takes_priority_over_reply_target_for_mencionar():
     b = bot()
     message = {
         "messageId": "command-message",
         "content": "!mencionar",
         "author": {"uid": "sender-uid", "nickname": "Sender"},
         "_stella_reply_target": {"uid": "quoted-uid", "name": "Quoted Author"},
-        "mentions": [{"uid": "incidental-uid", "nickname": "Incidental"}],
+        "mentions": [{"uid": "mentioned-uid", "nickname": "Mentioned"}],
     }
-
-    asyncio.run(b._mention_users(
-        "room-1", "sender-uid", "Sender", "", message
-    ))
-
+    asyncio.run(b._mention_users("room-1", "sender-uid", "Sender", "", message))
     assert len(b.platform.sent) == 1
-    assert "@Quoted Author" in b.platform.sent[0][1]
-    assert "@Incidental" not in b.platform.sent[0][1]
-
+    assert "@Mentioned" in b.platform.sent[0][1]
+    assert "@Quoted Author" not in b.platform.sent[0][1]
 
 def test_webhook_cannot_inject_internal_reply_target_uid():
     b = bot()
@@ -2128,94 +2060,50 @@ def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
     ) is None
 
 
-def test_reply_target_cache_is_filled_by_incoming_message_event():
+
+def test_reply_target_resolution_does_not_create_a_second_author_cache():
     b = bot()
-    asyncio.run(b.handle_event({
-        "type": "message",
-        "threadId": "room-1",
-        "message": {
-            "messageId": "incoming-90210",
-            "content": "Hola, ¿cómo estás?",
-            "author": {"uid": "quoted-uid", "nickname": "Miwa"},
-        },
-    }))
-
-    assert b._reply_author_cache[("room-1", "incoming-90210")][1:] == (
-        "quoted-uid", "Miwa"
-    )
-
-    target = asyncio.run(b._resolve_reply_target(
-        "room-1",
-        {"replyMessageId": "incoming-90210"},
-        "sender-uid",
-    ))
-    assert target == {"uid": "quoted-uid", "name": "Miwa"}
+    assert not hasattr(b, "_reply_author_cache")
+    assert not hasattr(b, "_remember_reply_author")
 
 
-def test_reply_target_cache_keeps_archive_identity_when_author_uses_anarchy_alias_fields():
+def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
     b = bot()
-    b._reply_author_cache = {}
-
-    asyncio.run(b.handle_event({
-        "type": "message",
-        "threadId": "room-alias-fields",
-        "message": {
-            "messageId": "quoted-alias-message",
-            "content": "Mensaje original",
-            "author": {
-                "userId": "quoted-user-id",
-                "displayName": "Nombre visible",
-            },
-        },
-    }))
-
-    assert b._reply_author_cache[("room-alias-fields", "quoted-alias-message")][1:] == (
-        "quoted-user-id", "Nombre visible"
-    )
     target = asyncio.run(b._resolve_reply_target(
         "room-alias-fields",
-        {"replyMessageId": "quoted-alias-message"},
+        {
+            "replyMessage": {
+                "author": {
+                    "userId": "quoted-user-id",
+                    "displayName": "Nombre visible",
+                }
+            }
+        },
         "sender-uid",
     ))
     assert target == {"uid": "quoted-user-id", "name": "Nombre visible"}
+    assert not hasattr(b, "_reply_author_cache")
 
 
-def test_reply_target_cache_uses_message_id_from_nested_webhook_envelope():
+def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     b = bot()
-    b._reply_author_cache = {}
-
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "room-1",
-        "data": {
-            "result": {
-                "messageId": "quoted-message-90210",
-                "message": {
-                    "content": "Mensaje original",
-                    "author": {"uid": "quoted-uid", "nickname": "Persona citada"},
-                },
-            }
+        "replyMessage": {
+            "messageId": "quoted-message-90210",
+            "author": {"uid": "quoted-uid", "nickname": "Persona citada"},
+        },
+        "message": {
+            "messageId": "command-message-id",
+            "content": "!acariciar",
+            "author": {"uid": "sender-uid", "nickname": "Remitente"},
         },
     }))
+    assert b.platform.sent
+    assert "Uso:" not in b.platform.sent[-1][1]
+    assert not hasattr(b, "_reply_author_cache")
 
-    target = asyncio.run(b._resolve_reply_target(
-        "room-1", {"replyMessageId": "quoted-message-90210"}, "sender-uid"
-    ))
-
-    assert target == {"uid": "quoted-uid", "name": "Persona citada"}
-    cached = b._reply_author_cache[("room-1", "quoted-message-90210")]
-    assert cached[1:] == ("quoted-uid", "Persona citada")
-
-
-@pytest.mark.parametrize(
-    ("native_mentions", "expected_uid"),
-    [
-        ([{"uid": "native-target-uid", "nickname": "Quimera"}], "native-target-uid"),
-        ([{"user": {"userId": "nested-target-uid", "displayName": "Quimera"}}], "nested-target-uid"),
-        (["123456789"], "123456789"),
-    ],
-    ids=["native-object", "nested-user-object", "scalar-native-uid"],
-)
 def test_social_command_end_to_end_uses_verified_anarchy_mention_uid(
     native_mentions, expected_uid
 ):
@@ -2266,43 +2154,24 @@ def test_message_and_reply_ids_never_become_social_command_recipient_uids():
     ) is None
 
 
-def test_social_command_resolves_profile_verified_opaque_string_mention_uid():
+
+def test_social_command_uses_opaque_string_uid_without_profile_lookup():
     b = bot()
-    b.store.get_profile = lambda uid: (
-        {"uid": uid, "nickname": "Destino"}
-        if uid == "opaque-target-uid" else None
+    b.store.get_profile = lambda _uid: (_ for _ in ()).throw(
+        AssertionError("profile lookup must not be needed")
     )
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Remitente"},
+        "mentions": ["opaque-target-uid"],
+    }
+    assert b._mentioned_user(message) == ("opaque-target-uid", "usuario")
 
-    asyncio.run(b.handle_event({
-        "type": "message",
-        "threadId": "opaque-mention-contract-room",
-        "message": {
-            "messageId": "opaque-mention-command",
-            "content": "!acariciar @Destino",
-            "author": {"uid": "sender-uid", "nickname": "Remitente"},
-            "mentions": ["opaque-target-uid"],
-        },
-    }))
-
-    assert len(b.platform.sent) == 1
-    assert "Uso:" not in b.platform.sent[0][1]
-    assert "@Destino" in b.platform.sent[0][1]
-
-
-def test_unverified_opaque_string_mention_is_not_treated_as_account_uid():
+def test_opaque_string_inside_native_mentions_is_used_as_the_account_uid():
     b = bot()
     b.store.get_profile = lambda _uid: None
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Remitente"},
+        "mentions": ["opaque-target-uid"],
+    }
+    assert b._mentioned_user(message) == ("opaque-target-uid", "usuario")
 
-    asyncio.run(b.handle_event({
-        "type": "message",
-        "threadId": "unverified-mention-contract-room",
-        "message": {
-            "messageId": "unverified-mention-command",
-            "content": "!acariciar @Destino",
-            "author": {"uid": "sender-uid", "nickname": "Remitente"},
-            "mentions": ["not-a-verified-account"],
-        },
-    }))
-
-    assert len(b.platform.sent) == 1
-    assert "Uso: !acariciar" in b.platform.sent[0][1]
