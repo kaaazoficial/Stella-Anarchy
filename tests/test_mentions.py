@@ -107,13 +107,21 @@ def test_multiple_native_mentions_keep_anarchy_order_for_ship():
     ]
 
 
-def test_scalar_native_uid_entries_are_read_directly_from_mentions():
+def test_opaque_scalar_uid_is_only_read_from_anarchy_user_id_list():
     assert mentions.structured_targets({
-        "mentions": ["opaque-target-uid", 12345, "opaque-target-uid"],
+        "mentions": {
+            "users": ["opaque-target-uid", "opaque-target-uid", "12345"],
+        }
     }) == [
         {"uid": "opaque-target-uid", "name": "usuario"},
         {"uid": "12345", "name": "usuario"},
     ]
+
+
+def test_plain_string_inside_mentions_is_not_an_account_uid():
+    assert mentions.structured_targets({
+        "mentions": ["Stella", "Nombre visible"],
+    }) == []
 
 
 def test_native_mention_resolution_does_not_query_profile_store():
