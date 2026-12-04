@@ -339,7 +339,8 @@ def test_anarchy_mention_parser_excludes_sender_and_stella():
     assert not bot._is_stella_mentioned({"content": "@Stella"})
 
 
-def test_native_mention_uid_requires_a_visible_at_label_in_command():
+
+def test_native_mention_uid_does_not_require_visible_at_label_in_command():
     bot = _mention_test_bot()
     message = {
         "author": {"uid": "sender-uid"},
@@ -349,12 +350,9 @@ def test_native_mention_uid_requires_a_visible_at_label_in_command():
             {"uid": "account-2", "nickname": "Second"},
         ],
     }
-
-    assert bot._mentioned_user(message, content="!acariciar @Second") == (
-        "account-2", "Second"
+    assert bot._mentioned_user(message, content="!acariciar") == (
+        "account-1", "First"
     )
-    assert bot._mentioned_user(message, content="!acariciar") is None
-
 
 def test_nickname_lookup_requires_exact_complete_match(tmp_path: Path):
     store = Store(tmp_path / "mention-exact.sqlite3")
