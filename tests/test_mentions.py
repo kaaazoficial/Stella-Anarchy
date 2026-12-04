@@ -225,8 +225,9 @@ def test_scalar_display_label_is_not_mistaken_for_native_uid():
 
 
 def test_identity_from_object_sanitizes_markdown_in_display_name():
+    raw_name = f"Name{chr(96)}*_[C]\\nOther"
     result = mentions.identity_from_object({
         "uid": "target-uid",
-        "nickname": "Name\\u0060*_[C]\\nOther",
+        "nickname": raw_name,
     })
     assert result == {"uid": "target-uid", "name": "Nameˋ＊＿［C］ Other"}
