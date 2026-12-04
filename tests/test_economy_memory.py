@@ -134,3 +134,34 @@ def test_economy_semantic_embedding_falls_back_to_other_google_key(monkeypatch):
     assert client.keys == ["invalid-dedicated", "valid-google"]
     assert memory.gemini_key == "valid-google"
     memory.close()
+
+
+def test_qdrant_restores_custom_profile_title_and_unlock(tmp_path, monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_EMBEDDING_API_KEY", raising=False)
+
+    source = Store(tmp_path / "title-source.sqlite3")
+    source.initialize()
+    source.touch_user("member-title", "Miembro")
+    assert source.grant_points("member-title", "Miembro", 1_100_000) == ("ok", 1_100_000)
+    assert source.purchase_custom_title("member-title", 1_000_000)[0] == "ok"
+    assert source.set_custom_title("member-title", "Viajera astral") == ("ok", "Viajera astral")
+
+    client = FakeQdrantClient()
+    memory = QdrantEconomyMemory(client=client)
+    assert memory.restore_or_bootstrap(source)["mode"] == "bootstrap"
+
+    restored = Store(tmp_path / "title-restored.sqlite3")
+    restored.initialize()
+    second = QdrantEconomyMemory(client=client)
+    assert second.restore_or_bootstrap(restored)["mode"] == "restored"
+    profile = restored.get_profile("member-title")
+    assert profile["custom_title_unlocked"] == 1
+    assert profile["custom_title"] == "Viajera astral"
+    assert restored.points_balance("member-title") == 100_000
+
+    memory.close()
+    second.close()
