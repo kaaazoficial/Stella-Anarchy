@@ -293,7 +293,7 @@ def test_owner_grant_resolves_formatted_at_label_from_command_args(tmp_path):
 
     assert store.points_balance("member-uid") == 10000
     assert store.points_ranking()[0]["points"] == 10000
-    assert "UsuarioDestino_123" in bot.replies[-1]
+    assert "UsuarioDestino＿123" in bot.replies[-1]
 
 
 def test_owner_can_grant_points_to_self(tmp_path):
