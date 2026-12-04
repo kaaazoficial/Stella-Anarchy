@@ -1394,7 +1394,8 @@ class StellaBot:
                 continue
             # Match Katheryne's @word fallback for a typed visible label. Native
             # mention metadata remains authoritative and supports display names.
-            label = label.split(maxsplit=1)[0].strip(" \\t\\r\\n.,;:!?¡¿()[]{}")
+            # Keep full labels: Anarchy display nicknames may contain spaces.
+            label = label.strip(" \\t\\r\\n.,;:!?¡¿()[]{}")
             if not label:
                 continue
             try:
