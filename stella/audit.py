@@ -111,8 +111,8 @@ def _log_chat_message(event: str, fields: dict[str, Any]) -> None:
     if event == "chat.message.out":
         author = "Stella"
     else:
-        # Display names make the transcript useful; private account IDs are
-        # deliberately never included in these log lines.
+        # Display names keep transcripts readable; the exact account UID is
+        # included separately below for operational message tracing.
         author = _one_line(
             fields.get("actor_name") or fields.get("nickname") or "Usuario",
             limit=80,
@@ -137,7 +137,30 @@ def _log_chat_message(event: str, fields: dict[str, Any]) -> None:
         "chat.message.out": "[CHAT OUT]",
         "chat.message.edited": "[CHAT EDIT]",
     }.get(event, "[CHAT]")
-    log.info("%s | %s | %s: %s", prefix, room, author, content)
+    # Render operational identifiers beside the transcript. These are
+    # account/message references (not credentials) and let maintainers trace
+    # a reply from its webhook to the archived author without guessing.
+    identity_parts: list[str] = []
+    identity_values = (
+        ("uid", fields.get("actor_uid") or fields.get("uid")),
+        ("message_id", fields.get("message_id") or fields.get("messageid")),
+        (
+            "reply_to",
+            fields.get("reply_message_id")
+            or fields.get("reply_to_message_id")
+            or fields.get("reply_id")
+            or fields.get("replymessageid")
+            or fields.get("replytomessageid"),
+        ),
+    )
+    for label, value in identity_values:
+        safe_value = _one_line(value, limit=160)
+        if safe_value:
+            identity_parts.append(f"{label}={safe_value}")
+    identity_suffix = f" | {' | '.join(identity_parts)}" if identity_parts else ""
+    # Keep the established transcript shape (author: message) intact; append
+    # searchable operational identifiers after the message text.
+    log.info("%s | %s | %s: %s%s", prefix, room, author, content, identity_suffix)
 
 def audit_event(event: str, **fields: Any) -> None:
     """Log chat transcripts and structured operational events with secrets redacted."""

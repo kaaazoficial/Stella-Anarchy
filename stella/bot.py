@@ -1536,6 +1536,13 @@ class StellaBot:
                     "reply_author" if reply_fallback else "no_uid"
                 ),
                 target_count=len(resolved_targets),
+                # Keep exact IDs for diagnosis; the raw mention payload itself
+                # remains private and is never written to the logs.
+                resolved_target_uids=[target["uid"] for target in resolved_targets],
+                message_reference=str(
+                    message.get("messageId") or message.get("message_id")
+                    or message.get("id") or ""
+                )[:160] or None,
                 visible_label_count=min(20, visible_label_count),
                 mention_raw_entry_count=min(20, raw_count),
                 mention_raw_entry_keys=raw_keys[:800],
@@ -1958,11 +1965,7 @@ class StellaBot:
             author_level=author.get("level"),
             content=content,
             mentions=message.get("mentions") or [],
-            reply_message_id=(
-                message.get("replyMessageId")
-                or message.get("replyToMessageId")
-                or message.get("reply_to_message_id")
-            ),
+            reply_message_id=archive_reply_id,
             trigger=event.get("trigger"),
             command=event.get("command"),
             event_id=event.get("eventId"),
@@ -2691,6 +2694,12 @@ class StellaBot:
                 source="webhook_reply_author",
                 lookup_attempted=False,
                 embedded_author_present=True,
+                resolved_target_uid=embedded["uid"],
+                reply_message_reference=reply_ids[0] if reply_ids else None,
+                message_reference=str(
+                    message.get("messageId") or message.get("message_id")
+                    or message.get("id") or ""
+                )[:160] or None,
             )
             return embedded
 
@@ -2730,6 +2739,12 @@ class StellaBot:
                         source="room_archive",
                         lookup_attempted=True,
                         embedded_author_present=bool(embedded),
+                        resolved_target_uid=target["uid"],
+                        reply_message_reference=reply_id,
+                        message_reference=str(
+                            message.get("messageId") or message.get("message_id")
+                            or message.get("id") or ""
+                        )[:160] or None,
                     )
                     return target
 
@@ -2746,6 +2761,11 @@ class StellaBot:
                 ),
                 lookup_attempted=bool(reply_ids and callable(find_message)),
                 embedded_author_present=bool(embedded),
+                reply_message_reference=reply_ids[0] if reply_ids else None,
+                message_reference=str(
+                    message.get("messageId") or message.get("message_id")
+                    or message.get("id") or ""
+                )[:160] or None,
             )
         return None
 

@@ -1673,7 +1673,8 @@ def test_recipient_audit_includes_safe_raw_mention_shape(monkeypatch):
     assert resolutions[0]["mention_raw_entry_count"] == 1
     assert "account" in resolutions[0]["mention_raw_entry_keys"]
     assert resolutions[0]["mention_raw_entry_types"] == "dict"
-    assert "native-quimera-uid" not in str(resolutions[0])
+    assert resolutions[0]["resolved_target_uids"] == ["native-quimera-uid"]
+    assert resolutions[0]["message_reference"] == "command-message"
 
 
 def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():
