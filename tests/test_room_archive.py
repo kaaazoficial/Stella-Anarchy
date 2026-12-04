@@ -346,7 +346,7 @@ def test_archive_search_filters_by_content_user_and_timestamp(monkeypatch):
         start = 1795680000000
         end = 1795687200000
         found = await archive.search_room_events(
-            "room-1", "reglas", actor_uid="uid-a",
+            "room-1", "reglas", actor_name="Aurora",
             start_ms=start, end_ms=end, limit=10,
         )
         assert len(found) == 1
@@ -356,6 +356,7 @@ def test_archive_search_filters_by_content_user_and_timestamp(monkeypatch):
             if call[0] == "POST" and call[1].endswith("/points/scroll")
         )
         assert request["order_by"]["direction"] == "desc"
+        assert {"key": "actor_name", "match": {"text": "Aurora"}} in request["filter"]["must"]
         assert not any(item.get("key") == "actor_uid" for item in request["filter"]["must"])
         assert {"key": "content", "match": {"text": "reglas"}} in request["filter"]["must"]
         assert any(item.get("key") == "occurred_at_ms" for item in request["filter"]["must"])
