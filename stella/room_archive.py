@@ -76,6 +76,38 @@ def _safe_snapshot(value: Any, *, depth: int = 0) -> Any:
     return _safe_text(str(value)[:2000])
 
 
+_IDENTITY_METADATA_KEYS = re.compile(
+    r"(?i)^(?:uid|user_?id|author_?uid|author_?id|actor_?uid|actor_?id|"
+    r"sender_?uid|sender_?id|member_?uid|account_?uid|bot_?id|"
+    r"mentioned_?users?|mention_?users?|mentions)$"
+)
+_IDENTITY_OBJECT_KEYS = {
+    "author", "sender", "user", "member", "account", "participant",
+    "actor", "mentions", "mentionedusers", "mentioned_users",
+}
+
+
+def _archive_metadata_without_identity(value: Any, *, depth: int = 0) -> Any:
+    """Keep operational webhook metadata without persisting account identity."""
+    if depth > 12:
+        return "[MAX_DEPTH]"
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for key, item in value.items():
+            name = str(key)
+            normalized = re.sub(r"[^a-z0-9_]", "", name.casefold())
+            if _IDENTITY_METADATA_KEYS.fullmatch(name) or normalized in _IDENTITY_OBJECT_KEYS:
+                continue
+            cleaned[name] = _archive_metadata_without_identity(item, depth=depth + 1)
+        return cleaned
+    if isinstance(value, list):
+        return [
+            _archive_metadata_without_identity(item, depth=depth + 1)
+            for item in value[:500]
+        ]
+    return _safe_snapshot(value, depth=depth)
+
+
 def _to_epoch_ms(value: Any, fallback_ms: int) -> int:
     if value is None or value == "":
         return fallback_ms
@@ -387,7 +419,7 @@ class RoomArchive:
         event_ms = _to_epoch_ms(event_time, int(time.time() * 1000))
         if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
             return True
-        safe_metadata = _safe_snapshot(metadata or {})
+        safe_metadata = _archive_metadata_without_identity(metadata or {})
         if not isinstance(safe_metadata, dict):
             safe_metadata = {"snapshot": safe_metadata}
         safe_content = _safe_text(content) if content is not None else None
@@ -395,7 +427,9 @@ class RoomArchive:
         if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
             return True
         safe_source_id = str(source_event_id or "").strip()[:160]
-        safe_actor_uid = str(actor_uid or "").strip()[:160]
+        # The room archive is not an identity store. Keep the display label
+        # only when useful for human-readable history; never persist account UIDs.
+        safe_actor_uid = ""
         safe_actor_name = _safe_text(str(actor_name or ""))[:120]
         safe_message_id = str(message_id or "").strip()[:160]
         safe_reply_id = str(reply_to_message_id or "").strip()[:160]
@@ -411,7 +445,7 @@ class RoomArchive:
             "event_type": kind,
             "event_time": event_time,
             "source_event_id": safe_source_id or None,
-            "actor_uid": safe_actor_uid or None,
+            "actor_uid": None,
             "actor_name": safe_actor_name or None,
             "message_id": safe_message_id or None,
             "reply_to_message_id": safe_reply_id or None,
@@ -557,6 +591,17 @@ class RoomArchive:
                 )
                 if created_index.status_code not in {200, 201, 409}:
                     created_index.raise_for_status()
+            # One-time migration: remove identity-bearing payload fields from
+            # historical archive points. This collection must not be a UID index.
+            scrubbed = await client.post(
+                f"{self._collection_url()}/points/payload?wait=true",
+                headers=self._headers(),
+                json={
+                    "keys": ["actor_uid", "metadata"],
+                    "filter": {},
+                },
+            )
+            scrubbed.raise_for_status()
             self.ready = True
 
     @staticmethod
@@ -615,7 +660,7 @@ class RoomArchive:
         if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
             return True
 
-        safe_metadata = _safe_snapshot(metadata or {})
+        safe_metadata = _archive_metadata_without_identity(metadata or {})
         if not isinstance(safe_metadata, dict):
             safe_metadata = {"snapshot": safe_metadata}
         safe_content = _safe_text(content) if content is not None else None
@@ -661,7 +706,7 @@ class RoomArchive:
             "recorded_at_ms": received_ms,
             "order_key": order_key,
             "source_event_id": str(source_event_id or "")[:160],
-            "actor_uid": str(actor_uid or "")[:160],
+            "actor_uid": "",
             "actor_name": _safe_text(str(actor_name or ""))[:120],
             "message_id": str(message_id or "")[:160],
             "reply_to_message_id": str(reply_to_message_id or "")[:160],
@@ -693,7 +738,7 @@ class RoomArchive:
                     response.raise_for_status()
                     self._remember_context_event({
                         "room_id": room, "event_type": kind, "event_time": event_time,
-                        "actor_uid": actor_uid, "actor_name": actor_name,
+                        "actor_uid": None, "actor_name": actor_name,
                         "message_id": message_id, "reply_to_message_id": reply_to_message_id,
                         "content": safe_content,
                     })
