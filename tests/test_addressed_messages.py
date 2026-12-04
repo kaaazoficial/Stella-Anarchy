@@ -2058,16 +2058,6 @@ def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     assert not hasattr(b, "_reply_author_cache")
 
 @pytest.mark.parametrize(
-    ("native_mentions", "expected_uid"),
-    [
-        ([{"uid": "native-target-uid", "nickname": "Quimera"}], "native-target-uid"),
-        ([{"user": {"userId": "nested-target-uid", "displayName": "Quimera"}}], "nested-target-uid"),
-        (["123456789"], "123456789"),
-    ],
-    ids=["native-object", "nested-user-object", "numeric-scalar-uid"],
-)
-
-@pytest.mark.parametrize(
     ("native_mentions", "expected_uid", "expected_name"),
     [
         ([{"uid": "native-target-uid", "nickname": "Quimera"}], "native-target-uid", "Quimera"),
