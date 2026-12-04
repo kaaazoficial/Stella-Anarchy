@@ -204,3 +204,29 @@ def test_reply_message_id_is_not_mixed_with_native_mention_uid():
         {"uid": "target-uid", "name": "usuario"}
     ]
     assert mentions.reply_message_ids(message) == ["quoted-message-id"]
+
+
+def test_opaque_scalar_uid_in_anarchy_mentions_is_resolved_when_distinct_from_visible_label():
+    message = {
+        "content": "!acariciar @VisibleName",
+        "mentions": ["opaque-target-uid"],
+    }
+    assert mentions.structured_targets(message) == [
+        {"uid": "opaque-target-uid", "name": "usuario"}
+    ]
+
+
+def test_scalar_display_label_is_not_mistaken_for_native_uid():
+    message = {
+        "content": "!acariciar @VisibleName",
+        "mentions": ["VisibleName"],
+    }
+    assert mentions.structured_targets(message) == []
+
+
+def test_identity_from_object_sanitizes_markdown_in_display_name():
+    result = mentions.identity_from_object({
+        "uid": "target-uid",
+        "nickname": "Name\\u0060*_[C]\\nOther",
+    })
+    assert result == {"uid": "target-uid", "name": "Nameˋ＊＿［C］ Other"}
