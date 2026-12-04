@@ -285,6 +285,25 @@ def test_find_message_uses_exact_room_scoped_qdrant_lookup_after_restart(monkeyp
     asyncio.run(scenario())
 
 
+def test_collection_startup_scrubs_legacy_uid_and_raw_webhook_metadata(monkeypatch):
+    async def scenario():
+        archive, fake = _archive(monkeypatch)
+        fake.points["legacy"] = {
+            "id": "legacy",
+            "payload": {
+                "room_id": "room-1",
+                "actor_uid": "legacy-account-uid",
+                "metadata": {"webhook_event": {"author": {"uid": "legacy-account-uid"}}},
+            },
+        }
+        await archive.ensure_collection()
+        assert "actor_uid" not in fake.points["legacy"]["payload"]
+        assert "metadata" not in fake.points["legacy"]["payload"]
+        await archive.close()
+
+    asyncio.run(scenario())
+
+
 def test_archive_rejects_missing_configuration_without_network(monkeypatch):
     async def scenario():
         monkeypatch.delenv("QDRANT_URL", raising=False)
