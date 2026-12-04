@@ -10,7 +10,7 @@ def _last_record(caplog):
     return records[-1]
 
 
-def test_chat_log_includes_message_and_display_name_without_private_ids(caplog):
+def test_chat_log_includes_message_display_name_and_operational_ids(caplog):
     with caplog.at_level(logging.INFO, logger="stella.audit"):
         audit_event(
             "chat.message.in",
@@ -31,10 +31,12 @@ def test_chat_log_includes_message_and_display_name_without_private_ids(caplog):
     assert "Sala" not in record
     assert "General (room-1)" in record
     assert "Nombre visible ↪: Hola Stella, ¿cómo estás?" in record
-    assert "actor-1" not in record
+    assert "uid=actor-1" in record
+    assert "message_id=message-1" in record
+    assert "reply_to=parent-message" in record
+    # Unrelated top-level and mentioned-user identifiers are not exposed.
     assert "user-1" not in record
-    assert "message-1" not in record
-    assert "parent-message" not in record
+    assert "mentioned-user" not in record
     assert "[contenido omitido]" not in record
 
 
