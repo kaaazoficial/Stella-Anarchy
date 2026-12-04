@@ -1457,7 +1457,7 @@ class StellaBot:
             )
         visible_labels = mention_system.visible_mention_labels(content)
         visible_label_count = len(visible_labels)
-        reply_fallback = reply_target if not visible_label_count else None
+        reply_fallback = reply_target
         raw_mentions = message.get("mentions")
         if raw_mentions is None:
             raw_entries: list[Any] = []
@@ -2511,13 +2511,11 @@ class StellaBot:
         )
         if command in target_commands:
             message["_stella_text_mention_targets"] = text_recipient_targets
-        visible_recipient_labels = mention_system.visible_mention_labels(args)
         if (
             command in target_commands
             and reply_context
             and not native_recipient_uids
             and not text_recipient_targets
-            and not visible_recipient_labels
         ):
             message["_stella_resolving_command"] = command
             try:
