@@ -246,12 +246,18 @@ async def lifespan(_: FastAPI):
 
 
 docs_enabled = os.getenv("API_DOCS_ENABLED", "").strip().casefold() in {"1", "true", "yes", "on"}
+# FastAPI 0.165.x still calls the legacy OpenTelemetry logger API with
+# positional provider arguments. OpenTelemetry API 1.46 made these keyword-only,
+# which raises TypeError inside fastapi/telemetry/_asgi.py on every request.
+# Keep FastAPI's optional OTel log export disabled; Stella's application logs and
+# Uvicorn's exception logging remain active. Tracing and metrics stay enabled.
 app = FastAPI(
     title="Stella · Anarchy Community Bot",
     lifespan=lifespan,
     docs_url="/docs" if docs_enabled else None,
     redoc_url="/redoc" if docs_enabled else None,
     openapi_url="/openapi.json" if docs_enabled else None,
+    telemetry={"logs": False},
 )
 
 
