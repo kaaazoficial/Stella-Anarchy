@@ -494,7 +494,7 @@ class AnarchyClient:
         response_keys: set[str] = set()
         queue: list[dict[str, Any]] = [data]
         seen: set[int] = set()
-        author_fields = ("author", "sender", "user", "member", "from", "participant")
+        author_fields = ("author", "sender", "user", "member", "from", "participant", "account")
         while queue:
             candidate = queue.pop(0)
             marker = id(candidate)
