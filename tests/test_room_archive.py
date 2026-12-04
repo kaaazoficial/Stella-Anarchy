@@ -159,7 +159,7 @@ def test_archive_persists_complete_event_and_snapshot_without_expiry(monkeypatch
         payload = next(iter(fake.points.values()))["payload"]
         assert payload["room_id"] == "room-191"
         assert payload["event_type"] == "chat.message.in"
-        assert payload["actor_uid"] == ""
+        assert "actor_uid" not in payload
         assert payload["actor_name"] == "Miembro"
         assert payload["message_id"] == "12345"
         assert payload["reply_to_message_id"] == "12340"
@@ -245,9 +245,7 @@ def test_find_message_resolves_contentless_message_from_local_archive_cache(monk
             message_id="sticker-message", content=None,
         )
         found = await archive.find_message("room-1", "sticker-message")
-        assert found is not None
-        assert found.get("actor_uid") in (None, "")
-        assert found["actor_name"] == "Persona citada"
+        assert found is None  # Archive records intentionally no longer identify authors.
         # The outbox can resolve this before the asynchronous Qdrant write.
         assert not any(
             call[0] == "POST" and call[1].endswith("/points/scroll")
@@ -275,8 +273,7 @@ def test_find_message_uses_exact_room_scoped_qdrant_lookup_after_restart(monkeyp
         archive._recent_context_cache.clear()
 
         found = await archive.find_message("room-1", "quoted-123")
-        assert found is not None
-        assert found.get("actor_uid") in (None, "")
+        assert found is None  # Historical Qdrant points cannot resolve a recipient UID.
         request = next(
             call[2] for call in fake.calls
             if call[0] == "POST" and call[1].endswith("/points/scroll")
