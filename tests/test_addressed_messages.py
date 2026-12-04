@@ -2129,3 +2129,39 @@ def test_opaque_uid_inside_anarchy_users_list_is_used_as_the_account_uid():
     }
     assert b._mentioned_user(message) == ("opaque-target-uid", "usuario")
 
+
+def test_webhook_keeps_opaque_scalar_mention_uid_before_command_dispatch():
+    b = bot()
+    resolved_targets = []
+
+    def forbidden_nickname_lookup(_label):
+        raise AssertionError("a native mention UID must not fall back to nickname lookup")
+
+    b.store.find_user_by_normalized_nickname = forbidden_nickname_lookup
+    original_social_action = b._social_action
+
+    async def capture_social_action(room_id, sender_uid, sender_name, args, message):
+        resolved_targets.append(
+            b._mentioned_user({**message, "content": args}, content=args)
+        )
+        await original_social_action(
+            room_id, sender_uid, sender_name, args, message
+        )
+
+    b._social_action = capture_social_action
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "mention-contract-room",
+        "message": {
+            "messageId": "mention-contract-command",
+            "content": "!acariciar @Quimera",
+            "author": {"uid": "sender-uid", "nickname": "Remitente"},
+            # This Anarchy webhook variant sends the native UID as a bare
+            # string, rather than an object or a users[] wrapper.
+            "mentions": ["opaque-native-target-uid"],
+        },
+    }))
+
+    assert resolved_targets == [("opaque-native-target-uid", "Quimera")]
+    assert len(b.platform.sent) == 1
+    assert "Uso:" not in b.platform.sent[0][1]
