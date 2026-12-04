@@ -1511,14 +1511,6 @@ class StellaBot:
         for source in mention_sources:
             for _, raw_mentions in _mention_field_entries(source):
                 normalized_items = self._mention_payload_items(raw_mentions)
-                raw_items = raw_mentions if isinstance(raw_mentions, list) else [raw_mentions]
-                # Some Anarchy deliveries encode native UIDs as scalar strings.
-                # They are already account IDs because they are inside mentions.
-                for raw_item in raw_items[:20]:
-                    if isinstance(raw_item, str):
-                        candidate_uid = raw_item.strip()
-                        if candidate_uid and candidate_uid != "0" and len(candidate_uid) <= 160:
-                            normalized_items.append({"uid": candidate_uid})
                 for item in normalized_items:
                     target = self._mention_target_from_object(item)
                     if not target or target["uid"] in seen_mention_uids:
@@ -2369,7 +2361,7 @@ class StellaBot:
             "roast", "afinidad", "amistad", "reputacion", "duelo", "ship",
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
             "quitarbanco", "quitarpuntos", "apostar", "advertir",
-            "mencionar", "mention", "perfil",
+            "mencionar", "mention", "perfil", "warnings", "advertencias",
         }
         message["_stella_sender_uid"] = str(uid or "").strip()
         reply_context = bool(
@@ -3355,68 +3347,20 @@ class StellaBot:
             clean_args[:amount_match.start()].strip()
             if amount_match else clean_args
         )
-        if message.get("_stella_reply_only_target"):
-            reply_target = message.get("_stella_reply_target")
-            target_uid = str(reply_target.get("uid") or "").strip() if isinstance(reply_target, dict) else ""
-            target_name = str(reply_target.get("name") or target_uid).strip() if target_uid else ""
-            target = (target_uid, target_name[:80]) if target_uid else None
-            if not target:
-                log.warning(
-                    "Point grant blocked: reply recipient could not be verified "
-                    "(reply metadata present=%s, reference objects=%s).",
-                    any(message.get(key) for key in (
-                        "replyMessageId", "reply_message_id", "replyToMessageId",
-                        "reply_to_message_id", "replyMessage", "reply_message",
-                        "replyTo", "reply_to", "reply",
-                    )),
-                    len(self._reply_reference_objects(message)),
-                )
-                await self._reply(
-                    room_id,
-                    "No pude verificar quién escribió el mensaje al que respondiste. "
-                    "No se entregaron puntos; responde directamente a su mensaje original.",
-                    message,
-                )
-                return
+        # A tuple is reserved for direct internal calls and test fixtures.
+        # Incoming Anarchy messages always resolve through native mention/reply UIDs.
+        internal_target = message.get("target")
+        if (
+            isinstance(internal_target, tuple)
+            and len(internal_target) == 2
+            and str(internal_target[0] or "").strip()
+        ):
+            target = (
+                str(internal_target[0]).strip(),
+                str(internal_target[1] or internal_target[0]).strip()[:80],
+            )
         else:
-            # A tuple in "target" is an internal, already-resolved target passed
-            # by command helpers/tests; it cannot be produced by Anarchy's JSON
-            # webhook. External messages must supply structured Anarchy identity.
-            internal_target = message.get("target")
-            if (
-                isinstance(internal_target, tuple)
-                and len(internal_target) == 2
-                and str(internal_target[0] or "").strip()
-            ):
-                target = (
-                    str(internal_target[0]).strip(),
-                    str(internal_target[1] or internal_target[0]).strip()[:80],
-                )
-            else:
-                target_message = {
-                    **message,
-                    "_stella_command": "regalarpuntos",
-                    "content": recipient_args,
-                }
-                target = self._mentioned_user(target_message)
-                # Parse the recipient from the webhook mention UID first.
-                # If no event UID matches, the compatibility fallback below
-                # remains limited to unique exact multi-word stored profiles.
-                if target is None and "@" in clean_args:
-                    exact_targets = self._resolve_visible_mentions_in_text(
-                        clean_args,
-                        uid,
-                        structured_targets=[],
-                        allow_cached_fallback=True,
-                    )
-                    if (
-                        len(exact_targets) == 1
-                        and len(str(exact_targets[0].get("name") or "").split()) >= 2
-                    ):
-                        target = (
-                            str(exact_targets[0]["uid"]),
-                            str(exact_targets[0]["name"])[:80],
-                        )
+            target = self._mentioned_user(message)
         if not target or not amount_match:
             prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
             await self._reply(
@@ -3528,11 +3472,6 @@ class StellaBot:
             flags=re.IGNORECASE,
         )
 
-        if target is None:
-            reply_target = message.get("_stella_reply_target")
-            if isinstance(reply_target, dict) and reply_target.get("uid") and reply_target.get("name"):
-                target = (str(reply_target["uid"]), str(reply_target["name"])[:80])
-
         if not target or amount_match is None:
             await self._reply(
                 room_id,
@@ -3569,14 +3508,7 @@ class StellaBot:
             )
 
     async def _pay(self, room_id, uid, name, args, message):
-        target = self._mentioned_user({**message, "content": str(args or "")})
-        if not target:
-            reply_target = message.get("_stella_reply_target")
-            if isinstance(reply_target, dict):
-                target_uid = str(reply_target.get("uid") or "").strip()
-                target_name = str(reply_target.get("name") or target_uid).strip()
-                if target_uid:
-                    target = (target_uid, target_name[:80])
+        target = self._mentioned_user(message)
         clean_args = "".join(
             char for char in str(args or "")
             if unicodedata.category(char) not in {"Cf", "Cc"}
@@ -3795,8 +3727,7 @@ class StellaBot:
         mentioned = self._mentioned_user({**message, "content": str(args or "")})
         if not mentioned or mentioned[0] == uid:
             reply_context = bool(
-                message.get("_stella_reply_only_target")
-                or message.get("_stella_reply_target_unresolved")
+                message.get("_stella_reply_target_unresolved")
                 or mention_system.reply_reference_objects(message)
                 or mention_system.reply_message_ids(message)
             )
@@ -4620,21 +4551,7 @@ class StellaBot:
             await self._reply(room_id, "Solo el equipo administrativo puede registrar advertencias.", message)
             return
         target_text, separator, reason = args.partition("|")
-        target = self._mentioned_user({**message, "content": target_text})
-        if not target:
-            typed_uid = target_text.strip()
-            getter = getattr(self.store, "get_profile", None)
-            profile = None
-            if typed_uid and callable(getter):
-                try:
-                    profile = getter(typed_uid)
-                except Exception:
-                    profile = None
-            if isinstance(profile, dict) and str(profile.get("uid") or "").strip() == typed_uid:
-                target = (
-                    typed_uid,
-                    str(profile.get("nickname") or typed_uid)[:80],
-                )
+        target = self._mentioned_user(message)
         if not target or target[0] == moderator_uid:
             await self._reply(
                 room_id,
@@ -4657,14 +4574,8 @@ class StellaBot:
         if not self._is_admin(requester_uid):
             await self._reply(room_id, "Solo el equipo administrativo puede consultar advertencias.", message)
             return
-        target = self._mentioned_user({**message, "content": str(args or "")})
+        target = self._mentioned_user(message)
         target_uid = target[0] if target else ""
-        if not target_uid and str(args or "").strip():
-            candidate_uid = str(args).strip()
-            getter = getattr(self.store, "get_profile", None)
-            profile = getter(candidate_uid) if callable(getter) else None
-            if isinstance(profile, dict) and str(profile.get("uid") or "") == candidate_uid:
-                target_uid = candidate_uid
         records = self.store.warnings(room_id, target_uid or None)
         if not records:
             await self._reply(room_id, "No hay advertencias registradas para esa consulta.", message)
