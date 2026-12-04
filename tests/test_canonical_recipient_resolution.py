@@ -178,7 +178,7 @@ def test_social_command_prefers_exact_at_fallback_and_skips_reply_lookup():
     assert captured == [("typed-target-uid", "Destino")]
 
 
-def test_unresolved_or_ambiguous_typed_at_does_not_fall_back_to_reply_author():
+def test_unresolved_or_ambiguous_typed_at_preserves_verified_reply_uid():
     class AmbiguousStore:
         def find_user_by_normalized_nickname(self, label):
             return [
@@ -193,7 +193,9 @@ def test_unresolved_or_ambiguous_typed_at_does_not_fall_back_to_reply_author():
         "replyMessage": {"author": {"uid": "reply-uid", "nickname": "Reply"}},
     }
 
-    assert bot._command_recipients(message) == []
+    assert bot._command_recipients(message) == [
+        {"uid": "reply-uid", "name": "Reply"}
+    ]
 
 
 def test_reply_message_id_alone_is_not_a_user_uid():
