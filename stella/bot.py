@@ -2355,8 +2355,8 @@ class StellaBot:
             "eliminarmensajes": self._delete_own_messages,
         }
         social_actions = set(SOCIAL_ACTION_COMMANDS)
-        # All recipient-bearing commands use one reply path. With an implicit
-        # reply target, never substitute incidental mention metadata if lookup fails.
+        # All recipient-bearing commands use one UID resolver: native mentions
+        # first, then the author of the replied-to message when no UID was supplied.
         target_commands = social_actions | {
             "roast", "afinidad", "amistad", "reputacion", "duelo", "ship",
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
@@ -2374,7 +2374,8 @@ class StellaBot:
         )
         message.pop("_stella_reply_target", None)
         message.pop("_stella_reply_target_unresolved", None)
-        if command in target_commands and reply_context:
+        native_recipient_uids = self._structured_mention_targets(message, uid)
+        if command in target_commands and reply_context and not native_recipient_uids:
             message["_stella_resolving_command"] = command
             try:
                 reply_target = await self._resolve_reply_target(room_id, message, uid)
