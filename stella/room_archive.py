@@ -594,7 +594,7 @@ class RoomArchive:
             # One-time migration: remove identity-bearing payload fields from
             # historical archive points. This collection must not be a UID index.
             scrubbed = await client.post(
-                f"{self._collection_url()}/points/payload?wait=true",
+                f"{self._collection_url()}/points/payload/delete?wait=true",
                 headers=self._headers(),
                 json={
                     "keys": ["actor_uid", "metadata"],
