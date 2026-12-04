@@ -25,7 +25,7 @@ def test_every_authenticated_webhook_event_is_archived_before_event_routing():
             "threadId": "room-191",
             "eventId": "evt-future",
             "eventTime": "2026-11-26T18:00:00Z",
-            "user": {"uid": "member-uid", "nickname": "Miembro"},
+            "user": {"uid": "synthetic-member-uid", "nickname": "Miembro"},
             "payload": {"description": "evento aún no reconocido por el bot"},
         })
 
@@ -34,7 +34,8 @@ def test_every_authenticated_webhook_event_is_archived_before_event_routing():
         assert room_id == "room-191"
         assert event_type == "anarchy.future.room.feature"
         assert fields["source_event_id"] == "evt-future"
-        assert fields["actor_uid"] == "member-uid"
+        # The room archive must not receive or retain account identity.
+        assert "actor_uid" not in fields
         assert fields["actor_name"] == "Miembro"
         assert fields["metadata"]["webhook_event"]["payload"]["description"] == (
             "evento aún no reconocido por el bot"
@@ -64,3 +65,4 @@ def test_standard_message_and_room_lifecycle_event_types_are_preserved():
 
     for source, archived in expected.items():
         assert archive_event_type(source) == archived
+}

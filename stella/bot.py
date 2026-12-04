@@ -935,9 +935,15 @@ class StellaBot:
                 or re.fullmatch(r"\d{8,}", tail)
             )
             if looks_like_uid:
-                events = await archive.list_room_events(room_id, actor_uid=tail, reverse=True, limit=30)
-            else:
-                events = await archive.list_room_events(room_id, actor_name=tail[:100], reverse=True, limit=30)
+                await self._reply(
+                    room_id,
+                    "El archivo de sala ya no conserva UID de cuentas. Busca por el nombre visible de la persona.",
+                    message,
+                )
+                return
+            events = await archive.list_room_events(
+                room_id, actor_name=tail[:100], reverse=True, limit=30
+            )
             title = f"ACTIVIDAD · {tail[:70]}"
         elif action in {"desde", "fecha", "rango"}:
             pieces = tail.split()
@@ -1821,7 +1827,6 @@ class StellaBot:
                 archive_type,
                 event_time=archive_event_time,
                 source_event_id=event.get("eventId") or event.get("event_id"),
-                actor_uid=str(archive_uid) if archive_uid is not None else None,
                 actor_name=str(archive_name) if archive_name is not None else None,
                 message_id=str(archive_message_id) if archive_message_id is not None else None,
                 reply_to_message_id=str(archive_reply_id) if archive_reply_id is not None else None,
@@ -2666,7 +2671,7 @@ class StellaBot:
     async def _resolve_reply_target(
         self, room_id: str, message: dict[str, Any], sender_uid: str
     ) -> dict[str, str] | None:
-        """Read the quoted author's UID; use the room archive only for ID-only replies."""
+        """Read the quoted author's UID only from Anarchy webhook/API data."""
         sender = str(sender_uid or "").strip()
         excluded = {sender} | self._stella_identity_ids()
         reply_ids = mention_system.reply_message_ids(message)
@@ -2765,67 +2770,14 @@ class StellaBot:
                     api_lookup_outcome = "excluded_author"
                     break
 
-        archive = getattr(self, "room_archive", None)
-        find_message = getattr(archive, "find_message", None)
-        archive_lookup_attempted = False
-        # Do not replace an API-confirmed author with an archive guess. If the
-        # API cannot provide an author (timeout/404), use exact room-scoped
-        # archive records as a resilience fallback.
-        if has_reference and not api_author_confirmed and callable(find_message):
-            for reply_id in reply_ids:
-                archive_lookup_attempted = True
-                try:
-                    record = await asyncio.wait_for(
-                        find_message(str(room_id), reply_id),
-                        timeout=1.5,
-                    )
-                except asyncio.TimeoutError:
-                    log.warning("Reply author archive lookup timed out.")
-                    break
-                except Exception as exc:
-                    log.warning(
-                        "Reply author archive lookup failed (%s).",
-                        type(exc).__name__,
-                    )
-                    break
-                if not isinstance(record, dict):
-                    continue
-                target = mention_system.identity_from_object(
-                    {
-                        "uid": record.get("actor_uid"),
-                        "nickname": record.get("actor_name"),
-                    },
-                    allow_generic_id=False,
-                )
-                if target and target["uid"] not in excluded:
-                    audit_event(
-                        "chat.reply_target.resolution",
-                        room_id=str(room_id),
-                        command=command,
-                        outcome="resolved",
-                        source="room_archive_fallback",
-                        lookup_attempted=True,
-                        api_lookup_attempted=api_lookup_attempted,
-                        api_lookup_outcome=api_lookup_outcome,
-                        embedded_author_present=bool(embedded),
-                        resolved_target_uid=target["uid"],
-                        reply_message_reference=reply_id,
-                        message_reference=str(
-                            message.get("messageId") or message.get("message_id")
-                            or message.get("id") or ""
-                        )[:160] or None,
-                    )
-                    return target
-
+        # Recipient identity must come only from Anarchy's current webhook
+        # payload or its exact message-read API. Qdrant is an archive, not an
+        # identity directory: historical/stale authors must never select a target.
         if has_reference:
             if api_author_confirmed:
                 unresolved_source = "quoted_author_excluded"
-            elif api_lookup_attempted and archive_lookup_attempted:
-                unresolved_source = "anarchy_api_and_room_archive_miss"
             elif api_lookup_attempted:
                 unresolved_source = "anarchy_api_miss"
-            elif archive_lookup_attempted:
-                unresolved_source = "room_archive_miss"
             else:
                 unresolved_source = "reply_author_not_in_event"
             audit_event(
@@ -2834,7 +2786,7 @@ class StellaBot:
                 command=command,
                 outcome="unresolved",
                 source=unresolved_source,
-                lookup_attempted=archive_lookup_attempted,
+                lookup_attempted=False,
                 api_lookup_attempted=api_lookup_attempted,
                 api_lookup_outcome=api_lookup_outcome,
                 embedded_author_present=bool(embedded),

@@ -76,6 +76,40 @@ def _safe_snapshot(value: Any, *, depth: int = 0) -> Any:
     return _safe_text(str(value)[:2000])
 
 
+_IDENTITY_METADATA_KEYS = re.compile(
+    r"(?i)^(?:uid|user_?id|author_?uid|author_?id|actor_?uid|actor_?id|"
+    r"sender_?uid|sender_?id|member_?uid|account_?uid|bot_?id|"
+    r"mentioned_?users?|mention_?users?|mentions)$"
+)
+_IDENTITY_OBJECT_KEYS = {
+    "author", "sender", "user", "member", "account", "participant",
+    "actor", "mentions", "mentionedusers", "mentioned_users",
+    "mentionusers", "mention_users", "mentiontargets", "mention_targets",
+    "recipients", "recipient", "targets", "target", "from",
+}
+
+
+def _archive_metadata_without_identity(value: Any, *, depth: int = 0) -> Any:
+    """Keep operational webhook metadata without persisting account identity."""
+    if depth > 12:
+        return "[MAX_DEPTH]"
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for key, item in value.items():
+            name = str(key)
+            normalized = re.sub(r"[^a-z0-9_]", "", name.casefold())
+            if _IDENTITY_METADATA_KEYS.fullmatch(name) or normalized in _IDENTITY_OBJECT_KEYS:
+                continue
+            cleaned[name] = _archive_metadata_without_identity(item, depth=depth + 1)
+        return cleaned
+    if isinstance(value, list):
+        return [
+            _archive_metadata_without_identity(item, depth=depth + 1)
+            for item in value[:500]
+        ]
+    return _safe_snapshot(value, depth=depth)
+
+
 def _to_epoch_ms(value: Any, fallback_ms: int) -> int:
     if value is None or value == "":
         return fallback_ms
@@ -387,7 +421,7 @@ class RoomArchive:
         event_ms = _to_epoch_ms(event_time, int(time.time() * 1000))
         if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
             return True
-        safe_metadata = _safe_snapshot(metadata or {})
+        safe_metadata = _archive_metadata_without_identity(metadata or {})
         if not isinstance(safe_metadata, dict):
             safe_metadata = {"snapshot": safe_metadata}
         safe_content = _safe_text(content) if content is not None else None
@@ -395,13 +429,14 @@ class RoomArchive:
         if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
             return True
         safe_source_id = str(source_event_id or "").strip()[:160]
-        safe_actor_uid = str(actor_uid or "").strip()[:160]
+        # The room archive is not an identity store. Keep the display label
+        # only when useful for human-readable history; never persist account UIDs.
         safe_actor_name = _safe_text(str(actor_name or ""))[:120]
         safe_message_id = str(message_id or "").strip()[:160]
         safe_reply_id = str(reply_to_message_id or "").strip()[:160]
         identity = self._event_identity(
             room, kind, safe_source_id or None, safe_message_id or None,
-            event_time, safe_actor_uid or None, safe_content, safe_metadata,
+            event_time, None, safe_content, safe_metadata,
         )
         point_id = str(
             uuid.uuid5(uuid.NAMESPACE_URL, f"stella-room-archive:{identity}")
@@ -411,7 +446,6 @@ class RoomArchive:
             "event_type": kind,
             "event_time": event_time,
             "source_event_id": safe_source_id or None,
-            "actor_uid": safe_actor_uid or None,
             "actor_name": safe_actor_name or None,
             "message_id": safe_message_id or None,
             "reply_to_message_id": safe_reply_id or None,
@@ -534,7 +568,6 @@ class RoomArchive:
                 "event_type": "keyword",
                 "order_key": "integer",
                 "occurred_at_ms": "integer",
-                "actor_uid": "keyword",
                 "actor_name": "text",
                 "message_id": "keyword",
                 "content": "text",
@@ -557,6 +590,17 @@ class RoomArchive:
                 )
                 if created_index.status_code not in {200, 201, 409}:
                     created_index.raise_for_status()
+            # One-time migration: remove identity-bearing payload fields from
+            # historical archive points. This collection must not be a UID index.
+            scrubbed = await client.post(
+                f"{self._collection_url()}/points/payload/delete?wait=true",
+                headers=self._headers(),
+                json={
+                    "keys": ["actor_uid", "metadata"],
+                    "filter": {},
+                },
+            )
+            scrubbed.raise_for_status()
             self.ready = True
 
     @staticmethod
@@ -615,7 +659,7 @@ class RoomArchive:
         if event_ms < (int(time.time()) - self.retention_days * 86400) * 1000:
             return True
 
-        safe_metadata = _safe_snapshot(metadata or {})
+        safe_metadata = _archive_metadata_without_identity(metadata or {})
         if not isinstance(safe_metadata, dict):
             safe_metadata = {"snapshot": safe_metadata}
         safe_content = _safe_text(content) if content is not None else None
@@ -625,7 +669,7 @@ class RoomArchive:
             str(source_event_id or "").strip() or None,
             str(message_id or "").strip() or None,
             event_time,
-            str(actor_uid or "").strip() or None,
+            None,
             safe_content,
             safe_metadata,
         )
@@ -661,7 +705,6 @@ class RoomArchive:
             "recorded_at_ms": received_ms,
             "order_key": order_key,
             "source_event_id": str(source_event_id or "")[:160],
-            "actor_uid": str(actor_uid or "")[:160],
             "actor_name": _safe_text(str(actor_name or ""))[:120],
             "message_id": str(message_id or "")[:160],
             "reply_to_message_id": str(reply_to_message_id or "")[:160],
@@ -693,7 +736,7 @@ class RoomArchive:
                     response.raise_for_status()
                     self._remember_context_event({
                         "room_id": room, "event_type": kind, "event_time": event_time,
-                        "actor_uid": actor_uid, "actor_name": actor_name,
+                        "actor_uid": None, "actor_name": actor_name,
                         "message_id": message_id, "reply_to_message_id": reply_to_message_id,
                         "content": safe_content,
                     })
@@ -741,8 +784,6 @@ class RoomArchive:
         must: list[dict[str, Any]] = [
             {"key": "room_id", "match": {"value": room}}
         ]
-        if actor_uid:
-            must.append({"key": "actor_uid", "match": {"value": str(actor_uid).strip()}})
         if actor_name:
             must.append({"key": "actor_name", "match": {"text": str(actor_name).strip()}})
         if message_id:
@@ -797,7 +838,7 @@ class RoomArchive:
     async def find_message(
         self, room_id: str, message_id: str
     ) -> dict[str, Any] | None:
-        """Find a message by exact room-scoped ID and return its recorded author."""
+        """Legacy compatibility lookup; identity-free archive records return no author."""
         room = str(room_id or "").strip()
         target_id = str(message_id or "").strip()
         if not room or not target_id:
@@ -807,9 +848,8 @@ class RoomArchive:
             "chat.message.in", "chat.message.out", "chat.message.edited",
             "message.created", "message.create", "message.edited",
         }
-        # The local cache is updated before webhook acknowledgement, so the
-        # just-received message and contentless attachments are immediately
-        # addressable even while Qdrant delivery is pending.
+        # The archive deliberately stores no account UID. This method remains
+        # for compatibility but cannot be used to identify a recipient.
         for event in self._recent_context_cache.get(room, []):
             if (
                 str(event.get("message_id") or "").strip() == target_id
@@ -818,8 +858,7 @@ class RoomArchive:
             ):
                 return dict(event)
 
-        # Exact indexed lookup covers older messages and survives Render
-        # restarts. The ID is always scoped to the originating room.
+        # Historical Qdrant points are scrubbed of author identity as well.
         events = await self.list_room_events(
             room, message_id=target_id, reverse=True, limit=10
         )
@@ -892,7 +931,6 @@ class RoomArchive:
                 occurred_ms / 1000, tz=timezone.utc
             ).isoformat(),
             "occurred_at_ms": occurred_ms,
-            "actor_uid": str(event.get("actor_uid") or "")[:160],
             "actor_name": _safe_text(str(event.get("actor_name") or ""))[:120],
             "message_id": message_id[:160],
             "reply_to_message_id": str(event.get("reply_to_message_id") or "")[:160],
