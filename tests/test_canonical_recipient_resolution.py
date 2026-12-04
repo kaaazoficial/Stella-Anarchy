@@ -178,6 +178,24 @@ def test_social_command_prefers_exact_at_fallback_and_skips_reply_lookup():
     assert captured == [("typed-target-uid", "Destino")]
 
 
+def test_unresolved_or_ambiguous_typed_at_does_not_fall_back_to_reply_author():
+    class AmbiguousStore:
+        def find_user_by_normalized_nickname(self, label):
+            return [
+                {"uid": "first-uid", "nickname": "Destino"},
+                {"uid": "second-uid", "nickname": "Destino"},
+            ] if label == "Destino" else []
+
+    bot = make_bot(store=AmbiguousStore())
+    message = {
+        "author": {"uid": "sender-uid"},
+        "content": "!acariciar @Destino",
+        "replyMessage": {"author": {"uid": "reply-uid", "nickname": "Reply"}},
+    }
+
+    assert bot._command_recipients(message) == []
+
+
 def test_reply_message_id_alone_is_not_a_user_uid():
     bot = make_bot()
     message = {
