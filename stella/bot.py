@@ -1354,8 +1354,14 @@ class StellaBot:
         return mention_system.identity_from_object(value)
 
     @staticmethod
-    def _mention_payload_items(raw: Any) -> list[dict[str, Any]]:
-        return mention_system.mention_payload_items(raw)
+    def _mention_payload_items(
+        raw: Any,
+        *,
+        visible_labels: list[str] | tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
+        return mention_system.mention_payload_items(
+            raw, visible_labels=visible_labels
+        )
 
     def _structured_mention_targets(
         self, message: dict[str, Any], sender_uid: str = ""
@@ -1636,6 +1642,21 @@ class StellaBot:
             "mentions" in source for source in mention_sources
             if isinstance(source, dict)
         )
+        # Resolve the visible @ labels before normalizing native mention
+        # strings. Anarchy may send mentions as opaque UID strings; without
+        # their accompanying labels, those IDs cannot be distinguished safely
+        # from a plain nickname and were being discarded here.
+        mention_content = next(
+            (
+                value for source in mention_sources
+                for key in ("content", "text", "body")
+                if isinstance((value := source.get(key)), str) and value.strip()
+            ),
+            "",
+        )
+        visible_mention_labels = mention_system.visible_mention_labels(
+            mention_content
+        )
         # Capture the raw shape before normalizing native mentions into UID
         # objects. Keep only counts, Python types and property names; never
         # retain or emit the raw UID/nickname values in audit events.
@@ -1666,7 +1687,9 @@ class StellaBot:
         seen_mention_uids: set[str] = set()
         for source in mention_sources:
             for _, raw_mentions in _mention_field_entries(source):
-                normalized_items = self._mention_payload_items(raw_mentions)
+                normalized_items = self._mention_payload_items(
+                    raw_mentions, visible_labels=visible_mention_labels
+                )
                 for item in normalized_items:
                     target = self._mention_target_from_object(item)
                     if not target or target["uid"] in seen_mention_uids:
