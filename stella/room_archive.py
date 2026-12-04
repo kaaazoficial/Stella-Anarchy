@@ -84,6 +84,8 @@ _IDENTITY_METADATA_KEYS = re.compile(
 _IDENTITY_OBJECT_KEYS = {
     "author", "sender", "user", "member", "account", "participant",
     "actor", "mentions", "mentionedusers", "mentioned_users",
+    "mentionusers", "mention_users", "mentiontargets", "mention_targets",
+    "recipients", "recipient", "targets", "target", "from",
 }
 
 
