@@ -2552,7 +2552,11 @@ class StellaBot:
                 room_id=str(room_id),
                 command=command,
                 outcome="unresolved",
-                source="room_archive_miss" if reply_ids else "reply_author_not_in_event",
+                source=(
+                    "room_archive_miss"
+                    if reply_ids and callable(find_message)
+                    else "reply_author_not_in_event"
+                ),
                 lookup_attempted=bool(reply_ids and callable(find_message)),
                 embedded_author_present=bool(embedded),
             )
