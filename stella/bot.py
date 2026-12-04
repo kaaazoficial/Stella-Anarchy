@@ -857,7 +857,7 @@ class StellaBot:
             content = " ".join(str(event.get("content") or "").split())
             if not content:
                 continue
-            actor_name = str(event.get("actor_name") or "Alguien").strip()[:64] or "Alguien"
+            actor_name = safe_display_name(event.get("actor_name"), fallback="Alguien", max_length=64)
             stamp = str(event.get("occurred_at") or "")
             try:
                 clock = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%H:%M")
@@ -1022,7 +1022,7 @@ class StellaBot:
         lines = [f"[CB] ✦ {title} ✦"]
         for item in events:
             stamp = str(item.get("occurred_at") or "fecha desconocida").replace("T", " ")[:19]
-            actor = str(item.get("actor_name") or "Actividad de sala")[:48]
+            actor = safe_display_name(item.get("actor_name"), fallback="Actividad de sala", max_length=48)
             kind = str(item.get("event_type") or "evento")
             body = " ".join(str(item.get("content") or "").split())
             if not body:
@@ -2822,7 +2822,7 @@ class StellaBot:
             return
         if section == "historial":
             records = self.store.warnings(room_id)
-            lines = ["⚖️ HISTORIAL DE MODERACIÓN"] + [f"#{r['id']} · {r['target_name']} · {'activa' if r['active'] else 'retirada'} · {r['reason']}" for r in records[:10]]
+            lines = ["⚖️ HISTORIAL DE MODERACIÓN"] + [f"#{r['id']} · {safe_display_name(r.get('target_name'))} · {'activa' if r['active'] else 'retirada'} · {r['reason']}" for r in records[:10]]
             await self._reply(room_id, "\n".join(lines) if records else "El historial está vacío.", message)
             return
         if section not in {"resumen", "summary"}:
@@ -3076,10 +3076,10 @@ class StellaBot:
         if not profile:
             await self._reply(room_id, "Todavía no hay un perfil disponible para esa persona.", message)
             return
-        title = str(profile.get("custom_title") or "").strip()
+        title = safe_display_name(profile.get("custom_title"), fallback="", max_length=32)
         await self._reply(
             room_id,
-            f"👤 PERFIL · {profile['nickname']}"
+            f"👤 PERFIL · {safe_display_name(profile.get('nickname'))}"
             + (f"\n✦ {title}" if title else "")
             + f"\nUID: {target_uid}\nBiografía: {profile['bio'] or 'Sin biografía'}"
             + f"\nEstado: {profile['status'] or 'Sin estado'}\nPuntos: {profile['points']}",
@@ -3257,7 +3257,7 @@ class StellaBot:
         ]
         if ranking:
             lines.append("MAYOR PATRIMONIO")
-            lines.extend(f"{i}. {row['nickname']} · {fmt(row['points'])} pts" for i, row in enumerate(ranking, 1))
+            lines.extend(f"{i}. {safe_display_name(row.get('nickname'))} · {fmt(row['points'])} pts" for i, row in enumerate(ranking, 1))
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _ranking(self, room_id, uid, name, args, message):
@@ -3266,7 +3266,7 @@ class StellaBot:
             await self._reply(room_id, "Todavía no hay posiciones en el ranking.", message)
             return
         lines = ["🏆 RANKING DE PUNTOS"]
-        lines.extend(f"{i}. {row['nickname']} · {row['points']} pts" for i, row in enumerate(rows, 1))
+        lines.extend(f"{i}. {safe_display_name(row.get('nickname'))} · {row['points']} pts" for i, row in enumerate(rows, 1))
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _roulette(self, room_id, uid, name, args, message):
@@ -3409,11 +3409,11 @@ class StellaBot:
         elif status != "ok":
             await self._reply(room_id, "No encontré ese reto en esta sala.", message)
         elif wager["status"] == "tie":
-            await self._reply(room_id, f"🎲 EMPATE · #{wager_id}\n{wager['challenger_name']}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\nSe devolvieron los {wager['stake']} puntos a cada participante.", message)
+            await self._reply(room_id, f"🎲 EMPATE · #{wager_id}\n{safe_display_name(wager.get('challenger_name'))}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\nSe devolvieron los {wager['stake']} puntos a cada participante.", message)
         else:
-            winner = wager["challenger_name"] if wager["winner_uid"] == wager["challenger_uid"] else name
-            loser = name if wager["winner_uid"] == wager["challenger_uid"] else wager["challenger_name"]
-            await self._reply(room_id, f"🎲 RESULTADO · #{wager_id}\n{wager['challenger_name']}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\n🏆 {winner} gana {wager['stake'] * 2} puntos. {loser} pierde su apuesta. ¡Bien jugado!", message)
+            winner = safe_display_name(wager.get("challenger_name")) if wager["winner_uid"] == wager["challenger_uid"] else name
+            loser = name if wager["winner_uid"] == wager["challenger_uid"] else safe_display_name(wager.get("challenger_name"))
+            await self._reply(room_id, f"🎲 RESULTADO · #{wager_id}\n{safe_display_name(wager.get('challenger_name'))}: {wager['challenger_roll']}/120 · {name}: {wager['target_roll']}/120\n🏆 {winner} gana {wager['stake'] * 2} puntos. {loser} pierde su apuesta. ¡Bien jugado!", message)
 
     async def _reject_bet(self, room_id, uid, name, args, message):
         try:
@@ -3431,7 +3431,7 @@ class StellaBot:
         elif status != "ok":
             reply = "No encontré ese reto en esta sala."
         else:
-            reply = f"🚫 Reto #{wager_id} rechazado. Se devolvieron {wager['stake']} puntos a {wager['challenger_name']}."
+            reply = f"🚫 Reto #{wager_id} rechazado. Se devolvieron {wager['stake']} puntos a {safe_display_name(wager.get('challenger_name'))}."
         await self._reply(room_id, reply, message)
 
     async def _bet_history(self, room_id, uid, name, args, message):
@@ -3442,7 +3442,7 @@ class StellaBot:
         labels = {"pending": "pendiente", "settled": "resuelta", "tie": "empate", "rejected": "rechazada", "expired": "caducada"}
         lines = ["🎲 TUS APUESTAS · ÚLTIMOS 5"]
         for row in rows:
-            lines.append(f"#{row['id']} · {row['challenger_name']} vs {row['target_name']} · {row['stake']} pts · {labels.get(row['status'], row['status'])}")
+            lines.append(f"#{row['id']} · {safe_display_name(row.get('challenger_name'))} vs {safe_display_name(row.get('target_name'))} · {row['stake']} pts · {labels.get(row['status'], row['status'])}")
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _daily(self, room_id, uid, name, args, message):
@@ -3836,7 +3836,7 @@ class StellaBot:
             await self._reply(room_id, "Tu muro todavía no tiene regalos recientes.", message)
             return
         lines = ["🎁 TU MURO · ÚLTIMOS REGALOS"]
-        lines.extend(f"• {gift['sender_name']}: {gift['message'] or 'Te envió un detalle.'}" for gift in gifts)
+        lines.extend(f"• {safe_display_name(gift.get('sender_name'))}: {gift['message'] or 'Te envió un detalle.'}" for gift in gifts)
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _affinity(self, room_id, uid, name, args, message):
@@ -4759,7 +4759,7 @@ class StellaBot:
         lines = ["⚖️ REGISTRO DE MODERACIÓN"]
         for row in records[:10]:
             state = "activa" if row["active"] else "retirada"
-            lines.append(f"#{row['id']} · {row['target_name']} · {state} · {row['reason']}")
+            lines.append(f"#{row['id']} · {safe_display_name(row.get('target_name'))} · {state} · {row['reason']}")
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _unwarn(self, room_id, moderator_uid, name, args, message):
