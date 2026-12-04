@@ -2152,6 +2152,34 @@ def test_reply_target_cache_is_filled_by_incoming_message_event():
     assert target == {"uid": "quoted-uid", "name": "Miwa"}
 
 
+def test_reply_target_cache_keeps_archive_identity_when_author_uses_anarchy_alias_fields():
+    b = bot()
+    b._reply_author_cache = {}
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-alias-fields",
+        "message": {
+            "messageId": "quoted-alias-message",
+            "content": "Mensaje original",
+            "author": {
+                "userId": "quoted-user-id",
+                "displayName": "Nombre visible",
+            },
+        },
+    }))
+
+    assert b._reply_author_cache[("room-alias-fields", "quoted-alias-message")][1:] == (
+        "quoted-user-id", "Nombre visible"
+    )
+    target = asyncio.run(b._resolve_reply_target(
+        "room-alias-fields",
+        {"replyMessageId": "quoted-alias-message"},
+        "sender-uid",
+    ))
+    assert target == {"uid": "quoted-user-id", "name": "Nombre visible"}
+
+
 def test_reply_target_cache_uses_message_id_from_nested_webhook_envelope():
     b = bot()
     b._reply_author_cache = {}
