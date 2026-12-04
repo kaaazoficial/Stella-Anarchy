@@ -1463,6 +1463,12 @@ class StellaBot:
             )
         visible_labels = mention_system.visible_mention_labels(content)
         visible_label_count = len(visible_labels)
+        # When the API supplies bare UID strings, use the visible @label only
+        # as a display name; the account identity remains the native UID.
+        if native_targets and len(native_targets) == visible_label_count:
+            for target, label in zip(native_targets, visible_labels):
+                if target.get("name") == "usuario" and not label.startswith("<@"):
+                    target["name"] = safe_display_name(label)
         reply_fallback = reply_target
         raw_mentions = message.get("mentions")
         if raw_mentions is None:
