@@ -2165,3 +2165,60 @@ def test_webhook_keeps_opaque_scalar_mention_uid_before_command_dispatch():
     assert resolved_targets == [("opaque-native-target-uid", "Quimera")]
     assert len(b.platform.sent) == 1
     assert "Uso:" not in b.platform.sent[0][1]
+
+
+@pytest.mark.parametrize(
+    ("author_fields", "expected_uid"),
+    [
+        (
+            {"author": {"userID": "synthetic-author-user-id", "displayName": "Persona de prueba"}},
+            "synthetic-author-user-id",
+        ),
+        (
+            {"uid": "synthetic-top-level-uid", "nickname": "Persona de prueba"},
+            "synthetic-top-level-uid",
+        ),
+    ],
+)
+def test_reply_archive_uses_the_same_author_uid_parser_as_commands(author_fields, expected_uid):
+    b = bot()
+
+    class RoomArchive:
+        def __init__(self):
+            self.events = []
+
+        async def enqueue_event(self, room_id, event_type, **fields):
+            self.events.append({"room_id": room_id, "event_type": event_type, **fields})
+            return True
+
+        async def find_message(self, room_id, message_id):
+            return next(
+                (
+                    event for event in self.events
+                    if event["room_id"] == room_id
+                    and event.get("message_id") == message_id
+                ),
+                None,
+            )
+
+    b.room_archive = RoomArchive()
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "synthetic-original-message-id",
+            "content": "Mensaje original de prueba",
+            **author_fields,
+        },
+    }))
+
+    archived = b.room_archive.events[0]
+    assert archived["actor_uid"] == expected_uid
+
+    target = asyncio.run(b._resolve_reply_target(
+        "room-1",
+        {"replyMessageId": "synthetic-original-message-id"},
+        "different-sender-uid",
+    ))
+    assert target is not None
+    assert target["uid"] == expected_uid
