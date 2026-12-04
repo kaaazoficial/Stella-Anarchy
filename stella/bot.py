@@ -1390,12 +1390,21 @@ class StellaBot:
             raw_entries = raw_mentions
         else:
             raw_entries = [raw_mentions]
-        raw_keys = sorted({
-            str(key)
-            for entry in raw_entries if isinstance(entry, dict)
-            for key in entry.keys()
-        })
-        raw_types = sorted({type(entry).__name__ for entry in raw_entries})
+        raw_count = int(
+            message.get("_stella_mention_raw_entry_count", len(raw_entries)) or 0
+        )
+        raw_keys = str(
+            message.get("_stella_mention_raw_entry_keys")
+            or ",".join(sorted({
+                str(key)
+                for entry in raw_entries if isinstance(entry, dict)
+                for key in entry.keys()
+            }))
+        )
+        raw_types = str(
+            message.get("_stella_mention_raw_entry_types")
+            or ",".join(sorted({type(entry).__name__ for entry in raw_entries}))
+        )
         if raw_entries or reply_target:
             audit_event(
                 "chat.recipient.resolution",
@@ -1410,9 +1419,9 @@ class StellaBot:
                     "reply_author" if reply_target else "no_uid"
                 ),
                 target_count=len(native_targets) if native_targets else int(bool(reply_target)),
-                mention_raw_entry_count=len(raw_entries),
-                mention_raw_entry_keys=",".join(raw_keys[:24]),
-                mention_raw_entry_types=",".join(raw_types[:12]),
+                mention_raw_entry_count=min(20, raw_count),
+                mention_raw_entry_keys=raw_keys[:800],
+                mention_raw_entry_types=raw_types[:120],
             )
 
         if native_targets:
