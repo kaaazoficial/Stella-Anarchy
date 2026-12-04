@@ -10,6 +10,8 @@ import re
 import unicodedata
 from typing import Any
 
+from stella.text import safe_display_name
+
 MAX_MENTION_TARGETS = 20
 MAX_MENTION_DEPTH = 3
 
@@ -77,12 +79,7 @@ def normalize_member_label(value: Any) -> str:
 
 
 def _clean_name(value: Any, fallback: str = "usuario") -> str:
-    name = "".join(
-        char for char in str(value or "")
-        if unicodedata.category(char) not in {"Cf", "Cc"}
-    )
-    name = re.sub(r"[\x00-\x1f\x7f@<>]", "", " ".join(name.split()))
-    return name.strip()[:80] or fallback
+    return safe_display_name(value, fallback=fallback, max_length=80)
 
 
 def identity_from_object(
@@ -116,14 +113,27 @@ def identity_from_object(
     return {"uid": uid, "name": _clean_name(raw_name)}
 
 
-def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
-    """Read account UIDs directly from Anarchy's native mentions metadata."""
+def mention_payload_items(
+    raw: Any, *, visible_labels: list[str] | tuple[str, ...] | None = None
+) -> list[dict[str, Any]]:
+    """Read UID objects and opaque IDs from Anarchy's native mention field.
+
+    Some webhook variants encode each mention as a bare string. Accept an
+    opaque string as a UID only when a visible @label exists and the string
+    differs from every visible label; matching display text stays on the
+    exact-nickname compatibility path.
+    """
     items: list[dict[str, Any]] = []
     seen: set[int] = set()
     scalar_uid_fields = {
         "users", "userIds", "user_ids", "uids",
         "mentionedUsers", "mentioned_users",
         "mentionUsers", "mention_users",
+    }
+    visible_label_keys = {
+        normalize_member_label(label)
+        for label in (visible_labels or ())
+        if normalize_member_label(label)
     }
 
     def collect(
@@ -139,15 +149,15 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
             return
         if isinstance(value, str):
             uid = value.strip()
-            # A free string in mentions can be a display label. Accept it as a
-            # UID only in an explicit user-ID list; numeric scalar IDs remain
-            # unambiguous in Anarchy's flat legacy event shape.
+            opaque_id = bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", uid))
+            is_visible_label = normalize_member_label(uid) in visible_label_keys
+            # Numeric IDs are unambiguous in legacy flat payloads. Opaque
+            # direct-list strings are native IDs only when the message also
+            # contains a visible @label different from the string itself.
             if uid != "0" and (
                 uid.isdecimal()
-                or (
-                    scalar_uid_context
-                    and re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", uid)
-                )
+                or (scalar_uid_context and opaque_id)
+                or (bool(visible_label_keys) and opaque_id and not is_visible_label)
             ):
                 items.append({"uid": uid})
             return
@@ -208,8 +218,13 @@ def structured_targets(
     targets: list[dict[str, str]] = []
     seen: set[str] = set()
     raw = message.get("mentions") if isinstance(message, dict) else None
+    content = str(
+        message.get("_stella_original_content")
+        or message.get("content") or message.get("text") or message.get("body") or ""
+    ) if isinstance(message, dict) else ""
+    visible_labels = visible_mention_labels(content)
 
-    for item in mention_payload_items(raw):
+    for item in mention_payload_items(raw, visible_labels=visible_labels):
         target = identity_from_object(item)
         if not target:
             continue
@@ -296,7 +311,10 @@ def identity_mentioned(
     identity_names: set[str],
 ) -> bool:
     """Detect this bot by structured UID or exact visible @name."""
-    for item in mention_payload_items(message.get("mentions", []) if isinstance(message, dict) else []):
+    raw_mentions = message.get("mentions", []) if isinstance(message, dict) else []
+    for item in mention_payload_items(
+        raw_mentions, visible_labels=visible_mention_labels(content)
+    ):
         target = identity_from_object(item)
         if target and target["uid"] in identity_uids:
             return True
