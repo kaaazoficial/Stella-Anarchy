@@ -1827,7 +1827,6 @@ class StellaBot:
                 archive_type,
                 event_time=archive_event_time,
                 source_event_id=event.get("eventId") or event.get("event_id"),
-                actor_uid=str(archive_uid) if archive_uid is not None else None,
                 actor_name=str(archive_name) if archive_name is not None else None,
                 message_id=str(archive_message_id) if archive_message_id is not None else None,
                 reply_to_message_id=str(archive_reply_id) if archive_reply_id is not None else None,
