@@ -53,17 +53,22 @@ def test_daily_and_work_handlers_deliver_points_and_report_cooldown(tmp_path, mo
     bot = make_bot(store)
     monkeypatch.setattr(random, "randint", lambda low, high: 30)
 
-    asyncio.run(bot._daily("room", "member", "Miembro", "", {}))
-    assert store.points_balance("member") == 1000
-    assert "+1.000 puntos" in bot.replies[-1]
+    asyncio.run(bot._daily("room", "member", "Miembro", "", {"_stella_event_id": "daily-1"}))
+    assert store.points_balance("member") == 5000
+    assert "+5.000 puntos" in bot.replies[-1]
     asyncio.run(bot._daily("room", "member", "Miembro", "", {}))
     assert "Ya reclamaste" in bot.replies[-1]
+    asyncio.run(bot._daily("room", "member", "Miembro", "", {"_stella_event_id": "daily-1"}))
+    assert store.points_balance("member") == 5000
 
+    asyncio.run(bot._work("room", "member", "Miembro", "", {"_stella_event_id": "work-1"}))
+    assert store.points_balance("member") == 15000
+    assert "+10000 puntos" in bot.replies[-1].replace(".", "")
+    asyncio.run(bot._work("room", "member", "Miembro", "", {"_stella_event_id": "work-1"}))
+    assert store.points_balance("member") == 15000
+    assert "ya fue procesado" in bot.replies[-1]
     asyncio.run(bot._work("room", "member", "Miembro", "", {}))
-    assert store.points_balance("member") == 1350
-    assert "+350 puntos" in bot.replies[-1]
-    asyncio.run(bot._work("room", "member", "Miembro", "", {}))
-    assert "descansar" in bot.replies[-1]
+    assert "esperar" in bot.replies[-1]
 
 
 def test_bet_challenge_parses_stake_and_reserves_it(tmp_path):
@@ -746,3 +751,79 @@ def test_owner_grant_keeps_reply_target_ahead_of_incidental_structured_mentions(
     asyncio.run(bot._give_points("room", "owner", "Dueño", "250", message))
     assert store.points_balance("reply-target") == 250
     assert store.points_balance("incidental") == 0
+
+
+def test_work_reward_uses_30_second_cooldown_and_caps_at_50000(tmp_path, monkeypatch):
+    store = make_store(tmp_path, (("member", "Miembro", 0),))
+    now = [1000.0]
+    monkeypatch.setattr("stella.storage.time.time", lambda: now[0])
+    for index in range(5):
+        status, balance, paid, earned, wait = store.claim_work_reward(
+            "member", 10_000, 30, 50_000, operation_id=f"work-{index}"
+        )
+        assert (status, paid, earned, wait) == ("ok", 10_000, (index + 1) * 10_000, 0)
+        assert balance == (index + 1) * 10_000
+        now[0] += 30
+    status, balance, paid, earned, wait = store.claim_work_reward(
+        "member", 10_000, 30, 50_000, operation_id="work-cap"
+    )
+    assert (status, paid, earned) == ("capped", 0, 50_000)
+    assert balance == 50_000
+
+
+def test_custom_title_shop_charges_once_and_title_is_editable(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 1_200_000),))
+    assert store.purchase_custom_title("member", 1_000_000, operation_id="shop-1") == ("ok", 200_000)
+    assert store.purchase_custom_title("member", 1_000_000, operation_id="shop-1")[0] == "duplicate"
+    assert store.purchase_custom_title("member", 1_000_000)[0] == "owned"
+    assert store.points_balance("member") == 200_000
+    assert store.set_custom_title("member", "La estrella") == ("ok", "La estrella")
+    assert store.get_profile("member")["custom_title"] == "La estrella"
+    assert store.set_custom_title("member", "x" * 33)[0] == "invalid"
+    assert store.set_custom_title("member", "-") == ("ok", "")
+    assert store.get_profile("member")["custom_title_unlocked"] == 1
+
+
+def test_custom_title_purchase_requires_wallet_and_unlock_is_permanent(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 999_999),))
+    assert store.purchase_custom_title("member")[0] == "insufficient"
+    assert store.points_balance("member") == 999_999
+    assert store.set_custom_title("member", "Intento")[0] == "locked"
+
+
+def test_bank_history_and_economy_integrity_scan(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 1000),))
+    assert store.deposit_points("member", 400, operation_id="bank-deposit-1")[0] == "ok"
+    assert store.withdraw_points("member", 100, operation_id="bank-withdraw-1")[0] == "ok"
+    rows = store.bank_transactions_for_user("member", 10)
+    assert len(rows) == 2
+    assert {row["event_type"] for row in rows} == {"bank_deposit", "bank_withdraw"}
+    report = store.economy_integrity_check()
+    assert report["accounts"] == 1
+    assert report["negative_wallets"] == 0
+    assert report["negative_banks"] == 0
+    assert report["invalid_balances"] == 0
+    assert report["legacy_mismatches"] == 0
+    assert report["invalid_work_windows"] == 0
+
+
+def test_bank_operation_id_cannot_be_reused_for_other_operation(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 1000),))
+    assert store.deposit_points("member", 300, operation_id="reused-id")[0] == "ok"
+    before = (store.points_balance("member"), store.bank_balance("member"))
+    assert store.withdraw_points("member", 300, operation_id="reused-id")[0] == "duplicate"
+    assert (store.points_balance("member"), store.bank_balance("member")) == before
+
+
+def test_profile_title_commands_and_bank_history_are_routed(tmp_path):
+    store = make_store(tmp_path, (("member", "Miembro", 1_100_000),))
+    bot = make_bot(store)
+    asyncio.run(bot._shop("room", "member", "Miembro", "", {}))
+    assert "1.000.000" in bot.replies[-1]
+    asyncio.run(bot._shop("room", "member", "Miembro", "comprar titulo", {"_stella_event_id": "shop-route"}))
+    assert store.points_balance("member") == 100_000
+    asyncio.run(bot._custom_title("room", "member", "Miembro", "Guardiana", {}))
+    asyncio.run(bot._profile("room", "member", "Miembro", "", {}))
+    assert "Guardiana" in bot.replies[-1]
+    asyncio.run(bot._bank("room", "member", "Miembro", "historial", {}))
+    assert "movimientos bancarios" in bot.replies[-1]
