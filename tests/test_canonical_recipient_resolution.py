@@ -62,6 +62,7 @@ def test_anarchy_mention_uid_has_priority_when_reply_and_mention_are_both_presen
     assert bot._mentioned_user(message) == ("mentioned-uid", "Mentioned")
 
 
+
 def test_multiple_native_mentions_are_returned_in_anarchy_order():
     bot = make_bot()
     message = {
@@ -71,13 +72,12 @@ def test_multiple_native_mentions_are_returned_in_anarchy_order():
             {"uid": "second-uid", "nickname": "Second"},
         ],
     }
-
     assert bot._command_recipients(message) == [
         {"uid": "first-uid", "name": "First"},
         {"uid": "second-uid", "name": "Second"},
     ]
-    assert bot._mentioned_user(message) is None
-
+    # Single-recipient commands use the first UID in Anarchy's mention order.
+    assert bot._mentioned_user(message) == ("first-uid", "First")
 
 def test_sender_and_stella_are_never_recipient_targets():
     bot = make_bot()
