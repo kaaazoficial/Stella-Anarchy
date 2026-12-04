@@ -707,12 +707,12 @@ def test_owner_can_toggle_silence_with_commands():
     assert b.shared_state.values["chat_silence"] == "0"
 
 
-def test_autotest_silence_phrase_recognition():
+def test_autotest_ignores_natural_language_silence_phrases():
     b=bot()
-    assert b._is_silence_request("No le hables a nadie")
-    assert b._is_silence_request("Stella, no le hables a nadie")
-    assert b._is_silence_request("por favor no le hables a nadie")
-    assert b._is_resume_request("Ya puedes volver a hablar")
+    assert not b._is_silence_request("No le hables a nadie")
+    assert not b._is_silence_request("Cállate, Stella")
+    assert not b._is_silence_request("Stella, no le hables a nadie")
+    assert not b._is_resume_request("Ya puedes volver a hablar")
 
 
 
@@ -2278,3 +2278,56 @@ def test_unverified_opaque_string_mention_is_not_treated_as_account_uid():
 
     assert len(b.platform.sent) == 1
     assert "Uso: !acariciar" in b.platform.sent[0][1]
+
+@pytest.mark.parametrize(
+    "command",
+    ["chocar5", "tomardelamano", "picar", "nalguear", "lamer"],
+)
+def test_new_social_commands_resolve_native_anarchy_mentions(command):
+    b = bot()
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "generic-test-room",
+        "message": {
+            "messageId": "generic-test-command",
+            "content": f"!{command} @Destino",
+            "author": {"uid": "sender-test-uid", "nickname": "Remitente"},
+            "mentions": [{"uid": "native-destination-test-uid", "nickname": "Destino"}],
+        },
+    }))
+    assert len(b.platform.sent) == 1
+    assert "@Destino" in b.platform.sent[0][1]
+    assert "Uso:" not in b.platform.sent[0][1]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["chocar5", "tomardelamano", "picar", "nalguear", "lamer"],
+)
+def test_new_social_commands_resolve_verified_reply_authors(command):
+    b = bot()
+
+    class RoomArchive:
+        async def find_message(self, room_id, message_id):
+            return {
+                "message_id": message_id,
+                "event_type": "chat.message.in",
+                "actor_uid": "quoted-target-test-uid",
+                "actor_name": "Destino",
+            }
+
+    b.room_archive = RoomArchive()
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "generic-test-room",
+        "message": {
+            "messageId": "generic-test-reply-command",
+            "replyMessageId": "quoted-test-message",
+            "content": f"!{command}",
+            "author": {"uid": "sender-test-uid", "nickname": "Remitente"},
+        },
+    }))
+    assert len(b.platform.sent) == 1
+    assert "@Destino" in b.platform.sent[0][1]
+    assert "Uso:" not in b.platform.sent[0][1]
+
