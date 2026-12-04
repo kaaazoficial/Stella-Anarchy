@@ -1,8 +1,8 @@
-"""Small Katheryne-style mention resolver plus separate reply-author helpers.
+"""Small Anarchy UID extractor and reply-author parser.
 
-Anarchy's structured mentions are the source of truth for recipients. Visible
-@nicknames are only an exact compatibility fallback when no structured UID is
-present. Reply message IDs are lookup keys, never account identities.
+Native mention metadata supplies recipient UIDs. Without a native mention,
+commands use the UID of the author of the replied-to message. Visible labels
+and message IDs are never interpreted as account identities.
 """
 from __future__ import annotations
 
