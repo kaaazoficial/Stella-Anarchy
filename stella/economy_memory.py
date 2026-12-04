@@ -163,7 +163,8 @@ class QdrantEconomyMemory:
 
     def _user_record(self, db, uid: str) -> dict[str, Any] | None:
         row = db.execute(
-            "SELECT uid,nickname,points,points_text,bank_points,bank_points_text,created_at,last_seen "
+            "SELECT uid,nickname,points,points_text,bank_points,bank_points_text,"
+            "custom_title,custom_title_unlocked,created_at,last_seen "
             "FROM users WHERE uid=?",
             (str(uid),),
         ).fetchone()
@@ -197,6 +198,8 @@ class QdrantEconomyMemory:
             "nickname": str(row["nickname"] or "Usuario")[:80],
             "points_text": exact,
             "bank_points_text": bank_exact,
+            "custom_title": str(row["custom_title"] or "")[:32],
+            "custom_title_unlocked": bool(row["custom_title_unlocked"]),
             "created_at": float(row["created_at"]),
             "last_seen": float(row["last_seen"]),
             "reward_claims": {
@@ -415,14 +418,17 @@ class QdrantEconomyMemory:
                     bank_exact = str(payload.get("bank_points_text") or "0")
                     db.execute(
                         """INSERT INTO users(
-                           uid,nickname,points,points_text,bank_points,bank_points_text,created_at,last_seen
-                           ) VALUES(?,?,?,?,?,?,?,?)
+                           uid,nickname,points,points_text,bank_points,bank_points_text,
+                           custom_title,custom_title_unlocked,created_at,last_seen
+                           ) VALUES(?,?,?,?,?,?,?,?,?,?)
                            ON CONFLICT(uid) DO UPDATE SET
                              nickname=excluded.nickname,
                              points=excluded.points,
                              points_text=excluded.points_text,
                              bank_points=excluded.bank_points,
                              bank_points_text=excluded.bank_points_text,
+                             custom_title=excluded.custom_title,
+                             custom_title_unlocked=excluded.custom_title_unlocked,
                              created_at=excluded.created_at,
                              last_seen=excluded.last_seen""",
                         (
@@ -432,6 +438,8 @@ class QdrantEconomyMemory:
                             exact,
                             self._legacy_points(bank_exact),
                             bank_exact,
+                            str(payload.get("custom_title") or "")[:32],
+                            int(bool(payload.get("custom_title_unlocked"))),
                             float(payload.get("created_at") or time.time()),
                             float(payload.get("last_seen") or time.time()),
                         ),

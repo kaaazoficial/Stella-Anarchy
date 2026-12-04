@@ -53,6 +53,8 @@ class Store:
                     nickname TEXT NOT NULL,
                     bio TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT '',
+                    custom_title TEXT NOT NULL DEFAULT '',
+                    custom_title_unlocked INTEGER NOT NULL DEFAULT 0,
                     points INTEGER NOT NULL DEFAULT 0,
                     points_text TEXT NOT NULL DEFAULT '0',
                     bank_points INTEGER NOT NULL DEFAULT 0,
@@ -251,6 +253,10 @@ class Store:
                 """
             )
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+            if "custom_title" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN custom_title TEXT NOT NULL DEFAULT ''")
+            if "custom_title_unlocked" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN custom_title_unlocked INTEGER NOT NULL DEFAULT 0")
             if "points_text" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN points_text TEXT NOT NULL DEFAULT '0'")
                 db.execute("UPDATE users SET points_text=CAST(points AS TEXT)")
@@ -364,8 +370,8 @@ class Store:
     def get_profile(self, uid: str) -> dict[str, Any] | None:
         with self._session(self.connect()) as db:
             row = db.execute(
-                "SELECT uid,nickname,bio,status,points,points_text,"
-                "bank_points,bank_points_text,created_at,last_seen FROM users WHERE uid=?",
+                "SELECT uid,nickname,bio,status,custom_title,custom_title_unlocked,"
+                "points,points_text,bank_points,bank_points_text,created_at,last_seen FROM users WHERE uid=?",
                 (str(uid),),
             ).fetchone()
             if not row:
@@ -391,6 +397,35 @@ class Store:
         with self._session(self.connect()) as db:
             cursor = db.execute(f"UPDATE users SET {','.join(fields)} WHERE uid=?", values)
             return cursor.rowcount > 0
+
+    def set_custom_title(self, uid: str, title: str) -> tuple[str, str]:
+        """Edit or clear a title after the one-time shop unlock."""
+        raw = str(title or "")
+        clean = " ".join(
+            "".join(
+                char for char in raw
+                if unicodedata.category(char) not in {"Cc", "Cs", "Zl", "Zp"}
+            ).split()
+        ).strip()
+        if len(clean) > 32:
+            return "invalid", ""
+        with self._session(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT custom_title,custom_title_unlocked FROM users WHERE uid=?",
+                (str(uid),),
+            ).fetchone()
+            if row is None:
+                return "missing", ""
+            if not bool(row["custom_title_unlocked"]):
+                return "locked", str(row["custom_title"] or "")
+            now = time.time()
+            db.execute(
+                "UPDATE users SET custom_title=?,profile_updated_at=?,last_seen=? WHERE uid=?",
+                (clean, now, now, str(uid)),
+            )
+            self._persist_economy(db, user_ids=[str(uid)])
+            return "ok", clean
 
     @staticmethod
     def _store_economy_transaction(
@@ -618,6 +653,73 @@ class Store:
             ).fetchone()
             return self._read_points(row) + self._read_bank_points(row) if row else 0
 
+    def purchase_custom_title(
+        self, uid: str, price: int = 1_000_000, *, operation_id: str | None = None
+    ) -> tuple[str, int]:
+        """Unlock permanent custom profile-title editing, charging the wallet once."""
+        try:
+            cost = int(price)
+        except (TypeError, ValueError, OverflowError):
+            return "invalid", 0
+        if not str(uid or "").strip() or cost <= 0:
+            return "invalid", 0
+        now = time.time()
+        with self._session(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT points,points_text,custom_title_unlocked FROM users WHERE uid=?",
+                (str(uid),),
+            ).fetchone()
+            if row is None:
+                return "missing", 0
+            balance = self._read_points(row)
+            if operation_id:
+                prior = db.execute(
+                    "SELECT operation_type,result_json FROM economy_operations WHERE operation_id=?",
+                    (str(operation_id),),
+                ).fetchone()
+                if prior:
+                    try:
+                        result = json.loads(str(prior["result_json"] or "{}"))
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return "duplicate", balance
+                    if (
+                        str(prior["operation_type"]) != "custom_title_purchase"
+                        or str(result.get("uid") or "") != str(uid)
+                        or str(result.get("price") or "") != str(cost)
+                    ):
+                        return "duplicate", balance
+                    return "duplicate", balance
+            if bool(row["custom_title_unlocked"]):
+                return "owned", balance
+            if balance < cost:
+                return "insufficient", balance
+            new_balance = balance - cost
+            self._write_points(db, str(uid), new_balance, now=now)
+            db.execute(
+                "UPDATE users SET custom_title_unlocked=1 WHERE uid=?",
+                (str(uid),),
+            )
+            op_id = str(operation_id or uuid.uuid4())
+            result = {
+                "uid": str(uid), "price": str(cost), "balance": str(new_balance),
+            }
+            db.execute(
+                """INSERT INTO economy_operations(operation_id,operation_type,result_json,created_at)
+                   VALUES(?,?,?,?)""",
+                (op_id, "custom_title_purchase", json.dumps(result), now),
+            )
+            self._persist_economy(
+                db, user_ids=[str(uid)], operation_id=op_id,
+                event={
+                    "operation_id": op_id,
+                    "type": "custom_title_purchase",
+                    "summary": f"Desbloqueo de título personalizado: -{cost} puntos",
+                    "deltas": [{"uid": str(uid), "delta": -cost}],
+                },
+            )
+            return "ok", new_balance
+
     def deposit_points(
         self, uid: str, amount: int | None, *, operation_id: str | None = None
     ) -> tuple[str, int, int]:
@@ -644,10 +746,24 @@ class Store:
             bank = self._read_bank_points(row)
             if operation_id:
                 prior = db.execute(
-                    "SELECT 1 FROM economy_operations WHERE operation_id=?",
+                    "SELECT operation_type,result_json FROM economy_operations WHERE operation_id=?",
                     (str(operation_id),),
                 ).fetchone()
                 if prior:
+                    try:
+                        prior_result = json.loads(str(prior["result_json"] or "{}"))
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return "duplicate", wallet, bank
+                    requested = "todo" if amount is None else str(int(amount))
+                    stored_requested = prior_result.get("requested_amount")
+                    stored_amount = str(prior_result.get("amount") or "")
+                    if (
+                        str(prior["operation_type"]) != "bank_deposit"
+                        or str(prior_result.get("uid") or "") != str(uid)
+                        or (str(stored_requested) != requested if stored_requested is not None
+                            else (amount is not None and stored_amount != requested))
+                    ):
+                        return "duplicate", wallet, bank
                     return "ok", wallet, bank
             value = wallet if amount is None else int(amount)
             if value <= 0 or wallet < value:
@@ -700,10 +816,24 @@ class Store:
             bank = self._read_bank_points(row)
             if operation_id:
                 prior = db.execute(
-                    "SELECT 1 FROM economy_operations WHERE operation_id=?",
+                    "SELECT operation_type,result_json FROM economy_operations WHERE operation_id=?",
                     (str(operation_id),),
                 ).fetchone()
                 if prior:
+                    try:
+                        prior_result = json.loads(str(prior["result_json"] or "{}"))
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return "duplicate", wallet, bank
+                    requested = "todo" if amount is None else str(int(amount))
+                    stored_requested = prior_result.get("requested_amount")
+                    stored_amount = str(prior_result.get("amount") or "")
+                    if (
+                        str(prior["operation_type"]) != "bank_withdraw"
+                        or str(prior_result.get("uid") or "") != str(uid)
+                        or (str(stored_requested) != requested if stored_requested is not None
+                            else (amount is not None and stored_amount != requested))
+                    ):
+                        return "duplicate", wallet, bank
                     return "ok", wallet, bank
             value = bank if amount is None else int(amount)
             if value <= 0 or bank < value:
@@ -731,9 +861,10 @@ class Store:
             return "ok", new_wallet, new_bank
 
     def claim_work_reward(
-        self, uid: str, amount: int = 350, cooldown: float = 60, daily_cap: int = 50_000
+        self, uid: str, amount: int = 10_000, cooldown: float = 30, daily_cap: int = 50_000,
+        *, operation_id: str | None = None,
     ) -> tuple[str, int, int, int, int]:
-        """Pay a fixed work salary under a rolling 24-hour per-user earnings cap.
+        """Pay work salary under a rolling 24-hour cap; an event ID can only pay once.
 
         Returns (status, wallet_balance, amount_paid, earned_in_window, cooldown_seconds).
         """
@@ -762,6 +893,22 @@ class Store:
             else:
                 earned = 0
                 window_started = now
+            if operation_id:
+                prior = db.execute(
+                    "SELECT operation_type,result_json FROM economy_operations WHERE operation_id=?",
+                    (str(operation_id),),
+                ).fetchone()
+                if prior:
+                    try:
+                        prior_result = json.loads(str(prior["result_json"] or "{}"))
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        return "duplicate", balance, 0, earned, 0
+                    if (
+                        str(prior["operation_type"]) != "work"
+                        or str(prior_result.get("uid") or "") != str(uid)
+                    ):
+                        return "duplicate", balance, 0, earned, 0
+                    return "duplicate", balance, 0, earned, 0
             claim = db.execute(
                 "SELECT claimed_at FROM reward_claims WHERE uid=? AND action='work'",
                 (str(uid),),
@@ -786,24 +933,39 @@ class Store:
                    ON CONFLICT(uid,action) DO UPDATE SET claimed_at=excluded.claimed_at""",
                 (str(uid), now),
             )
+            new_earned = earned + paid
             db.execute(
                 """INSERT INTO work_reward_windows(uid,window_started_at,earned) VALUES(?,?,?)
                    ON CONFLICT(uid) DO UPDATE SET
                    window_started_at=excluded.window_started_at,earned=excluded.earned""",
-                (str(uid), window_started, earned + paid),
+                (str(uid), window_started, new_earned),
             )
             self._write_points(db, str(uid), new_balance, now=now)
+            op_id = str(operation_id or uuid.uuid4())
+            result = {
+                "uid": str(uid), "reward": str(reward), "paid": str(paid),
+                "balance": str(new_balance), "earned": str(new_earned),
+            }
+            db.execute(
+                """INSERT INTO economy_operations(operation_id,operation_type,result_json,created_at)
+                   VALUES(?,?,?,?)""",
+                (op_id, "work", json.dumps(result), now),
+            )
             self._persist_economy(
-                db, user_ids=[str(uid)],
+                db, user_ids=[str(uid)], operation_id=op_id,
                 event={
+                    "operation_id": op_id,
                     "type": "work",
                     "summary": f"Salario de trabajo: +{paid} puntos",
                     "deltas": [{"uid": str(uid), "delta": paid}],
                 },
             )
-            return "ok", new_balance, paid, earned + paid, 0
+            return "ok", new_balance, paid, new_earned, 0
 
-    def claim_reward(self, uid: str, action: str, amount: int, cooldown: float) -> tuple[bool, int]:
+    def claim_reward(
+        self, uid: str, action: str, amount: int, cooldown: float, *,
+        operation_id: str | None = None,
+    ) -> tuple[bool, int]:
         try:
             reward, wait = int(amount), float(cooldown)
         except (TypeError, ValueError, OverflowError):
@@ -817,6 +979,13 @@ class Store:
             if not user:
                 return False, -1
             balance = self._read_points(user)
+            if operation_id:
+                prior = db.execute(
+                    "SELECT operation_type,result_json FROM economy_operations WHERE operation_id=?",
+                    (str(operation_id),),
+                ).fetchone()
+                if prior:
+                    return False, -3
             row = db.execute(
                 "SELECT claimed_at FROM reward_claims WHERE uid=? AND action=?",
                 (str(uid), str(action)),
@@ -824,13 +993,32 @@ class Store:
             if row and now - float(row["claimed_at"]) < wait:
                 return False, max(1, int(wait - (now - float(row["claimed_at"]))))
             new_balance = balance + reward
+            if new_balance < balance:
+                return False, -2
             db.execute(
                 """INSERT INTO reward_claims(uid,action,claimed_at) VALUES(?,?,?)
                    ON CONFLICT(uid,action) DO UPDATE SET claimed_at=excluded.claimed_at""",
                 (str(uid), str(action), now),
             )
             self._write_points(db, uid, new_balance, now=now)
-            self._persist_economy(db, user_ids=[uid], event={"type": str(action), "summary": f"Recompensa {action}: +{reward} puntos", "deltas": [{"uid": uid, "delta": reward}]})
+            op_id = str(operation_id or uuid.uuid4())
+            result = {
+                "uid": str(uid), "action": str(action),
+                "reward": str(reward), "balance": str(new_balance),
+            }
+            db.execute(
+                """INSERT INTO economy_operations(operation_id,operation_type,result_json,created_at)
+                   VALUES(?,?,?,?)""",
+                (op_id, str(action), json.dumps(result), now),
+            )
+            self._persist_economy(
+                db, user_ids=[uid], operation_id=op_id,
+                event={
+                    "operation_id": op_id, "type": str(action),
+                    "summary": f"Recompensa {action}: +{reward} puntos",
+                    "deltas": [{"uid": uid, "delta": reward}],
+                },
+            )
             return True, new_balance
 
     def grant_points(self, uid: str, nickname: str, amount: int, *, operation_id: str | None = None) -> tuple[str, int]:
@@ -1293,6 +1481,63 @@ class Store:
                 }
                 for row in rows
             ]
+
+    def bank_transactions_for_user(self, uid: str, limit: int = 10) -> list[dict[str, Any]]:
+        """Return only bank-related movements for one member."""
+        with self._session(self.connect()) as db:
+            rows = db.execute(
+                """SELECT t.operation_id,t.event_type,t.summary,t.created_at,
+                          u.delta_text,u.bank_delta_text
+                   FROM economy_transaction_users u
+                   JOIN economy_transactions t ON t.operation_id=u.operation_id
+                   WHERE u.uid=? AND u.bank_delta_text<>'0'
+                   ORDER BY t.created_at DESC,t.operation_id DESC LIMIT ?""",
+                (str(uid), max(1, min(20, int(limit)))),
+            ).fetchall()
+            return [
+                {
+                    **dict(row),
+                    "delta": int(row["delta_text"] or "0"),
+                    "bank_delta": int(row["bank_delta_text"] or "0"),
+                }
+                for row in rows
+            ]
+
+    def economy_integrity_check(self) -> dict[str, int]:
+        """Read-only consistency scan for account balances and work reward windows."""
+        report = {
+            "accounts": 0, "negative_wallets": 0, "negative_banks": 0,
+            "invalid_balances": 0, "legacy_mismatches": 0,
+            "invalid_work_windows": 0,
+        }
+        with self._session(self.connect()) as db:
+            rows = db.execute(
+                "SELECT points,points_text,bank_points,bank_points_text FROM users"
+            ).fetchall()
+            report["accounts"] = len(rows)
+            for row in rows:
+                try:
+                    wallet = self._read_points(row)
+                    bank = self._read_bank_points(row)
+                    report["negative_wallets"] += int(wallet < 0)
+                    report["negative_banks"] += int(bank < 0)
+                    report["legacy_mismatches"] += int(
+                        int(row["points"] or 0) != min(wallet, MAX_SQLITE_INTEGER)
+                        or int(row["bank_points"] or 0) != min(bank, MAX_SQLITE_INTEGER)
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    report["invalid_balances"] += 1
+            for row in db.execute(
+                "SELECT window_started_at,earned FROM work_reward_windows"
+            ).fetchall():
+                try:
+                    earned = int(row["earned"])
+                    started = float(row["window_started_at"])
+                    if earned < 0 or earned > 50_000 or started > time.time() + 300:
+                        report["invalid_work_windows"] += 1
+                except (TypeError, ValueError, OverflowError):
+                    report["invalid_work_windows"] += 1
+        return report
 
     def economy_stats(self) -> dict[str, Any]:
         """Calculate exact global totals and the last-24-hour ledger flow."""
