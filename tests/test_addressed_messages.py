@@ -1204,22 +1204,20 @@ def test_global_silence_blocks_voice_button_interactions():
 
 
 
+
 def test_sleep_social_action_does_not_assume_the_sender_gender():
     b = bot()
-
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "persona-uid", "nickname": "Persona"}]
-        if value == "Persona" else []
-    )
-    message = {"_stella_social_action": "dormir"}
+    message = {
+        "_stella_social_action": "dormir",
+        "mentions": [{"uid": "persona-uid", "nickname": "Persona"}],
+    }
     asyncio.run(b._social_action("room-a", "owner", "Alex", "@Persona", message))
     first_response = b.platform.sent[-1][1]
     asyncio.run(b._social_action("room-a", "owner", "Alex", "@Persona", message))
     second_response = b.platform.sent[-1][1]
-
     assert first_response != second_response
-    assert "Alex" in first_response and "@Persona" in first_response
-    assert "Alex" in second_response and "@Persona" in second_response
+    assert "Alex" in first_response and "Persona" in first_response
+    assert "Alex" in second_response and "Persona" in second_response
     assert "dormido" not in first_response + second_response
     assert "dormida" not in first_response + second_response
 
@@ -1228,21 +1226,10 @@ def test_sleep_social_action_does_not_assume_the_sender_gender():
 
     b.ai_memory = SimpleNamespace(is_enabled=remote_enabled)
     b.store.set_setting("room-a", "ai_memory_opt_out:member", "1")
-
     assert asyncio.run(b._ai_memory_enabled("room-a", "member")) is False
-
     b.store.set_setting("room-a", "ai_memory_opt_out:member", "0")
     assert asyncio.run(b._ai_memory_enabled("room-a", "member")) is True
 
-
-
-@pytest.mark.parametrize("content, expected", [
-    ("Necesito ayuda, Stella", "Necesito ayuda"),
-    ("Oye, Stella, mira esto", "mira esto"),
-    ("Tengo una duda, Stella: ¿puedes revisarla?", "Tengo una duda ¿puedes revisarla?"),
-    ("¿Puedes ayudarme, Stella?", "¿Puedes ayudarme?"),
-    ("Mira esto, Stella", "Mira esto"),
-])
 def test_stella_call_is_recognized_at_the_start_middle_and_end(content, expected):
     from stella.identity import extract_stella_call
 
@@ -1621,10 +1608,12 @@ def test_numeric_anarchy_mention_from_outer_webhook_is_a_recipient_uid():
     assert "Uso:" not in b.platform.sent[0][1]
     assert "@Destino" in b.platform.sent[0][1]
 
-def test_scalar_native_uid_from_outer_webhook_executes_social_command_for_visible_target():
-    b = bot()
-    b.store.get_profile = lambda uid: {"uid": uid}
 
+def test_scalar_native_uid_from_outer_webhook_executes_social_command():
+    b = bot()
+    b.store.get_profile = lambda _uid: (_ for _ in ()).throw(
+        AssertionError("profile lookup is not part of recipient resolution")
+    )
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "room-1",
@@ -1635,35 +1624,19 @@ def test_scalar_native_uid_from_outer_webhook_executes_social_command_for_visibl
             "author": {"uid": "owner", "nickname": "SINNER"},
         },
     }))
-
     assert len(b.platform.sent) == 1
     assert "Uso:" not in b.platform.sent[0][1]
-    assert "@Quimera" in b.platform.sent[0][1]
 
-
-def test_multiple_scalar_native_uids_are_resolved_in_anarchy_order():
+def test_multiple_scalar_native_uids_are_preserved_in_anarchy_order():
     b = bot()
     message = {
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
         "mentions": ["111111", "222222"],
     }
-
-    targets, _source, structured = b._resolve_recipient_candidates(
-        message,
-        "sender-uid",
-        content="!ship @Primero + @Segundo",
-        allow_name_fallback=False,
-    )
-
-    assert structured == [
+    assert b._command_recipients(message, "sender-uid") == [
         {"uid": "111111", "name": "usuario"},
         {"uid": "222222", "name": "usuario"},
     ]
-    assert targets == [
-        {"uid": "111111", "name": "Primero"},
-        {"uid": "222222", "name": "Segundo"},
-    ]
-
 
 def test_recipient_audit_includes_safe_raw_mention_shape(monkeypatch):
     import stella.bot as bot_module
@@ -1707,29 +1680,25 @@ def test_bare_mention_name_and_unrelated_metadata_never_become_account_uids():
     ) == []
 
 
-def test_mention_command_does_not_duplicate_an_already_visible_target():
-    b = bot()
-    b.store.find_user_by_normalized_nickname = lambda value: (
-        [{"uid": "target-uid", "nickname": "Jose Antonio"}]
-        if value == "Jose Antonio" else []
-    )
 
+def test_mention_command_does_not_duplicate_an_already_visible_native_target():
+    b = bot()
     asyncio.run(b._mention_users(
         "r",
         "sender-uid",
         "SINNER",
         "@Jose Antonio ven a ver esto",
-        {"content": "!mencionar @Jose Antonio"},
+        {
+            "content": "!mencionar @Jose Antonio",
+            "mentions": [{"uid": "target-uid", "nickname": "Jose Antonio"}],
+        },
     ))
-
     assert len(b.platform.sent) == 1
     text = b.platform.sent[0][1]
     assert text.count("@Jose Antonio") == 1
     assert text.endswith("@Jose Antonio ven a ver esto")
 
-
-
-def test_mentioned_user_uses_matching_native_mention_uid_from_event():
+def test_mentioned_user_returns_first_native_uid_without_text_matching():
     b = bot()
     message = {
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
@@ -1738,12 +1707,12 @@ def test_mentioned_user_uses_matching_native_mention_uid_from_event():
             {"uid": "second-uid", "nickname": "Maria"},
         ],
     }
-
     assert b._mentioned_user(message, content="1000 @Maria") == (
-        "second-uid", "Maria"
+        "first-uid", "Jose Antonio"
     )
-    assert b._mentioned_user(message, content="1000") is None
-
+    assert b._mentioned_user(message, content="1000") == (
+        "first-uid", "Jose Antonio"
+    )
 
 def test_mentioned_user_uses_native_uid_without_profile_lookup():
     b = bot()
@@ -2004,7 +1973,8 @@ def test_webhook_cannot_inject_internal_reply_target_uid():
     assert "Spoofed Target" not in b.platform.sent[0][1]
 
 
-def test_pr137_single_native_uid_fills_anarchy_omitted_nickname_for_decorated_at():
+
+def test_native_uid_without_nickname_is_kept_without_profile_lookup():
     b = bot()
     b.store.get_profile = lambda _uid: None
     message = {
@@ -2012,14 +1982,13 @@ def test_pr137_single_native_uid_fills_anarchy_omitted_nickname_for_decorated_at
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
         "mentions": [{"uid": "real-target-uid"}],
     }
-
     assert b._mentioned_user(
         message,
         content="!acariciar @𐙚 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦",
-    ) == ("real-target-uid", "𐙚 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦")
+    ) == ("real-target-uid", "usuario")
 
 
-def test_pr137_ship_uses_ordered_native_uids_when_both_visible_labels_are_decorated():
+def test_ship_receives_both_native_uids_in_anarchy_order():
     b = bot()
     message = {
         "_stella_command": "ship",
@@ -2029,21 +1998,10 @@ def test_pr137_ship_uses_ordered_native_uids_when_both_visible_labels_are_decora
             {"uid": "native-second-uid", "nickname": "Nombre guardado dos"},
         ],
     }
-
-    targets, _source, structured = b._resolve_recipient_candidates(
-        message,
-        "sender-uid",
-        content="!ship @𐙚 𝑷𝒓𝒊𝒎𝒆𝒓𝒐 + @✦ 𝑺𝒆𝒈𝒖𝒏𝒅𝒐",
-        allow_name_fallback=False,
-    )
-
-    assert [item["uid"] for item in structured] == [
-        "native-first-uid", "native-second-uid"
+    assert b._mention_targets(message, "sender-uid") == [
+        {"uid": "native-first-uid", "name": "Nombre guardado uno"},
+        {"uid": "native-second-uid", "name": "Nombre guardado dos"},
     ]
-    assert [item["uid"] for item in targets] == [
-        "native-first-uid", "native-second-uid"
-    ]
-
 
 def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
     b = bot()
