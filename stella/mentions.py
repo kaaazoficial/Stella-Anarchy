@@ -120,8 +120,15 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
     """Read account UIDs directly from Anarchy's native mentions metadata."""
     items: list[dict[str, Any]] = []
     seen: set[int] = set()
+    scalar_uid_fields = {
+        "users", "userIds", "user_ids", "uids",
+        "mentionedUsers", "mentioned_users",
+        "mentionUsers", "mention_users",
+    }
 
-    def collect(value: Any, depth: int = 0) -> None:
+    def collect(
+        value: Any, depth: int = 0, *, scalar_uid_context: bool = False
+    ) -> None:
         if len(items) >= MAX_MENTION_TARGETS or depth > MAX_MENTION_DEPTH:
             return
         if isinstance(value, bool):
@@ -132,7 +139,16 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
             return
         if isinstance(value, str):
             uid = value.strip()
-            if uid != "0" and re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", uid):
+            # A free string in mentions can be a display label. Accept it as a
+            # UID only in an explicit user-ID list; numeric scalar IDs remain
+            # unambiguous in Anarchy's flat legacy event shape.
+            if uid != "0" and (
+                uid.isdecimal()
+                or (
+                    scalar_uid_context
+                    and re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", uid)
+                )
+            ):
                 items.append({"uid": uid})
             return
         if isinstance(value, list):
@@ -141,7 +157,7 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
                 return
             seen.add(marker)
             for entry in value:
-                collect(entry, depth + 1)
+                collect(entry, depth + 1, scalar_uid_context=scalar_uid_context)
                 if len(items) >= MAX_MENTION_TARGETS:
                     break
             return
@@ -156,12 +172,16 @@ def mention_payload_items(raw: Any) -> list[dict[str, Any]]:
             items.append(value)
             return
         nested = [
-            value[key] for key in _MENTION_WRAPPERS
+            (key, value[key]) for key in _MENTION_WRAPPERS
             if isinstance(value.get(key), (dict, list))
         ]
         if nested:
-            for child in nested:
-                collect(child, depth + 1)
+            for key, child in nested:
+                collect(
+                    child,
+                    depth + 1,
+                    scalar_uid_context=key in scalar_uid_fields,
+                )
                 if len(items) >= MAX_MENTION_TARGETS:
                     break
             return
