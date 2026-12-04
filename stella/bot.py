@@ -1417,13 +1417,15 @@ class StellaBot:
     def _command_recipients(
         self, message: dict[str, Any], sender_uid: str = ""
     ) -> list[dict[str, str]]:
-        """Resolve recipients from native mention UIDs, then the replied author's UID."""
+        """Resolve a UID from native @, an exact typed-label match, or the replied author."""
         sender = str(
             sender_uid or message.get("_stella_sender_uid") or self._author(message)[0]
         ).strip()
         native_targets = self._structured_mention_targets(message, sender)
         cached_text_targets = message.get("_stella_text_mention_targets")
-        if isinstance(cached_text_targets, list):
+        if native_targets:
+            text_targets = []
+        elif isinstance(cached_text_targets, list):
             text_targets = [
                 item for item in cached_text_targets
                 if isinstance(item, dict) and str(item.get("uid") or "").strip()
