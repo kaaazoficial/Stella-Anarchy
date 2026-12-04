@@ -75,3 +75,19 @@ def test_opaque_native_uid_list_is_preserved_in_anarchy_order():
         {"uid": "first-uid", "name": "usuario"},
         {"uid": "second-uid", "name": "usuario"},
     ]
+
+
+def test_opaque_scalar_id_in_direct_mentions_is_resolved_against_visible_label():
+    assert mentions.structured_targets({
+        "mentions": ["opaque-account-id"],
+        "content": "!besar @DisplayName",
+    }) == [{
+        "uid": "opaque-account-id", "name": "usuario",
+    }]
+
+
+def test_plain_string_mention_matching_visible_label_is_left_for_name_fallback():
+    assert mentions.structured_targets({
+        "mentions": ["DisplayName"],
+        "content": "!besar @DisplayName",
+    }) == []
