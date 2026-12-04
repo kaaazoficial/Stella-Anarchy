@@ -1773,8 +1773,6 @@ def test_social_action_uses_target_uid_from_the_incoming_mention_event():
     assert session["target_uid"] == "native-target-uid"
 
 @pytest.mark.parametrize("command", ["roast", "acariciar", "ship"])
-
-@pytest.mark.parametrize("command", ["roast", "acariciar", "ship"])
 def test_native_anarchy_mention_uid_is_used_as_command_recipient(command):
     b = bot()
     decorated_name = "𓆩 ! 𝑼𝒔𝒖𝒂𝒓𝒊𝒐_42 ✦"
