@@ -263,18 +263,20 @@ def test_sinner_cannot_bypass_consent_using_display_name_only():
 
 def test_social_counter_message_sanitizes_sender_and_target_names():
     bot = make_bot()
-    bot._mentioned_user = lambda _message: ("target-uid", "Target\\u0060Name")
+    target_name = f"Target{chr(96)}Name"
+    sender_name = f"Sender{chr(96)}Name"
+    bot._mentioned_user = lambda _message: ("target-uid", target_name)
     message = {
         "_stella_social_action": "golpe",
         "messageId": "source-message",
     }
 
     asyncio.run(bot._social_action(
-        "room-1", "sender-uid", "Sender\\u0060Name", "@Target", message
+        "room-1", "sender-uid", sender_name, "@Target", message
     ))
 
     assert len(bot.platform.sent) == 1
     sent_content = bot.platform.sent[0][1]
     assert "SenderˋName" in sent_content
     assert "@TargetˋName" in sent_content
-    assert "\\u0060" not in sent_content
+    assert chr(96) not in sent_content
