@@ -1004,6 +1004,69 @@ def test_social_command_reply_resolves_sticker_author_from_webhook_reply_author(
         for phrase in ("acaricia suavemente", "pasa una mano", "caricia tranquila")
     )
 
+def test_social_command_reply_resolves_textless_sticker_from_recent_webhook_cache():
+    b = bot()
+
+    # Anarchy delivers a sticker as a message event with an author and ID,
+    # but no text body. The author must be cached before the empty-body return.
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "messageId": "sticker-message-id",
+            "type": "sticker",
+            "content": "",
+            "author": {"uid": "sticker-author-uid", "nickname": "PersonaSticker"},
+        },
+    }))
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "messageId": "interaction-command-id",
+            "content": "!acariciar",
+            "replyMessageId": "sticker-message-id",
+            "author": {"uid": "command-author-uid", "nickname": "Remitente"},
+        },
+    }))
+
+    assert b.platform.read_requests == []
+    assert len(b.platform.sent) == 1
+    assert "@PersonaSticker" in b.platform.sent[0][1]
+    assert any(
+        phrase in b.platform.sent[0][1].casefold()
+        for phrase in ("acaricia suavemente", "pasa una mano", "caricia tranquila")
+    )
+
+
+def test_recent_reply_author_cache_is_scoped_to_its_room():
+    b = bot()
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "other-room",
+        "message": {
+            "messageId": "same-message-id",
+            "type": "sticker",
+            "content": "",
+            "author": {"uid": "other-room-author", "nickname": "NoDebeUsarse"},
+        },
+    }))
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "content": "!acariciar",
+            "replyMessageId": "same-message-id",
+            "author": {"uid": "command-author-uid", "nickname": "Remitente"},
+        },
+    }))
+
+    assert len(b.platform.sent) == 1
+    assert "NoDebeUsarse" not in b.platform.sent[0][1]
+    assert "No pude recuperar a quién pertenece" in b.platform.sent[0][1]
+
+
 def test_mention_command_uses_verified_reply_author_without_native_mentions():
     b = bot()
     b.platform.read_messages["90212"] = {
@@ -1881,7 +1944,7 @@ def test_reply_target_is_resolved_from_reply_event_without_duplicate_cache():
             "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         },
     }))
-    assert not hasattr(b, "_reply_author_cache")
+    assert not getattr(b, "_reply_author_cache", {})
     assert b.platform.read_requests == []
     assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
@@ -2014,10 +2077,10 @@ def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
 
 
 
-def test_reply_target_resolution_does_not_create_a_second_author_cache():
+def test_reply_author_cache_is_limited_to_textless_stickers():
     b = bot()
-    assert not hasattr(b, "_reply_author_cache")
-    assert not hasattr(b, "_remember_reply_author")
+    assert not getattr(b, "_reply_author_cache", {})
+    assert callable(getattr(b, "_remember_reply_author", None))
 
 
 def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
@@ -2035,7 +2098,7 @@ def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
         "sender-uid",
     ))
     assert target == {"uid": "quoted-user-id", "name": "Nombre visible"}
-    assert not hasattr(b, "_reply_author_cache")
+    assert not getattr(b, "_reply_author_cache", {})
 
 
 def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
@@ -2055,7 +2118,7 @@ def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     }))
     assert b.platform.sent
     assert "Uso:" not in b.platform.sent[-1][1]
-    assert not hasattr(b, "_reply_author_cache")
+    assert not getattr(b, "_reply_author_cache", {})
 
 @pytest.mark.parametrize(
     ("native_mentions", "expected_uid", "expected_name"),

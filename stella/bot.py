@@ -10,7 +10,7 @@ import re
 import time
 import unicodedata
 import httpx
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from datetime import datetime, timezone
 from typing import Any
 
@@ -47,6 +47,9 @@ from stella.utilities import calculate_expression, format_calculation_result
 from stella.link_analysis import extract_message_urls, inspect_link_signals, format_link_signals, classify_link_policy
 
 log = logging.getLogger("stella.bot")
+
+_REPLY_AUTHOR_CACHE_TTL_SECONDS = 15 * 60
+_REPLY_AUTHOR_CACHE_MAX_ENTRIES = 1000
 
 def _normalized_payload_key(value: Any) -> str:
     """Normalize a JSON property name without interpreting its value."""
@@ -638,6 +641,10 @@ class StellaBot:
         self._warned_until: dict[tuple[str, str], float] = {}
         self._last_antispam_prune = 0.0
         self._auto_reply_cooldown: dict[tuple[str, int], float] = {}
+        # Recent message authors are kept only in bounded process memory. This
+        # covers stickers/attachments whose parent record may return 404 from
+        # Anarchy message-read, without turning Qdrant into an identity store.
+        self._reply_author_cache: OrderedDict[tuple[str, str], tuple[float, str, str]] = OrderedDict()
         # Game sessions exist only in RAM and expire automatically.
         self._game_sessions: dict[str, dict[str, Any]] = {}
         # Pending consent prompts are process-local, bounded, and short-lived.
@@ -1819,6 +1826,30 @@ class StellaBot:
             or message_data.get("deletedAt")
         )
         archive_type = archive_event_type(event_type)
+        message_kind = str(
+            message_data.get("type") or message_data.get("messageType")
+            or message_data.get("message_type") or ""
+        ).strip().casefold()
+        is_textless_sticker = (
+            message_kind == "sticker"
+            and not str(archive_content or "").strip()
+        )
+        if (
+            archive_type in {
+                "chat.message.in", "chat.message.out", "chat.message.edited",
+                "message.created", "message.create", "message.edited",
+            }
+            and is_textless_sticker
+            and archive_message_id is not None
+            and archive_uid
+        ):
+            # Anarchy's message-read endpoint can return 404 for textless
+            # stickers. Keep only these exact sticker author references in a
+            # short-lived process-local cache; ordinary text messages never
+            # enter it, and nothing is written to Qdrant or the room archive.
+            self._remember_reply_author(
+                room_id, str(archive_message_id), archive_uid, str(archive_name or "usuario")
+            )
         archive = getattr(self, "room_archive", None)
         enqueue_archive_event = getattr(archive, "enqueue_event", None)
         record_archive_event = getattr(archive, "record_event", None)
@@ -2315,6 +2346,10 @@ class StellaBot:
         return bool(author.get("isBot") or author.get("is_bot") or author.get("bot"))
 
     def _forget_room(self, room_id: str) -> None:
+        reply_cache = getattr(self, "_reply_author_cache", {})
+        for key in list(reply_cache):
+            if key[0] == str(room_id):
+                reply_cache.pop(key, None)
         for session_key in list(self.ai._memory):
             if session_key.startswith(str(room_id) + ":"):
                 self.ai.forget_session(session_key)
@@ -2670,6 +2705,68 @@ class StellaBot:
         )
         await self._reply(room_id, answer, message)
 
+    def _remember_reply_author(
+        self, room_id: str, message_id: str, author_uid: str, author_name: str
+    ) -> None:
+        """Keep a short-lived, content-free author index for recent webhook messages."""
+        room = str(room_id or "").strip()
+        reference = str(message_id or "").strip()
+        uid = str(author_uid or "").strip()
+        if not room or not reference or not uid or len(reference) > 160 or len(uid) > 160:
+            return
+        cache = getattr(self, "_reply_author_cache", None)
+        if not isinstance(cache, OrderedDict):
+            cache = OrderedDict()
+            self._reply_author_cache = cache
+        now = time.monotonic()
+        while cache:
+            oldest_key = next(iter(cache))
+            oldest_value = cache[oldest_key]
+            if (
+                not isinstance(oldest_value, tuple) or not oldest_value
+                or now - float(oldest_value[0]) > _REPLY_AUTHOR_CACHE_TTL_SECONDS
+            ):
+                cache.popitem(last=False)
+            else:
+                break
+        cache[(room, reference)] = (
+            now, uid, safe_display_name(author_name or "usuario")
+        )
+        cache.move_to_end((room, reference))
+        while len(cache) > _REPLY_AUTHOR_CACHE_MAX_ENTRIES:
+            cache.popitem(last=False)
+
+    def _cached_reply_author(
+        self, room_id: str, message_ids: list[str], excluded_uids: set[str]
+    ) -> dict[str, str] | None:
+        """Resolve only exact recent message IDs captured from signed webhooks."""
+        cache = getattr(self, "_reply_author_cache", None)
+        if not isinstance(cache, OrderedDict) or not cache:
+            return None
+        now = time.monotonic()
+        while cache:
+            oldest_key = next(iter(cache))
+            oldest_value = cache[oldest_key]
+            if (
+                not isinstance(oldest_value, tuple) or not oldest_value
+                or now - float(oldest_value[0]) > _REPLY_AUTHOR_CACHE_TTL_SECONDS
+            ):
+                cache.popitem(last=False)
+            else:
+                break
+        room = str(room_id or "").strip()
+        for message_id in message_ids:
+            reference = str(message_id or "").strip()
+            entry = cache.get((room, reference)) if reference else None
+            if not entry:
+                continue
+            _, uid, name = entry
+            if uid and uid not in excluded_uids:
+                cache[(room, reference)] = (now, uid, name)
+                cache.move_to_end((room, reference))
+                return {"uid": uid, "name": safe_display_name(name)}
+        return None
+
     async def _resolve_reply_target(
         self, room_id: str, message: dict[str, Any], sender_uid: str
     ) -> dict[str, str] | None:
@@ -2710,9 +2807,31 @@ class StellaBot:
             )
             return embedded
 
-        # Anarchy's exact message-read endpoint is authoritative for the quoted
-        # author. Qdrant is a historical fallback, not a prerequisite: webhooks
-        # can be delayed, missed, or still be waiting in the local outbox.
+        # Prefer the exact UID captured when the original webhook arrived.
+        # Sticker/attachment messages can be present in the chat and still be
+        # unavailable through Anarchy's message-read endpoint (404).
+        cached = self._cached_reply_author(str(room_id), reply_ids, excluded)
+        if cached:
+            audit_event(
+                "chat.reply_target.resolution",
+                room_id=str(room_id),
+                command=command,
+                outcome="resolved",
+                source="recent_webhook_message_cache",
+                lookup_attempted=False,
+                api_lookup_attempted=False,
+                embedded_author_present=False,
+                resolved_target_uid=cached["uid"],
+                reply_message_reference=reply_ids[0] if reply_ids else None,
+                message_reference=str(
+                    message.get("messageId") or message.get("message_id")
+                    or message.get("id") or ""
+                )[:160] or None,
+            )
+            return cached
+
+        # Anarchy's exact message-read endpoint remains the fallback for replies
+        # whose original webhook was not observed by this process.
         api_lookup_attempted = False
         api_lookup_outcome: str | None = None
         api_author_confirmed = False
