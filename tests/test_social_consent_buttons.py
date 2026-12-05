@@ -368,7 +368,7 @@ def test_counter_action_without_target_shows_usage_instead_of_silently_returning
     assert len(bot.platform.sent) == 1
     assert "Uso:" in bot.platform.sent[0][1]
     assert "Uso: !golpear." in bot.platform.sent[0][1]
-    assert "Menciona a la persona con @" in bot.platform.sent[0][1]
+    assert "menciona a la persona con @" in bot.platform.sent[0][1]
     assert bot._social_counter_interactions == {}
 
 def test_social_counter_message_sanitizes_sender_and_target_names():
