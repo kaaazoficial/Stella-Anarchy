@@ -60,7 +60,7 @@ def test_reply_target_does_not_resolve_the_command_sender_or_stella():
     asyncio.run(scenario())
 
 
-def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monkeypatch):
+def test_unresolved_reply_diagnostics_include_sender_but_no_unverified_target_uid(monkeypatch):
     import stella.bot as bot_module
 
     events = []
@@ -85,7 +85,9 @@ def test_reply_target_diagnostics_never_include_message_ids_or_account_uids(monk
     assert diagnostic["source"] == "reply_author_not_in_event"
     assert diagnostic["lookup_attempted"] is False
     assert diagnostic["reply_message_reference"] == "opaque-message-ref-12345"
-    assert "requester-7" not in repr(diagnostic)
+    assert diagnostic["sender_uid"] == "requester-7"
+    assert diagnostic["target_uid"] is None
+    assert diagnostic["target_uid_available"] is False
     assert "stella-bot" not in repr(diagnostic)
 
 
@@ -304,7 +306,7 @@ def test_reply_target_does_not_query_archive_across_rooms():
     assert calls == []
 
 
-def test_resolved_reply_diagnostics_include_target_uid_and_both_message_ids(monkeypatch):
+def test_unresolved_reply_diagnostics_include_sender_uid_and_both_message_refs(monkeypatch):
     import stella.bot as bot_module
 
     events = []
@@ -343,4 +345,6 @@ def test_resolved_reply_diagnostics_include_target_uid_and_both_message_ids(monk
     assert diagnostic["outcome"] == "unresolved"
     assert diagnostic["reply_message_reference"] == "quoted-message-ref"
     assert diagnostic["message_reference"] == "command-message-ref"
-    assert "requester-uid" not in repr(diagnostic)
+    assert diagnostic["sender_uid"] == "requester-uid"
+    assert diagnostic["target_uid"] is None
+    assert diagnostic["target_uid_available"] is False
