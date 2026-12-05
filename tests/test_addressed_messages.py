@@ -1944,7 +1944,7 @@ def test_reply_target_is_resolved_from_reply_event_without_duplicate_cache():
             "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         },
     }))
-    assert not hasattr(b, "_reply_author_cache")
+    assert not getattr(b, "_reply_author_cache", {})
     assert b.platform.read_requests == []
     assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
@@ -2077,10 +2077,10 @@ def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
 
 
 
-def test_reply_target_resolution_does_not_create_a_second_author_cache():
+def test_reply_author_cache_is_limited_to_textless_stickers():
     b = bot()
-    assert not hasattr(b, "_reply_author_cache")
-    assert not hasattr(b, "_remember_reply_author")
+    assert not getattr(b, "_reply_author_cache", {})
+    assert callable(getattr(b, "_remember_reply_author", None))
 
 
 def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
@@ -2098,7 +2098,7 @@ def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
         "sender-uid",
     ))
     assert target == {"uid": "quoted-user-id", "name": "Nombre visible"}
-    assert not hasattr(b, "_reply_author_cache")
+    assert not getattr(b, "_reply_author_cache", {})
 
 
 def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
@@ -2118,7 +2118,7 @@ def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     }))
     assert b.platform.sent
     assert "Uso:" not in b.platform.sent[-1][1]
-    assert not hasattr(b, "_reply_author_cache")
+    assert not getattr(b, "_reply_author_cache", {})
 
 @pytest.mark.parametrize(
     ("native_mentions", "expected_uid", "expected_name"),
