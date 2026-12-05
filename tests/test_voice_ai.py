@@ -578,11 +578,11 @@ async def test_dj_search_uses_available_catalogs_without_api_keys(monkeypatch):
 
     async def archive(query, limit):
         calls.append(("archive", query, limit))
-        return [{"url": "https://archive.org/a.mp3", "identifier": "a", "title": "A", "creator": "Artist", "license": "CC0", "source": "Archive"}]
+        return [{"url": "https://archive.org/a.mp3", "identifier": "a", "title": "Instrumental Study A", "creator": "Artist", "license": "CC0", "source": "Archive"}]
 
     async def commons(query, limit):
         calls.append(("commons", query, limit))
-        return [{"url": "https://upload.wikimedia.org/audio.ogg", "identifier": "b", "title": "B", "creator": "Artist", "license": "CC BY", "source": "Commons"}]
+        return [{"url": "https://upload.wikimedia.org/audio.ogg", "identifier": "b", "title": "Instrumental Study B", "creator": "Artist", "license": "CC BY", "source": "Commons"}]
 
     async def openverse(query, limit):
         calls.append(("openverse", query, limit))
@@ -1156,3 +1156,30 @@ async def test_disabling_room_reading_cancels_active_tts_and_releases_music_gate
     assert queue.empty()
     assert speech_done.is_set()
     assert not tts_active.is_set()
+
+
+@pytest.mark.asyncio
+async def test_music_search_does_not_return_an_unrelated_song():
+    voice = object.__new__(MusicVoice)
+    voice.search_results = {}
+
+    async def unrelated(query, limit):
+        return [{
+            "url": "https://archive.org/unrelated.mp3",
+            "title": "Different Track",
+            "creator": "Different Artist",
+            "license": "CC0",
+            "source": "Archive",
+        }]
+
+    voice.search_archive = unrelated
+    voice.search_wikimedia = unrelated
+    voice.search_openverse = unrelated
+    voice.search_ccmixter = unrelated
+    voice.search_audius = unrelated
+
+    ok, message = await voice.search_music("room", "Requested Artist Requested Song")
+
+    assert not ok
+    assert "No encontré pistas" in message
+    assert "room" not in voice.search_results
