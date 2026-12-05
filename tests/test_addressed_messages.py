@@ -1171,9 +1171,9 @@ def test_safe_display_name_normalizes_unicode_and_removes_decorative_marks():
     assert "茶" in cleaned
     assert "𝗥" in cleaned
     assert "𝕶" in cleaned
-    assert "\\u0338" not in cleaned
-    assert "\\u05b1" not in cleaned
-    assert "\\u0613" not in cleaned
+    assert "\u0338" not in cleaned
+    assert "\u05b1" not in cleaned
+    assert "\u0613" not in cleaned
     assert not any(
         unicodedata.category(char) in {"Mn", "Me"}
         and ord(char) != 0x20E3
@@ -1183,7 +1183,7 @@ def test_safe_display_name_normalizes_unicode_and_removes_decorative_marks():
     )
 
     # A normal decomposed Spanish accent is composed, not discarded.
-    assert safe_display_name("Cafe\\u0301") == "Café"
+    assert safe_display_name("Cafe\u0301") == "Café"
     # Emoji selectors and keycap sequences remain intact.
     assert safe_display_name("❤️ 1️⃣") == "❤️ 1️⃣"
 
@@ -1194,7 +1194,7 @@ def test_social_action_sends_unicode_decorated_target_with_safe_display_label():
     b = bot()
     decorated = "🪭̸ֱؓ : 茶 𝗥̸꯭ؒ𝗜ֱֱ𝕶̸̸⵿ٟ̀ؒؓ𝗬⵿𝖀⵿ ڄֱٜڅ"
     message = {
-        "_stella_social_action": "golpe",
+        "_stella_social_action": "acariciar",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
         "mentions": [{"uid": "target-uid", "nickname": decorated}],
         "messageId": "source-message",
@@ -1207,9 +1207,9 @@ def test_social_action_sends_unicode_decorated_target_with_safe_display_label():
     assert len(b.platform.sent) == 1
     outbound = b.platform.sent[0][1]
     assert "@" + safe_display_name(decorated) in outbound
-    assert "\\u0338" not in outbound
-    assert "\\u05b1" not in outbound
-    assert "\\u0613" not in outbound
+    assert "\u0338" not in outbound
+    assert "\u05b1" not in outbound
+    assert "\u0613" not in outbound
 
 def test_unresolvable_textual_target_preserves_verified_replied_author():
     b = bot()
