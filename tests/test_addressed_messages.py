@@ -1160,6 +1160,57 @@ def test_social_command_reply_uses_embedded_quoted_author_without_extra_api_call
     assert b.platform.sent_options[0]["return_message_id"] is True
 
 
+def test_safe_display_name_normalizes_unicode_and_removes_decorative_marks():
+    import unicodedata
+    from stella.text import safe_display_name
+
+    decorated = "🪭̸ֱؓ : 茶 𝗥̸꯭ؒ𝗜ֱֱ𝕶̸̸⵿ٟ̀ؒؓ𝗬⵿𝖀⵿ ڄֱٜڅ"
+    cleaned = safe_display_name(decorated)
+
+    assert "🪭" in cleaned
+    assert "茶" in cleaned
+    assert "𝗥" in cleaned
+    assert "𝕶" in cleaned
+    assert "\\u0338" not in cleaned
+    assert "\\u05b1" not in cleaned
+    assert "\\u0613" not in cleaned
+    assert not any(
+        unicodedata.category(char) in {"Mn", "Me"}
+        and ord(char) != 0x20E3
+        and not (0xFE00 <= ord(char) <= 0xFE0F)
+        and not (0xE0100 <= ord(char) <= 0xE01EF)
+        for char in cleaned
+    )
+
+    # A normal decomposed Spanish accent is composed, not discarded.
+    assert safe_display_name("Cafe\\u0301") == "Café"
+    # Emoji selectors and keycap sequences remain intact.
+    assert safe_display_name("❤️ 1️⃣") == "❤️ 1️⃣"
+
+
+def test_social_action_sends_unicode_decorated_target_with_safe_display_label():
+    from stella.text import safe_display_name
+
+    b = bot()
+    decorated = "🪭̸ֱؓ : 茶 𝗥̸꯭ؒ𝗜ֱֱ𝕶̸̸⵿ٟ̀ؒؓ𝗬⵿𝖀⵿ ڄֱٜڅ"
+    message = {
+        "_stella_social_action": "golpe",
+        "author": {"uid": "sender-uid", "nickname": "Emisor"},
+        "mentions": [{"uid": "target-uid", "nickname": decorated}],
+        "messageId": "source-message",
+    }
+
+    asyncio.run(b._social_action(
+        "room-1", "sender-uid", "Emisor", "@destinatario", message
+    ))
+
+    assert len(b.platform.sent) == 1
+    outbound = b.platform.sent[0][1]
+    assert "@" + safe_display_name(decorated) in outbound
+    assert "\\u0338" not in outbound
+    assert "\\u05b1" not in outbound
+    assert "\\u0613" not in outbound
+
 def test_unresolvable_textual_target_preserves_verified_replied_author():
     b = bot()
     b._social_interactions = {}
