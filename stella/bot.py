@@ -4106,32 +4106,45 @@ class StellaBot:
         if mentioned:
             mentioned = (str(mentioned[0]), safe_display_name(mentioned[1]))
         if not mentioned or mentioned[0] == uid:
+            # Never silently discard a social action. Do not guess an account
+            # from a display label: report whether the reply target or the
+            # explicit Anarchy mention could not be verified.
             reply_context = bool(
                 message.get("_stella_reply_target_unresolved")
                 or mention_system.reply_reference_objects(message)
                 or mention_system.reply_message_ids(message)
+                or any(
+                    _normalized_payload_key(key) in _REPLY_METADATA_KEYS
+                    for key in message
+                )
             )
-            if action in CONSENT_REQUIRED_SOCIAL_ACTIONS or action in SOCIAL_COUNTER_ACTIONS:
-                # Never publish a consent prompt or hint for an unverified
-                # visible label. A genuine reply context may get a neutral
-                # resolution error, but no interaction is initiated.
-                if reply_context:
-                    await self._reply(
-                        room_id,
-                        "No pude recuperar a quién pertenece el mensaje original. "
-                        "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo.",
-                        message,
-                    )
-                return
+            recipient_text = str(
+                message.get("_stella_recipient_text")
+                if "_stella_recipient_text" in message else args or ""
+            )
+            visible_labels = mention_system.visible_mention_labels(recipient_text)
+            has_native_mentions = bool(message.get("mentions"))
             if reply_context:
                 response = (
                     "No pude recuperar a quién pertenece el mensaje original. "
                     "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo."
                 )
-            else:
+            elif visible_labels or has_native_mentions:
                 response = (
-                    f"Uso: {self.settings.command_prefix}{message.get('_stella_social_action')}. "
-                    "Responde al mensaje de la persona con la que quieres interactuar."
+                    "No pude verificar la identidad de esa mención. "
+                    "Vuelve a seleccionar a la persona desde las sugerencias de Anarchy "
+                    "o responde directamente a uno de sus mensajes."
+                )
+            else:
+                command_name = str(
+                    message.get("_stella_command")
+                    or message.get("_stella_social_action")
+                    or action
+                )
+                prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
+                response = (
+                    f"Uso: {prefix}{command_name}. "
+                    "Responde al mensaje de esa persona o menciona a la persona con @."
                 )
             await self._reply(room_id, response, message)
             return
@@ -4439,12 +4452,8 @@ class StellaBot:
         rendered = selected.format(name=name, target=target)
 
         if action in CONSENT_REQUIRED_SOCIAL_ACTIONS:
-            # A visible @label is not an identity. Only a verified Anarchy
-            # mention or reply author can receive and authorize this action.
-            if not mentioned or mentioned[0] == uid:
-                # Do not create a consent request or a public response for a
-                # target whose account identity was not verified.
-                return
+            # The shared guard above guarantees a verified recipient before
+            # any consent request can be created.
             target_uid, target_name = mentioned
             target_label = "@" + target_name
             rendered = selected.format(name=name, target=target_label)
@@ -4505,10 +4514,8 @@ class StellaBot:
             return
 
         if action in SOCIAL_COUNTER_ACTIONS:
-            if not mentioned or mentioned[0] == uid:
-                # Do not create a consent request or a public response for a
-                # target whose account identity was not verified.
-                return
+            # The shared guard above guarantees a verified recipient before
+            # any counterattack button or interaction can be created.
             target_uid, target_name = mentioned
             source_id = message.get("messageId") or message.get("id")
             counter_label = "DEVOLVER NALGADA" if action == "nalgada" else "DEVOLVER GOLPE"

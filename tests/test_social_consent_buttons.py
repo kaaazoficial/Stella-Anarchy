@@ -42,6 +42,7 @@ def make_bot():
     bot.platform = FakePlatform()
     bot.store = FakeStore()
     bot._social_interactions = {}
+    bot._social_counter_interactions = {}
     bot._mentioned_user = lambda _message: ("target-uid", "Destino")
     return bot
 
@@ -295,13 +296,80 @@ def test_non_owner_still_requires_consent_for_intimate_actions():
 def test_sinner_cannot_bypass_consent_using_display_name_only():
     bot = make_bot()
     bot._mentioned_user = lambda _message: None
-    message = {"_stella_social_action": "beso", "messageId": "source-message"}
+    message = {
+        "_stella_social_action": "beso",
+        "_stella_command": "besar",
+        "messageId": "source-message",
+    }
 
     asyncio.run(bot._social_action("room-1", "not-the-owner", "SINNER", "@Destino", message))
 
-    assert bot.platform.sent == []
+    assert len(bot.platform.sent) == 1
+    assert "No pude verificar la identidad" in bot.platform.sent[0][1]
+    assert "quiere realizar la interacción" not in bot.platform.sent[0][1]
+    assert "buttons" not in bot.platform.sent[0][2]
     assert bot._social_interactions == {}
 
+
+
+def test_counter_action_reports_unverified_mention_instead_of_silently_returning():
+    bot = make_bot()
+    bot._mentioned_user = lambda _message: None
+    message = {
+        "_stella_social_action": "golpe",
+        "_stella_command": "golpear",
+        "messageId": "source-message",
+    }
+
+    asyncio.run(bot._social_action(
+        "room-1", "sender-uid", "Remitente", "@CuentaSinUID", message
+    ))
+
+    assert len(bot.platform.sent) == 1
+    content = bot.platform.sent[0][1]
+    assert "No pude verificar la identidad de esa mención" in content
+    assert "DEVOLVER GOLPE" not in str(bot.platform.sent[0][2].get("buttons"))
+    assert bot._social_counter_interactions == {}
+
+
+def test_counter_action_reports_unresolved_reply_instead_of_silently_returning():
+    bot = make_bot()
+    bot._mentioned_user = lambda _message: None
+    message = {
+        "_stella_social_action": "golpe",
+        "_stella_command": "golpear",
+        "_stella_reply_target_unresolved": True,
+        "replyMessageId": "quoted-message-ref",
+        "messageId": "source-message",
+    }
+
+    asyncio.run(bot._social_action(
+        "room-1", "sender-uid", "Remitente", "", message
+    ))
+
+    assert len(bot.platform.sent) == 1
+    assert "No pude recuperar a quién pertenece el mensaje original" in bot.platform.sent[0][1]
+    assert bot._social_counter_interactions == {}
+
+
+def test_counter_action_without_target_shows_usage_instead_of_silently_returning():
+    bot = make_bot()
+    bot._mentioned_user = lambda _message: None
+    message = {
+        "_stella_social_action": "golpe",
+        "_stella_command": "golpear",
+        "messageId": "source-message",
+    }
+
+    asyncio.run(bot._social_action(
+        "room-1", "sender-uid", "Remitente", "", message
+    ))
+
+    assert len(bot.platform.sent) == 1
+    assert "Uso:" in bot.platform.sent[0][1]
+    assert "Uso: !golpear." in bot.platform.sent[0][1]
+    assert "menciona a la persona con @" in bot.platform.sent[0][1]
+    assert bot._social_counter_interactions == {}
 
 def test_social_counter_message_sanitizes_sender_and_target_names():
     bot = make_bot()
