@@ -1568,7 +1568,7 @@ def test_valid_command_name_with_trailing_punctuation_is_normalized():
     asyncio.run(b.handle_event(_message("/pasear.")))
 
     assert len(b.platform.sent) == 1
-    assert "Uso: !pasear @usuario." in b.platform.sent[0][1]
+    assert "Uso: !pasear." in b.platform.sent[0][1]
     assert "Responde al mensaje" in b.platform.sent[0][1]
     assert "@usuario" not in b.platform.sent[0][1]
     assert "No reconozco" not in b.platform.sent[0][1]
