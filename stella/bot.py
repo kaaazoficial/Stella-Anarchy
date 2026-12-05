@@ -49,7 +49,7 @@ from stella.link_analysis import extract_message_urls, inspect_link_signals, for
 log = logging.getLogger("stella.bot")
 
 _REPLY_AUTHOR_CACHE_TTL_SECONDS = 15 * 60
-_REPLY_AUTHOR_CACHE_MAX_ENTRIES = 1000
+_REPLY_AUTHOR_CACHE_MAX_ENTRIES = 5000
 
 def _normalized_payload_key(value: Any) -> str:
     """Normalize a JSON property name without interpreting its value."""
@@ -1534,8 +1534,13 @@ class StellaBot:
             message.get("_stella_mention_raw_entry_types")
             or ",".join(sorted({type(entry).__name__ for entry in raw_entries}))
         )
-        if raw_count or reply_target or visible_label_count:
-            resolved_targets = native_targets or text_targets or ([reply_fallback] if reply_fallback else [])
+        reply_ids = mention_system.reply_message_ids(message)
+        reply_context = bool(
+            reply_ids or mention_system.reply_reference_objects(message)
+            or message.get("_stella_reply_target_unresolved")
+        )
+        resolved_targets = native_targets or text_targets or ([reply_fallback] if reply_fallback else [])
+        if raw_count or reply_target or visible_label_count or reply_context or resolved_targets:
             audit_event(
                 "chat.recipient.resolution",
                 room_id=str(message.get("_stella_room_id") or ""),
@@ -1548,12 +1553,19 @@ class StellaBot:
                 source=(
                     "native_mentions" if native_targets else
                     "exact_nickname" if text_targets else
-                    "reply_author" if reply_fallback else "no_uid"
+                    "reply_author" if reply_fallback else "reply_author_unresolved"
+                    if reply_context else "no_uid"
                 ),
+                sender_uid=sender or None,
                 target_count=len(resolved_targets),
-                # Keep exact IDs for diagnosis; the raw mention payload itself
-                # remains private and is never written to the logs.
+                # Emit both ends of the identity decision in the same event.
+                # The raw @ payload and visible names remain private.
                 resolved_target_uids=[target["uid"] for target in resolved_targets],
+                native_mention_uids=[target["uid"] for target in native_targets],
+                exact_nickname_uids=[target["uid"] for target in text_targets],
+                reply_target_uid=reply_target.get("uid") if reply_target else None,
+                reply_target_unresolved=bool(message.get("_stella_reply_target_unresolved")),
+                reply_message_reference=reply_ids[0] if reply_ids else None,
                 message_reference=str(
                     message.get("messageId") or message.get("message_id")
                     or message.get("id") or ""
@@ -1826,27 +1838,19 @@ class StellaBot:
             or message_data.get("deletedAt")
         )
         archive_type = archive_event_type(event_type)
-        message_kind = str(
-            message_data.get("type") or message_data.get("messageType")
-            or message_data.get("message_type") or ""
-        ).strip().casefold()
-        is_textless_sticker = (
-            message_kind == "sticker"
-            and not str(archive_content or "").strip()
-        )
         if (
             archive_type in {
-                "chat.message.in", "chat.message.out", "chat.message.edited",
+                "chat.message.in", "chat.message.edited",
                 "message.created", "message.create", "message.edited",
             }
-            and is_textless_sticker
             and archive_message_id is not None
             and archive_uid
         ):
-            # Anarchy's message-read endpoint can return 404 for textless
-            # stickers. Keep only these exact sticker author references in a
-            # short-lived process-local cache; ordinary text messages never
-            # enter it, and nothing is written to Qdrant or the room archive.
+            # Keep a short-lived, process-local index of authors for every
+            # authenticated inbound message. Anarchy's single-message endpoint
+            # can miss otherwise visible messages (including stickers), while
+            # the webhook already supplies both the message ID and its author.
+            # This cache is never written to Qdrant or the room archive.
             self._remember_reply_author(
                 room_id, str(archive_message_id), archive_uid, str(archive_name or "usuario")
             )
@@ -2797,6 +2801,9 @@ class StellaBot:
                 outcome="resolved",
                 source="webhook_reply_author",
                 lookup_attempted=False,
+                sender_uid=sender or None,
+                target_uid=embedded["uid"],
+                target_uid_available=True,
                 embedded_author_present=True,
                 resolved_target_uid=embedded["uid"],
                 reply_message_reference=reply_ids[0] if reply_ids else None,
@@ -2820,6 +2827,9 @@ class StellaBot:
                 source="recent_webhook_message_cache",
                 lookup_attempted=False,
                 api_lookup_attempted=False,
+                sender_uid=sender or None,
+                target_uid=cached["uid"],
+                target_uid_available=True,
                 embedded_author_present=False,
                 resolved_target_uid=cached["uid"],
                 reply_message_reference=reply_ids[0] if reply_ids else None,
@@ -2879,6 +2889,9 @@ class StellaBot:
                             lookup_attempted=False,
                             api_lookup_attempted=True,
                             api_lookup_outcome=api_lookup_outcome,
+                            sender_uid=sender or None,
+                            target_uid=target["uid"],
+                            target_uid_available=True,
                             embedded_author_present=bool(embedded),
                             resolved_target_uid=target["uid"],
                             reply_message_reference=reply_id,
@@ -2910,6 +2923,9 @@ class StellaBot:
                 lookup_attempted=False,
                 api_lookup_attempted=api_lookup_attempted,
                 api_lookup_outcome=api_lookup_outcome,
+                sender_uid=sender or None,
+                target_uid=None,
+                target_uid_available=False,
                 embedded_author_present=bool(embedded),
                 reply_message_reference=reply_ids[0] if reply_ids else None,
                 message_reference=str(

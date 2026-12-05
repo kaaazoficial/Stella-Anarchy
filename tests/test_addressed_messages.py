@@ -1004,19 +1004,30 @@ def test_social_command_reply_resolves_sticker_author_from_webhook_reply_author(
         for phrase in ("acaricia suavemente", "pasa una mano", "caricia tranquila")
     )
 
-def test_social_command_reply_resolves_textless_sticker_from_recent_webhook_cache():
+@pytest.mark.parametrize(
+    ("original_type", "original_content", "message_id"),
+    [
+        ("text", "Mensaje normal de prueba", "normal-message-id"),
+        ("sticker", "", "sticker-message-id"),
+    ],
+    ids=["normal-message", "textless-sticker"],
+)
+def test_social_command_reply_uses_recent_webhook_author_cache(
+    original_type, original_content, message_id
+):
     b = bot()
 
-    # Anarchy delivers a sticker as a message event with an author and ID,
-    # but no text body. The author must be cached before the empty-body return.
+    # Capture the author when the original inbound event arrives. This works
+    # for normal messages and textless stickers, even if Anarchy's read route
+    # later returns 404 for that exact message ID.
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
         "message": {
-            "messageId": "sticker-message-id",
-            "type": "sticker",
-            "content": "",
-            "author": {"uid": "sticker-author-uid", "nickname": "PersonaSticker"},
+            "messageId": message_id,
+            "type": original_type,
+            "content": original_content,
+            "author": {"uid": "original-author-uid", "nickname": "PersonaOriginal"},
         },
     }))
 
@@ -1026,14 +1037,14 @@ def test_social_command_reply_resolves_textless_sticker_from_recent_webhook_cach
         "message": {
             "messageId": "interaction-command-id",
             "content": "!acariciar",
-            "replyMessageId": "sticker-message-id",
+            "replyMessageId": message_id,
             "author": {"uid": "command-author-uid", "nickname": "Remitente"},
         },
     }))
 
     assert b.platform.read_requests == []
     assert len(b.platform.sent) == 1
-    assert "@PersonaSticker" in b.platform.sent[0][1]
+    assert "@PersonaOriginal" in b.platform.sent[0][1]
     assert any(
         phrase in b.platform.sent[0][1].casefold()
         for phrase in ("acaricia suavemente", "pasa una mano", "caricia tranquila")
@@ -1944,7 +1955,8 @@ def test_reply_target_is_resolved_from_reply_event_without_duplicate_cache():
             "author": {"uid": "sender-uid", "nickname": "Remitente de prueba"},
         },
     }))
-    assert not getattr(b, "_reply_author_cache", {})
+    cached = getattr(b, "_reply_author_cache", {})
+    assert cached[("room-1", "90211")][1] == "sender-uid"
     assert b.platform.read_requests == []
     assert any("@Persona citada" in sent[1] for sent in b.platform.sent)
     assert "Uso:" not in b.platform.sent[-1][1]
@@ -2077,10 +2089,137 @@ def test_pr137_resolver_does_not_promote_unverified_string_mentions_to_uids():
 
 
 
-def test_reply_author_cache_is_limited_to_textless_stickers():
+def test_reply_author_cache_is_short_lived_bounded_and_process_local():
+    from stella.bot import _REPLY_AUTHOR_CACHE_MAX_ENTRIES, _REPLY_AUTHOR_CACHE_TTL_SECONDS
+
     b = bot()
     assert not getattr(b, "_reply_author_cache", {})
     assert callable(getattr(b, "_remember_reply_author", None))
+    assert 0 < _REPLY_AUTHOR_CACHE_TTL_SECONDS <= 900
+    assert 1 <= _REPLY_AUTHOR_CACHE_MAX_ENTRIES <= 5000
+
+
+def test_reply_resolution_audit_logs_sender_and_quoted_author_uids(caplog):
+    import json
+    import logging
+
+    b = bot()
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        target = asyncio.run(b._resolve_reply_target(
+            "room-audit",
+            {
+                "messageId": "command-message-id",
+                "replyMessage": {
+                    "messageId": "quoted-message-id",
+                    "author": {"uid": "quoted-target-uid", "nickname": "Persona citada"},
+                },
+            },
+            "command-sender-uid",
+        ))
+
+    assert target == {"uid": "quoted-target-uid", "name": "Persona citada"}
+    events = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "stella.audit" and '"event":"chat.reply_target.resolution"' in record.message
+    ]
+    assert events
+    assert events[-1]["sender_uid"] == "command-sender-uid"
+    assert events[-1]["target_uid"] == "quoted-target-uid"
+    assert events[-1]["target_uid_available"] is True
+
+
+def test_native_at_command_audit_logs_sender_and_recipient_uids(caplog):
+    import json
+    import logging
+
+    b = bot()
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        asyncio.run(b.handle_event({
+            "type": "message",
+            "threadId": "room-audit",
+            "message": {
+                "messageId": "mention-command-id",
+                "content": "!acariciar @PersonaObjetivo",
+                "author": {"uid": "mention-sender-uid", "nickname": "Remitente"},
+                "mentions": [{"uid": "mention-target-uid", "nickname": "PersonaObjetivo"}],
+            },
+        }))
+
+    events = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "stella.audit" and '"event":"chat.recipient.resolution"' in record.message
+    ]
+    assert events
+    assert events[-1]["sender_uid"] == "mention-sender-uid"
+    assert events[-1]["resolved_target_uids"] == ["mention-target-uid"]
+    assert events[-1]["native_mention_uids"] == ["mention-target-uid"]
+
+
+def test_unresolved_reply_audit_logs_sender_and_marks_target_missing(caplog):
+    import json
+    import logging
+
+    b = bot()
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        asyncio.run(b.handle_event({
+            "type": "message",
+            "threadId": "room-audit",
+            "message": {
+                "messageId": "unresolved-command-id",
+                "content": "!acariciar",
+                "replyMessageId": "missing-parent-reference",
+                "author": {"uid": "unresolved-sender-uid", "nickname": "Remitente"},
+            },
+        }))
+
+    events = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "stella.audit" and record.message.startswith('{"event":')
+    ]
+    reply_events = [e for e in events if e.get("event") == "chat.reply_target.resolution"]
+    recipient_events = [e for e in events if e.get("event") == "chat.recipient.resolution"]
+    assert reply_events and recipient_events
+    assert reply_events[-1]["sender_uid"] == "unresolved-sender-uid"
+    assert reply_events[-1].get("target_uid") is None
+    assert reply_events[-1]["target_uid_available"] is False
+    assert recipient_events[-1]["sender_uid"] == "unresolved-sender-uid"
+    assert recipient_events[-1]["outcome"] == "unresolved"
+    assert recipient_events[-1]["target_count"] == 0
+
+
+def test_typed_at_command_audit_logs_sender_and_exact_nickname_uid(caplog):
+    import json
+    import logging
+
+    b = bot()
+    b.store.find_user_by_normalized_nickname = lambda label: (
+        [{"uid": "typed-target-uid", "nickname": "PersonaObjetivo"}]
+        if label == "PersonaObjetivo" else []
+    )
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        asyncio.run(b.handle_event({
+            "type": "message",
+            "threadId": "room-audit",
+            "message": {
+                "messageId": "typed-mention-command-id",
+                "content": "!acariciar @PersonaObjetivo",
+                "author": {"uid": "typed-sender-uid", "nickname": "Remitente"},
+                "mentions": [{"nickname": "PersonaObjetivo"}],
+            },
+        }))
+
+    events = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "stella.audit" and '"event":"chat.recipient.resolution"' in record.message
+    ]
+    assert events
+    assert events[-1]["sender_uid"] == "typed-sender-uid"
+    assert events[-1]["exact_nickname_uids"] == ["typed-target-uid"]
+    assert events[-1]["resolved_target_uids"] == ["typed-target-uid"]
 
 
 def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
@@ -2118,7 +2257,8 @@ def test_outer_webhook_reply_author_is_forwarded_to_the_command_message():
     }))
     assert b.platform.sent
     assert "Uso:" not in b.platform.sent[-1][1]
-    assert not getattr(b, "_reply_author_cache", {})
+    cached = getattr(b, "_reply_author_cache", {})
+    assert cached[("room-1", "command-message-id")][1] == "sender-uid"
 
 @pytest.mark.parametrize(
     ("native_mentions", "expected_uid", "expected_name"),
@@ -2284,4 +2424,5 @@ def test_reply_archive_uses_the_same_author_uid_parser_as_commands(author_fields
         {"replyMessageId": "synthetic-original-message-id"},
         "different-sender-uid",
     ))
-    assert target is None
+    assert target == {"uid": expected_uid, "name": "Persona de prueba"}
+    assert "actor_uid" not in archived
