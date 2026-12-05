@@ -42,6 +42,7 @@ def make_bot():
     bot.platform = FakePlatform()
     bot.store = FakeStore()
     bot._social_interactions = {}
+    bot._social_counter_interactions = {}
     bot._mentioned_user = lambda _message: ("target-uid", "Destino")
     return bot
 
