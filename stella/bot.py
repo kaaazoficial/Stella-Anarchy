@@ -4143,8 +4143,8 @@ class StellaBot:
                 )
                 prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
                 response = (
-                    f"Uso: {prefix}{command_name} @usuario. "
-                    "También puedes responder directamente a un mensaje de esa persona."
+                    f"Uso: {prefix}{command_name}. "
+                    "Menciona a la persona con @ o responde directamente a uno de sus mensajes."
                 )
             await self._reply(room_id, response, message)
             return
