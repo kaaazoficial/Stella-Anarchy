@@ -2709,12 +2709,16 @@ class StellaBot:
             cache = OrderedDict()
             self._reply_author_cache = cache
         now = time.monotonic()
-        for key, value in list(cache.items()):
+        while cache:
+            oldest_key = next(iter(cache))
+            oldest_value = cache[oldest_key]
             if (
-                not isinstance(value, tuple) or not value
-                or now - float(value[0]) > _REPLY_AUTHOR_CACHE_TTL_SECONDS
+                not isinstance(oldest_value, tuple) or not oldest_value
+                or now - float(oldest_value[0]) > _REPLY_AUTHOR_CACHE_TTL_SECONDS
             ):
-                cache.pop(key, None)
+                cache.popitem(last=False)
+            else:
+                break
         cache[(room, reference)] = (
             now, uid, safe_display_name(author_name or "usuario")
         )
@@ -2730,12 +2734,16 @@ class StellaBot:
         if not isinstance(cache, OrderedDict) or not cache:
             return None
         now = time.monotonic()
-        for key, value in list(cache.items()):
+        while cache:
+            oldest_key = next(iter(cache))
+            oldest_value = cache[oldest_key]
             if (
-                not isinstance(value, tuple) or not value
-                or now - float(value[0]) > _REPLY_AUTHOR_CACHE_TTL_SECONDS
+                not isinstance(oldest_value, tuple) or not oldest_value
+                or now - float(oldest_value[0]) > _REPLY_AUTHOR_CACHE_TTL_SECONDS
             ):
-                cache.pop(key, None)
+                cache.popitem(last=False)
+            else:
+                break
         room = str(room_id or "").strip()
         for message_id in message_ids:
             reference = str(message_id or "").strip()
@@ -2744,6 +2752,7 @@ class StellaBot:
                 continue
             _, uid, name = entry
             if uid and uid not in excluded_uids:
+                cache[(room, reference)] = (now, uid, name)
                 cache.move_to_end((room, reference))
                 return {"uid": uid, "name": safe_display_name(name)}
         return None
