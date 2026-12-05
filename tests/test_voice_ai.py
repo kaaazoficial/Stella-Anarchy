@@ -28,6 +28,83 @@ def test_stella_models_use_configured_defaults(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_music_search_preserves_the_exact_requested_song_query(monkeypatch):
+    monkeypatch.setenv("MUSIC_AI_SEARCH", "1")
+    voice = object.__new__(MusicVoice)
+    voice.search_results = {}
+    received = []
+
+    class MisleadingAI:
+        async def optimize_music_query(self, query):
+            return "completely different song"
+
+    voice.ai = MisleadingAI()
+
+    async def catalog(query, limit):
+        received.append(query)
+        return [{
+            "url": "https://archive.org/exact.mp3",
+            "title": "Requested Song",
+            "creator": "Requested Artist",
+            "license": "CC0",
+            "source": "Archive",
+        }]
+
+    voice.search_archive = catalog
+    voice.search_wikimedia = catalog
+    voice.search_openverse = catalog
+    voice.search_ccmixter = catalog
+    voice.search_audius = catalog
+
+    ok, _ = await voice.search_music("room", "Requested Artist - Requested Song")
+
+    assert ok
+    assert received
+    assert set(received) == {"Requested Artist - Requested Song"}
+
+
+@pytest.mark.asyncio
+async def test_active_track_reads_music_volume_dynamically():
+    voice = object.__new__(MusicVoice)
+    state = {
+        "connected": True,
+        "music_source": object(),
+        "music_volume": 0.75,
+        "music_skip": asyncio.Event(),
+        "music_paused": asyncio.Event(),
+        "transition_ms": 0,
+    }
+    state["music_paused"].set()
+    voice.rooms = {"room": state}
+    observed = []
+
+    async def fake_play(source, data, volume, **kwargs):
+        observed.append(volume())
+        state["music_volume"] = 0.2
+        observed.append(volume())
+
+    voice._play_audio_bytes = fake_play
+    await voice._play_audio_with_recovery("room", state, b"audio", {"title": "track"})
+
+    assert observed == [0.75, 0.2]
+
+
+@pytest.mark.asyncio
+async def test_enable_reading_reports_missing_tts_dependencies():
+    voice = object.__new__(MusicVoice)
+    voice._load_errors = {"tts": "ModuleNotFoundError"}
+    voice._load_audio = lambda **kwargs: False
+
+    async def unexpected_join(room_id):
+        raise AssertionError("No debe intentar unirse si TTS no está disponible")
+
+    voice.ensure_room = unexpected_join
+    ok, message = await voice.enable_reading("room", True)
+
+    assert not ok
+    assert "faltan dependencias" in message
+
+@pytest.mark.asyncio
 async def test_groq_is_used_when_gemini_fails(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "gemini-test")
     monkeypatch.setenv("GROQ_API_KEY", "groq-test")
