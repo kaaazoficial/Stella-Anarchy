@@ -810,7 +810,7 @@ def test_reply_to_stella_allows_a_natural_followup(monkeypatch):
     assert calls[0][3] == "¿Y qué piensas?"
 
 
-def test_unaddressed_messages_are_not_read_aloud_even_when_voice_reading_is_enabled():
+def test_unaddressed_messages_are_read_aloud_when_voice_reading_is_enabled():
     b = bot()
     b.voice.enabled = True
 
@@ -821,7 +821,7 @@ def test_unaddressed_messages_are_not_read_aloud_even_when_voice_reading_is_enab
     }))
 
     assert b.platform.sent == []
-    assert b.voice.speech == []
+    assert b.voice.speech == [("r", "Hola a todos")]
 
 
 @pytest.mark.parametrize("content", [
