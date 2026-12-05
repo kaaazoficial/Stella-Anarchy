@@ -727,7 +727,7 @@ class MusicVoice:
                     await source.capture_frame(rtc_frame)
 
     async def _play_audio_bytes(
-        self, source: Any, data: bytes, volume: float, *, room_id: str,
+        self, source: Any, data: bytes, volume: Any, *, room_id: str,
         skip_event=None, pause_event=None, fade_ms: int = 0,
         duck_state: dict[str, Any] | None = None,
         capture_lock: asyncio.Lock | None = None,
@@ -767,7 +767,8 @@ class MusicVoice:
                     and duck_state["tts_active"].is_set()
                 )
                 duck_gain = float(duck_state.get("music_duck_gain", 0.28)) if duck_active else 1.0
-                samples = self._frame_samples(frame, volume * duck_gain, self._np)
+                current_volume = volume() if callable(volume) else volume
+                samples = self._frame_samples(frame, float(current_volume) * duck_gain, self._np)
                 if samples.size and fade_samples:
                     fade_in = min(1.0, max(0.0, (position + samples.size) / fade_samples))
                     fade_out = 1.0
@@ -1402,21 +1403,14 @@ class MusicVoice:
         text = " ".join(str(query or "").split())[:180]
         if not text:
             return False, "Uso: !dj buscar <artista, canción, género o ambiente>."
-        lookup = text
-        if os.getenv("MUSIC_AI_SEARCH", "1").strip().casefold() not in {"0", "false", "off"}:
-            try:
-                ai = getattr(self, "ai", None)
-                if ai:
-                    lookup = await ai.optimize_music_query(text) or text
-            except Exception:
-                log.info("Music query optimization skipped.")
-
+        # Song titles and artist names are identifiers, not prompts. Send the
+        # user's exact query to every catalogue instead of paraphrasing it with AI.
         providers = [
-            ("Internet Archive", self.search_archive, lookup, 5),
-            ("Wikimedia Commons", self.search_wikimedia, lookup, 5),
-            ("Openverse", self.search_openverse, lookup, 5),
-            ("ccMixter", self.search_ccmixter, lookup, 5),
-            ("Audius", self.search_audius, lookup, 5),
+            ("Internet Archive", self.search_archive, text, 5),
+            ("Wikimedia Commons", self.search_wikimedia, text, 5),
+            ("Openverse", self.search_openverse, text, 5),
+            ("ccMixter", self.search_ccmixter, text, 5),
+            ("Audius", self.search_audius, text, 5),
         ]
         if os.getenv("JAMENDO_CLIENT_ID", "").strip():
             providers.append(("Jamendo", self.search_jamendo, lookup, 4))
@@ -1664,7 +1658,8 @@ class MusicVoice:
                 await asyncio.sleep(0.5)
             try:
                 await self._play_audio_bytes(
-                    state["music_source"], data, state["music_volume"],
+                    state["music_source"], data,
+                    lambda: float(state.get("music_volume", 0.75)),
                     room_id=room_id, skip_event=state["music_skip"],
                     pause_event=lambda: self._wait_music_gate(state),
                     fade_ms=int(state.get("transition_ms", 500)),
@@ -1819,6 +1814,12 @@ class MusicVoice:
 
     async def enable_reading(self, room_id: str, enabled: bool) -> tuple[bool, str]:
         if enabled:
+            if not self._load_audio(tts=True):
+                detail = ", ".join(sorted(self._load_errors)) or "dependencias de audio"
+                return False, (
+                    "No pude activar la lectura: faltan dependencias de voz "
+                    f"({detail}). Revisa la instalación del servicio."
+                )
             ok, message = await self.ensure_room(room_id)
             if not ok:
                 return False, message
