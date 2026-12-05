@@ -2177,7 +2177,7 @@ def test_unresolved_reply_audit_logs_sender_and_marks_target_missing(caplog):
     events = [
         json.loads(record.message)
         for record in caplog.records
-        if record.name == "stella.audit"
+        if record.name == "stella.audit" and record.message.startswith('{"event":')
     ]
     reply_events = [e for e in events if e.get("event") == "chat.reply_target.resolution"]
     recipient_events = [e for e in events if e.get("event") == "chat.recipient.resolution"]
