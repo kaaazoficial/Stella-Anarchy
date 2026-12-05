@@ -48,8 +48,8 @@ from stella.link_analysis import extract_message_urls, inspect_link_signals, for
 
 log = logging.getLogger("stella.bot")
 
-_REPLY_AUTHOR_CACHE_TTL_SECONDS = 60 * 60
-_REPLY_AUTHOR_CACHE_MAX_ENTRIES = 5000
+_REPLY_AUTHOR_CACHE_TTL_SECONDS = 15 * 60
+_REPLY_AUTHOR_CACHE_MAX_ENTRIES = 1000
 
 def _normalized_payload_key(value: Any) -> str:
     """Normalize a JSON property name without interpreting its value."""
@@ -1826,17 +1826,27 @@ class StellaBot:
             or message_data.get("deletedAt")
         )
         archive_type = archive_event_type(event_type)
+        message_kind = str(
+            message_data.get("type") or message_data.get("messageType")
+            or message_data.get("message_type") or ""
+        ).strip().casefold()
+        is_textless_sticker = (
+            message_kind == "sticker"
+            and not str(archive_content or "").strip()
+        )
         if (
             archive_type in {
                 "chat.message.in", "chat.message.out", "chat.message.edited",
                 "message.created", "message.create", "message.edited",
             }
+            and is_textless_sticker
             and archive_message_id is not None
             and archive_uid
         ):
-            # Cache the author's UID before any content-based early return so
-            # textless sticker/attachment webhooks remain addressable. This is
-            # process-local, TTL-bounded and never written to Qdrant/archive.
+            # Anarchy's message-read endpoint can return 404 for textless
+            # stickers. Keep only these exact sticker author references in a
+            # short-lived process-local cache; ordinary text messages never
+            # enter it, and nothing is written to Qdrant or the room archive.
             self._remember_reply_author(
                 room_id, str(archive_message_id), archive_uid, str(archive_name or "usuario")
             )
