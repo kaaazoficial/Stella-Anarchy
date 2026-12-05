@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 from collections import deque
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -178,6 +179,21 @@ def _safe_filename(value: str) -> str | None:
 def _clean(value: Any, limit: int = 160) -> str:
     text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value or ""))
     return " ".join(text.split())[:limit]
+
+
+_MUSIC_QUERY_STOP_WORDS = {
+    "a", "an", "and", "de", "del", "el", "la", "las", "los", "the",
+    "un", "una", "y", "feat", "ft", "official", "audio", "video",
+}
+
+
+def _music_query_tokens(value: str) -> list[str]:
+    normalized = unicodedata.normalize("NFKD", str(value or "").casefold())
+    normalized = "".join(char for char in normalized if not unicodedata.combining(char))
+    return [
+        token for token in re.findall(r"[a-z0-9]+", normalized)
+        if len(token) > 1 and token not in _MUSIC_QUERY_STOP_WORDS
+    ]
 
 
 class MusicVoice:
@@ -1436,6 +1452,22 @@ class MusicVoice:
             if url and url not in seen_urls:
                 seen_urls.add(url)
                 unique.append(item)
+        query_tokens = _music_query_tokens(text)
+        if len(query_tokens) >= 2:
+            relevant: list[tuple[int, dict[str, Any]]] = []
+            minimum_matches = max(1, (len(query_tokens) + 1) // 2)
+            for item in unique:
+                metadata = _music_query_tokens(
+                    f"{item.get('title') or ''} {item.get('creator') or ''}"
+                )
+                metadata_text = " ".join(metadata)
+                matched = sum(1 for token in set(query_tokens) if token in metadata_text)
+                if matched >= minimum_matches:
+                    relevant.append((matched, item))
+            # Never offer an unrelated track as a substitute for a named song.
+            unique = [
+                item for _, item in sorted(relevant, key=lambda pair: pair[0], reverse=True)
+            ]
         unique = unique[:8]
         if not unique:
             if errors == len(providers):
