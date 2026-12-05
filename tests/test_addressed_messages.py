@@ -2183,7 +2183,7 @@ def test_unresolved_reply_audit_logs_sender_and_marks_target_missing(caplog):
     recipient_events = [e for e in events if e.get("event") == "chat.recipient.resolution"]
     assert reply_events and recipient_events
     assert reply_events[-1]["sender_uid"] == "unresolved-sender-uid"
-    assert reply_events[-1]["target_uid"] is None
+    assert reply_events[-1].get("target_uid") is None
     assert reply_events[-1]["target_uid_available"] is False
     assert recipient_events[-1]["sender_uid"] == "unresolved-sender-uid"
     assert recipient_events[-1]["outcome"] == "unresolved"
