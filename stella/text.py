@@ -23,12 +23,22 @@ _DISPLAY_NAME_TRANSLATION = str.maketrans({
 
 
 def safe_display_name(value: object, *, fallback: str = "Usuario", max_length: int = 80) -> str:
-    """Render an Anarchy account label without injecting Markdown or message tags."""
-    raw = str(value or "")
+    """Normalize account labels and remove unsafe markup and decorative combining marks."""
+    raw = unicodedata.normalize("NFC", str(value or ""))
     cleaned: list[str] = []
     for character in raw:
         category = unicodedata.category(character)
+        codepoint = ord(character)
         if category in {"Cf", "Cs"}:
+            continue
+        if category in {"Mn", "Me"} and not (
+            codepoint == 0x20E3
+            or 0xFE00 <= codepoint <= 0xFE0F
+            or 0xE0100 <= codepoint <= 0xE01EF
+        ):
+            # Decorative accents and overlay marks are not needed to identify
+            # an account and can make Anarchy reject outbound mention text.
+            # Keep emoji variation selectors and the keycap mark.
             continue
         if category in {"Cc", "Zl", "Zp"}:
             cleaned.append(" ")
