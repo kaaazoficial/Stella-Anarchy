@@ -311,7 +311,11 @@ def test_native_anarchy_mention_uid_resolves_target_without_name_lookup():
 
 def test_visible_at_name_without_native_uid_is_not_resolved_when_unknown():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda *_args: []
+
+    def forbidden_lookup(*_args):
+        raise AssertionError("an @ label must not be resolved through a profile nickname")
+
+    b.store.find_user_by_normalized_nickname = forbidden_lookup
     message = {
         "content": "!acariciar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
@@ -344,10 +348,11 @@ def test_invalid_zero_numeric_mention_uid_is_rejected():
 
 def test_ambiguous_or_known_visible_name_without_native_uid_is_not_resolved():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda _value: [
-        {"uid": "target-1", "nickname": "Destino"},
-        {"uid": "target-2", "nickname": "Destino"},
-    ]
+
+    def forbidden_lookup(*_args):
+        raise AssertionError("nickname uniqueness does not establish account identity")
+
+    b.store.find_user_by_normalized_nickname = forbidden_lookup
     assert b._mentioned_user({
         "content": "!besar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
@@ -446,10 +451,11 @@ def test_native_mention_uid_is_used_even_with_format_controls_in_text():
 
 def test_multiple_visible_names_without_native_uid_are_not_resolved():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda _value: [
-        {"uid": "jose-uid", "nickname": "Jose Antonio"},
-        {"uid": "maria-uid", "nickname": "Maria Sol"},
-    ]
+
+    def forbidden_lookup(*_args):
+        raise AssertionError("ship recipients must come from native Anarchy UID metadata")
+
+    b.store.find_user_by_normalized_nickname = forbidden_lookup
     assert b._mention_targets({
         "content": "!ship @Jose Antonio + @Maria Sol",
     }, "sender-uid") == []
@@ -1929,7 +1935,11 @@ def test_native_mention_uid_remains_authoritative_over_visible_name():
 
 def test_mention_command_includes_the_verified_reply_target_without_reply_wrapper():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda _value: []
+
+    def forbidden_lookup(*_args):
+        raise AssertionError("reply author resolution must not search nicknames")
+
+    b.store.find_user_by_normalized_nickname = forbidden_lookup
     message = {
         "_stella_reply_target": {"uid": "quoted-uid", "name": "Persona citada"}
     }
@@ -2329,6 +2339,42 @@ def test_typed_at_command_audit_logs_unresolved_without_profile_lookup(caplog):
     assert events[-1]["target_count"] == 0
     assert "exact_nickname_uids" not in events[-1]
 
+
+
+
+def test_profile_does_not_fall_back_to_requester_for_unresolved_explicit_at():
+    b = bot()
+    profile_reads = []
+    b.store.get_profile = lambda target_uid: profile_reads.append(target_uid) or {
+        "uid": target_uid, "nickname": "Profile", "custom_title": "",
+        "bio": "", "status": "", "points": 0,
+    }
+    message = {
+        "content": "!perfil @Destino",
+        "mentions": [],
+        "author": {"uid": "owner", "nickname": "Owner"},
+    }
+
+    asyncio.run(b._profile("room", "owner", "Owner", "@Destino", message))
+
+    assert profile_reads == []
+    assert "No pude identificar esa cuenta" in b.platform.sent[-1][1]
+
+
+def test_warnings_does_not_show_global_register_for_unresolved_explicit_at():
+    b = bot()
+    warning_reads = []
+    b.store.warnings = lambda *args: warning_reads.append(args) or []
+    message = {
+        "content": "!warnings @Destino",
+        "mentions": [],
+        "author": {"uid": "owner", "nickname": "Owner"},
+    }
+
+    asyncio.run(b._warnings("room", "owner", "Owner", "@Destino", message))
+
+    assert warning_reads == []
+    assert "No pude verificar esa cuenta" in b.platform.sent[-1][1]
 
 def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
     b = bot()

@@ -1448,7 +1448,6 @@ class StellaBot:
 
         visible_labels = self._recipient_mention_labels(message)
         raw_mentions = message.get("mentions")
-        mention_payload_present = bool(raw_mentions)
         raw_entries = (
             raw_mentions if isinstance(raw_mentions, list)
             else [raw_mentions] if raw_mentions is not None else []
@@ -1456,6 +1455,7 @@ class StellaBot:
         raw_count = int(
             message.get("_stella_mention_raw_entry_count", len(raw_entries)) or 0
         )
+        mention_payload_present = bool(raw_mentions) or raw_count > 0
         raw_keys = str(
             message.get("_stella_mention_raw_entry_keys")
             or ",".join(sorted({
@@ -1480,20 +1480,39 @@ class StellaBot:
         unresolved_mention_intent = bool(visible_labels or mention_payload_present)
         if native_targets:
             resolved_targets = native_targets
-        elif unresolved_mention_intent:
+            source = "native_mentions"
+            error_reason = None
+        elif visible_labels:
             resolved_targets = []
+            source = "explicit_mention_unresolved"
+            error_reason = "explicit_mention_missing_native_uid"
+        elif mention_payload_present:
+            resolved_targets = []
+            source = "native_mention_unresolved"
+            error_reason = "native_mention_missing_user_uid"
+        elif reply_target:
+            resolved_targets = [reply_target]
+            source = "reply_author"
+            error_reason = None
+        elif reply_context:
+            resolved_targets = []
+            source = "reply_author_unresolved"
+            error_reason = "reply_author_uid_unavailable"
         else:
-            resolved_targets = [reply_target] if reply_target else []
+            resolved_targets = []
+            source = "no_uid"
+            error_reason = "recipient_not_specified"
+
+        # All recipient-bearing commands can inspect the same decision object:
+        # verified UID + safe display name, identity source, and failure reason.
+        message["_stella_recipient_resolution"] = {
+            "outcome": "resolved" if resolved_targets else "unresolved",
+            "source": source,
+            "targets": [dict(target) for target in resolved_targets],
+            "error": error_reason,
+        }
 
         if raw_count or reply_target or visible_labels or reply_context or resolved_targets:
-            source = (
-                "native_mentions" if native_targets else
-                "explicit_mention_unresolved" if visible_labels else
-                "native_mention_unresolved" if mention_payload_present else
-                "reply_author" if reply_target else
-                "reply_author_unresolved" if reply_context else
-                "no_uid"
-            )
             audit_event(
                 "chat.recipient.resolution",
                 room_id=str(message.get("_stella_room_id") or ""),
@@ -1504,6 +1523,7 @@ class StellaBot:
                 )[:48],
                 outcome="resolved" if resolved_targets else "unresolved",
                 source=source,
+                error=error_reason,
                 sender_uid=sender or None,
                 target_count=len(resolved_targets),
                 resolved_target_uids=[target["uid"] for target in resolved_targets],

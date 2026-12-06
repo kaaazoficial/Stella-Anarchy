@@ -120,6 +120,13 @@ def test_explicit_unresolved_at_never_falls_back_to_verified_reply_author():
     }
 
     assert bot._command_recipients(message) == []
+    resolution = message.get("_stella_recipient_resolution")
+    assert resolution == {
+        "outcome": "unresolved",
+        "source": "explicit_mention_unresolved",
+        "targets": [],
+        "error": "explicit_mention_missing_native_uid",
+    }
 
 
 def test_malformed_native_mention_payload_never_falls_back_to_reply_author():
@@ -131,6 +138,8 @@ def test_malformed_native_mention_payload_never_falls_back_to_reply_author():
     }
 
     assert bot._command_recipients(message) == []
+    assert message["_stella_recipient_resolution"]["source"] == "native_mention_unresolved"
+    assert message["_stella_recipient_resolution"]["error"] == "native_mention_missing_user_uid"
 
 
 def test_social_command_does_not_resolve_reply_when_explicit_at_is_unverified():
