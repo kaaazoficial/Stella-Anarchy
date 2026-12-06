@@ -4282,17 +4282,20 @@ class StellaBot:
                 if "_stella_recipient_text" in message else args or ""
             )
             visible_labels = mention_system.visible_mention_labels(recipient_text)
-            has_native_mentions = bool(message.get("mentions"))
-            if reply_context:
-                response = (
-                    "No pude recuperar a quién pertenece el mensaje original. "
-                    "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo."
-                )
-            elif visible_labels or has_native_mentions:
+            has_native_mentions = (
+                bool(message.get("mentions"))
+                or bool(message.get("_stella_mention_raw_entry_count"))
+            )
+            if visible_labels or has_native_mentions:
                 response = (
                     "No pude verificar la identidad de esa mención. "
                     "Vuelve a seleccionar a la persona desde las sugerencias de Anarchy "
                     "o responde directamente a uno de sus mensajes."
+                )
+            elif reply_context:
+                response = (
+                    "No pude recuperar a quién pertenece el mensaje original. "
+                    "Responde directamente a un mensaje reciente de esa persona y vuelve a intentarlo."
                 )
             else:
                 command_name = str(
