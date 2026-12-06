@@ -1717,6 +1717,20 @@ class StellaBot:
                     queue.append(child)
         return result
 
+    @staticmethod
+    def _interaction_actor_identity(event: dict[str, Any]) -> dict[str, str] | None:
+        """Read the clicker's UID only from the interaction's user object."""
+        for container in StellaBot._event_payload_containers(event):
+            user = container.get("user")
+            if not isinstance(user, dict):
+                continue
+            identity = mention_system.identity_from_object(
+                user, allow_generic_id=False
+            )
+            if identity:
+                return identity
+        return None
+
     def capture_reply_author(self, event: dict[str, Any]) -> bool:
         """Index an inbound author synchronously before acknowledging its webhook."""
         containers = self._event_payload_containers(event)
@@ -2038,22 +2052,39 @@ class StellaBot:
                 if callable(stop_speech):
                     await stop_speech()
                 return
-            user = event.get("user") or {}
-            if not isinstance(user, dict):
-                user = {}
+            interaction_event = dict(event)
+            for field in ("messageId", "message_id", "buttonId", "button_id", "label", "eventId"):
+                if interaction_event.get(field) not in (None, ""):
+                    continue
+                for container in event_containers:
+                    value = container.get(field)
+                    if value not in (None, ""):
+                        interaction_event[field] = value
+                        break
+            interaction_event["type"] = "interaction"
+            interaction_event.setdefault("threadId", room_id)
+            interaction_actor = self._interaction_actor_identity(event)
+            if interaction_actor:
+                # Hand downstream handlers a canonical, verified actor object.
+                interaction_event["user"] = {
+                    "uid": interaction_actor["uid"],
+                    "nickname": interaction_actor["name"],
+                }
+            else:
+                interaction_event.pop("user", None)
             audit_event(
                 "chat.interaction",
                 room_id=room_id,
-                message_id=event.get("messageId"),
-                button_id=event.get("buttonId"),
-                label=event.get("label"),
-                uid=user.get("uid") or user.get("userId") or user.get("id"),
-                nickname=user.get("nickname") or user.get("displayName"),
-                event_id=event.get("eventId"),
+                message_id=interaction_event.get("messageId") or interaction_event.get("message_id"),
+                button_id=interaction_event.get("buttonId") or interaction_event.get("button_id"),
+                label=interaction_event.get("label"),
+                uid=interaction_actor.get("uid") if interaction_actor else None,
+                nickname=interaction_actor.get("name") if interaction_actor else None,
+                event_id=interaction_event.get("eventId"),
             )
-            if await self._handle_social_interaction(room_id, event):
+            if await self._handle_social_interaction(room_id, interaction_event):
                 return
-            await self.voice.handle_interaction(event)
+            await self.voice.handle_interaction(interaction_event)
             return
         if event_type in {"room.end", "room.kicked", "thread.removed"}:
             audit_event("chat.room.ended", room_id=room_id, event_type=event_type)
@@ -2146,9 +2177,9 @@ class StellaBot:
             room_id=room_id,
             room_name=archive_room_name,
             message_id=archive_message_id,
-            actor_uid=uid or archive_uid or author.get("userId") or author.get("id"),
+            actor_uid=uid or archive_uid or None,
             actor_name=name or archive_name,
-            uid=uid or author.get("userId") or author.get("id"),
+            uid=uid or archive_uid or None,
             nickname=name,
             reply_to_message_id=archive_reply_id,
             author_role=author.get("role"),
@@ -4813,10 +4844,8 @@ class StellaBot:
                 if callable(editor):
                     await editor(str(room_id), message_id, remove_buttons=True)
                 return True
-            user = event.get("user") or event.get("author") or {}
-            if not isinstance(user, dict):
-                user = {}
-            actor_uid = str(user.get("uid") or user.get("userId") or user.get("user_id") or user.get("id") or "").strip()
+            actor = self._interaction_actor_identity(event)
+            actor_uid = str(actor.get("uid") or "").strip() if actor else ""
             if actor_uid != str(counter.get("target_uid") or ""):
                 audit_event("chat.social_counter.unauthorized", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid or None)
                 return True
@@ -4859,13 +4888,8 @@ class StellaBot:
                 await editor(str(room_id), message_id, remove_buttons=True)
             return True
 
-        user = event.get("user") or event.get("author") or {}
-        if not isinstance(user, dict):
-            user = {}
-        actor_uid = str(
-            user.get("uid") or user.get("userId") or user.get("user_id")
-            or user.get("id") or ""
-        ).strip()
+        actor = self._interaction_actor_identity(event)
+        actor_uid = str(actor.get("uid") or "").strip() if actor else ""
         if not actor_uid or actor_uid != str(session.get("target_uid") or ""):
             audit_event(
                 "chat.social_interaction.unauthorized",
