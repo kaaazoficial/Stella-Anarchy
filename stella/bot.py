@@ -1429,6 +1429,32 @@ class StellaBot:
         sender = str(
             sender_uid or message.get("_stella_sender_uid") or self._author(message)[0]
         ).strip()
+        cached_resolution = message.get("_stella_recipient_resolution")
+        if isinstance(cached_resolution, dict) and isinstance(cached_resolution.get("targets"), list):
+            cached_source = str(cached_resolution.get("source") or "")
+            if cached_source in {
+                "native_mentions", "explicit_mention_unresolved",
+                "native_mention_unresolved", "reply_author",
+                "reply_author_unresolved", "no_uid",
+            }:
+                cached_targets = []
+                for candidate in cached_resolution["targets"]:
+                    target = mention_system.identity_from_object(
+                        candidate, allow_generic_id=False
+                    )
+                    if not target:
+                        return []
+                    if (
+                        target["uid"] == sender
+                        or target["uid"] in self._stella_identity_ids()
+                    ):
+                        continue
+                    target["name"] = safe_display_name(
+                        candidate.get("name") or target["name"]
+                    )
+                    cached_targets.append(target)
+                return cached_targets
+
         native_targets = self._structured_mention_targets(message, sender)
 
         reply = message.get("_stella_reply_target")
@@ -2514,6 +2540,9 @@ class StellaBot:
         # accepts harmless trailing punctuation such as /pasear. without
         # interpreting punctuation elsewhere in the message as a command.
         command = normalize_command_name(parts[0])
+        # Discard client-supplied internal resolution metadata. The trusted
+        # result is rebuilt from this signed Anarchy event below.
+        message.pop("_stella_recipient_resolution", None)
         # Keep the original Anarchy event intact for recipient resolution when
         # normalized command args omit a native mention annotation.
         message.setdefault(
@@ -2662,6 +2691,8 @@ class StellaBot:
                 message["_stella_reply_target"] = reply_target
             else:
                 message["_stella_reply_target_unresolved"] = True
+        if command in target_commands:
+            self._command_recipients(message, uid)
         if command in social_actions:
             message["_stella_social_action"] = SOCIAL_ACTION_COMMANDS.get(command, command)
             await self._social_action(room_id, uid, name, args, message)

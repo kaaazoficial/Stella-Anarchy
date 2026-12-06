@@ -34,6 +34,10 @@ def test_native_mention_uid_is_the_recipient_without_profile_lookup():
     assert bot._command_recipients(message) == [
         {"uid": "target-uid", "name": "Target"}
     ]
+    # A handler receives the already-decided result and must not reinterpret @ text.
+    assert bot._command_recipients({
+        **message, "content": "!acariciar @AnotherName",
+    }) == [{"uid": "target-uid", "name": "Target"}]
     assert message["_stella_recipient_resolution"] == {
         "outcome": "resolved",
         "source": "native_mentions",
