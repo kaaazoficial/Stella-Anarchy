@@ -1422,6 +1422,40 @@ class StellaBot:
             )
         return mention_system.visible_mention_labels(content)
 
+    def _has_other_user_mention_payload(
+        self, message: dict[str, Any], sender_uid: str = ""
+    ) -> bool:
+        """Ignore mentions of Stella/the sender; detect recipient or malformed mentions."""
+        raw = message.get("mentions")
+        try:
+            raw_count = int(message.get("_stella_mention_raw_entry_count") or 0)
+        except (TypeError, ValueError):
+            raw_count = 1
+        if not raw:
+            return raw_count > 0
+
+        items = mention_system.mention_payload_items(
+            raw, visible_labels=self._recipient_mention_labels(message)
+        )
+        # A non-empty payload that cannot be interpreted safely is still an
+        # attempted recipient, so it must block reply-author substitution.
+        if not items:
+            return True
+
+        excluded = set(self._stella_identity_ids())
+        sender = str(sender_uid or message.get("_stella_sender_uid") or "").strip()
+        if sender:
+            excluded.add(sender)
+        for item in items:
+            identity = mention_system.identity_from_object(
+                item, allow_generic_id=False
+            )
+            if not identity:
+                return True
+            if identity["uid"] not in excluded:
+                return True
+        return False
+
     def _command_recipients(
         self, message: dict[str, Any], sender_uid: str = ""
     ) -> list[dict[str, str]]:
@@ -1485,7 +1519,7 @@ class StellaBot:
         raw_count = int(
             message.get("_stella_mention_raw_entry_count", len(raw_entries)) or 0
         )
-        mention_payload_present = bool(raw_mentions) or raw_count > 0
+        mention_payload_present = self._has_other_user_mention_payload(message, sender)
         raw_keys = str(
             message.get("_stella_mention_raw_entry_keys")
             or ",".join(sorted({
@@ -1581,8 +1615,9 @@ class StellaBot:
         """Whether a command tried to address a member, even if its UID was invalid."""
         return bool(
             self._recipient_mention_labels(message)
-            or message.get("mentions")
-            or bool(message.get("_stella_mention_raw_entry_count"))
+            or self._has_other_user_mention_payload(
+                message, str(message.get("_stella_sender_uid") or self._author(message)[0])
+            )
             or message.get("_stella_reply_target")
             or message.get("_stella_reply_target_unresolved")
             or mention_system.reply_reference_objects(message)
@@ -2671,10 +2706,7 @@ class StellaBot:
         message.pop("_stella_reply_target_unresolved", None)
         native_recipient_uids = self._structured_mention_targets(message, uid)
         explicit_recipient_labels = self._recipient_mention_labels(message)
-        native_mention_payload_present = (
-            bool(message.get("mentions"))
-            or bool(message.get("_stella_mention_raw_entry_count"))
-        )
+        native_mention_payload_present = self._has_other_user_mention_payload(message, uid)
         if (
             command in target_commands
             and reply_context
@@ -4282,10 +4314,7 @@ class StellaBot:
                 if "_stella_recipient_text" in message else args or ""
             )
             visible_labels = mention_system.visible_mention_labels(recipient_text)
-            has_native_mentions = (
-                bool(message.get("mentions"))
-                or bool(message.get("_stella_mention_raw_entry_count"))
-            )
+            has_native_mentions = self._has_other_user_mention_payload(message, uid)
             if visible_labels or has_native_mentions:
                 response = (
                     "No pude verificar la identidad de esa mención. "

@@ -109,6 +109,20 @@ def test_sender_and_stella_are_never_recipient_targets():
     ]
 
 
+def test_mention_to_stella_does_not_block_verified_reply_author_fallback():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "mentions": [{"uid": "stella-bot", "nickname": "Stella"}],
+        "replyMessage": {"author": {"uid": "quoted-uid", "nickname": "Quoted"}},
+    }
+
+    assert bot._command_recipients(message) == [
+        {"uid": "quoted-uid", "name": "Quoted"}
+    ]
+    assert message["_stella_recipient_resolution"]["source"] == "reply_author"
+
+
 def test_visible_at_name_without_native_uid_never_uses_profile_lookup():
     class ForbiddenLookup:
         def find_user_by_normalized_nickname(self, *_args):
