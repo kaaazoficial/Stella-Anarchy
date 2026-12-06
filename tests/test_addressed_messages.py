@@ -116,7 +116,7 @@ def test_inbound_webhook_author_is_saved_in_local_sqlite_for_later_replies(tmp_p
     b.store = Store(tmp_path / "stella.sqlite3")
     b.store.initialize()
 
-    asyncio.run(b.handle_event({
+    event = {
         "type": event_type,
         "threadId": "room-1",
         "message": {
@@ -124,7 +124,13 @@ def test_inbound_webhook_author_is_saved_in_local_sqlite_for_later_replies(tmp_p
             "content": "Mensaje original de prueba",
             "author": {"uid": "verified-author-uid", "nickname": "Persona original"},
         },
-    }))
+    }
+    assert b.capture_reply_author(event) is True
+    assert b.store.find_message_author("room-1", ["original-message-id"]) == {
+        "uid": "verified-author-uid",
+        "name": "Persona original",
+    }
+    asyncio.run(b.handle_event(event))
 
     # The local index must work even after the in-memory hot cache is gone.
     b._reply_author_cache.clear()
