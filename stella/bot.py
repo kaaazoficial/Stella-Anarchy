@@ -2053,16 +2053,30 @@ class StellaBot:
                     await stop_speech()
                 return
             interaction_event = dict(event)
-            for field in ("messageId", "message_id", "buttonId", "button_id", "label", "eventId"):
-                if interaction_event.get(field) not in (None, ""):
+            interaction_fields = (
+                ("threadId", ("threadId", "thread_id")),
+                ("messageId", ("messageId", "message_id")),
+                ("buttonId", ("buttonId", "button_id")),
+                ("eventId", ("eventId", "event_id")),
+                ("label", ("label",)),
+            )
+            for canonical, aliases in interaction_fields:
+                if interaction_event.get(canonical) not in (None, ""):
                     continue
                 for container in event_containers:
-                    value = container.get(field)
-                    if value not in (None, ""):
-                        interaction_event[field] = value
+                    value = next(
+                        (
+                            container.get(alias) for alias in aliases
+                            if container.get(alias) not in (None, "")
+                        ),
+                        None,
+                    )
+                    if value is not None:
+                        interaction_event[canonical] = value
                         break
             interaction_event["type"] = "interaction"
-            interaction_event.setdefault("threadId", room_id)
+            if not interaction_event.get("threadId") and room_id:
+                interaction_event["threadId"] = room_id
             interaction_actor = self._interaction_actor_identity(event)
             if interaction_actor:
                 # Hand downstream handlers a canonical, verified actor object.
