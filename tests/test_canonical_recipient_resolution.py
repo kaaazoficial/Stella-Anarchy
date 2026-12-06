@@ -123,6 +123,22 @@ def test_mention_to_stella_does_not_block_verified_reply_author_fallback():
     assert message["_stella_recipient_resolution"]["source"] == "reply_author"
 
 
+def test_malformed_member_mention_is_not_hidden_by_stella_self_mention():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "mentions": [
+            {"uid": "stella-bot", "nickname": "Stella"},
+            {"nickname": "Unresolved member"},
+        ],
+        "replyMessage": {"author": {"uid": "quoted-uid", "nickname": "Quoted"}},
+    }
+
+    assert bot._command_recipients(message) == []
+    assert message["_stella_recipient_resolution"]["source"] == "native_mention_unresolved"
+    assert message["_stella_recipient_resolution"]["error"] == "native_mention_missing_user_uid"
+
+
 def test_visible_at_name_without_native_uid_never_uses_profile_lookup():
     class ForbiddenLookup:
         def find_user_by_normalized_nickname(self, *_args):

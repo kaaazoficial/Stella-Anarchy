@@ -1437,10 +1437,35 @@ class StellaBot:
         items = mention_system.mention_payload_items(
             raw, visible_labels=self._recipient_mention_labels(message)
         )
-        # A non-empty payload that cannot be interpreted safely is still an
-        # attempted recipient, so it must block reply-author substitution.
-        if not items:
+
+        def raw_leaf_count(value: Any, depth: int = 0) -> int:
+            if depth > 12:
+                return 1
+            if isinstance(value, list):
+                if not value:
+                    return 0
+                return sum(raw_leaf_count(item, depth + 1) for item in value)
+            if isinstance(value, dict):
+                if mention_system.identity_from_object(
+                    value, allow_generic_id=False
+                ):
+                    return 1
+                nested = [
+                    value[key] for key in mention_system._MENTION_WRAPPERS
+                    if isinstance(value.get(key), (dict, list))
+                ]
+                if nested:
+                    count = sum(raw_leaf_count(item, depth + 1) for item in nested)
+                    return count or 1
+                return 1
+            return 1
+
+        # If any raw mention entry was dropped as malformed, the payload is
+        # unresolved even when another entry merely mentions Stella or sender.
+        if raw_leaf_count(raw) != len(items):
             return True
+        if not items:
+            return False
 
         excluded = set(self._stella_identity_ids())
         sender = str(sender_uid or message.get("_stella_sender_uid") or "").strip()
