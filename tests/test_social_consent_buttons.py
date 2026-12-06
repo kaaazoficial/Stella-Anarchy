@@ -108,6 +108,113 @@ def test_consent_button_from_another_member_is_ignored():
     assert bot.platform.edited == []
 
 
+def test_generic_interaction_user_id_cannot_authorize_consent():
+    bot = make_bot()
+    bot._social_interactions[("room-1", "prompt-1")] = {
+        "target_uid": "target-uid",
+        "sender_uid": "sender-uid",
+        "sender_name": "Sinner",
+        "target_name": "Destino",
+        "response": "Sinner besa a @Destino.",
+        "created_at": 1,
+        "expires_at": 10**12,
+    }
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_accept",
+         "user": {"id": "target-uid", "nickname": "Destino"}},
+    ))
+
+    assert handled is True
+    assert ("room-1", "prompt-1") in bot._social_interactions
+    assert bot.platform.sent == []
+    assert bot.platform.edited == []
+
+
+def test_message_author_is_not_used_as_interaction_clicker():
+    bot = make_bot()
+    bot._social_interactions[("room-1", "prompt-1")] = {
+        "target_uid": "target-uid",
+        "sender_uid": "sender-uid",
+        "sender_name": "Sinner",
+        "target_name": "Destino",
+        "response": "Sinner besa a @Destino.",
+        "created_at": 1,
+        "expires_at": 10**12,
+    }
+
+    handled = asyncio.run(bot._handle_social_interaction(
+        "room-1",
+        {"messageId": "prompt-1", "buttonId": "social_accept",
+         "author": {"uid": "target-uid", "nickname": "Destino"}},
+    ))
+
+    assert handled is True
+    assert ("room-1", "prompt-1") in bot._social_interactions
+    assert bot.platform.sent == []
+
+
+def test_nested_interaction_user_uid_is_extracted_from_signed_envelope():
+    bot = make_bot()
+    assert bot._interaction_actor_identity({
+        "type": "wrapper",
+        "data": {
+            "type": "interaction",
+            "user": {"uid": "target-uid", "nickname": "Destino"},
+        },
+    }) == {"uid": "target-uid", "name": "Destino"}
+
+
+def test_generic_nested_interaction_user_id_is_not_an_actor_uid():
+    bot = make_bot()
+    assert bot._interaction_actor_identity({
+        "type": "wrapper",
+        "data": {
+            "type": "interaction",
+            "user": {"id": "not-a-uid", "nickname": "Destino"},
+        },
+    }) is None
+
+
+def test_handle_event_normalizes_wrapped_interaction_fields_before_dispatch():
+    bot = make_bot()
+    received = []
+
+    async def not_silenced():
+        return False
+
+    async def capture_interaction(event):
+        received.append(event)
+
+    bot._global_chat_silenced = not_silenced
+    bot.voice = SimpleNamespace(handle_interaction=capture_interaction)
+    event = {
+        "type": "webhook",
+        "data": {
+            "type": "interaction",
+            "thread_id": "room-1",
+            "message_id": "prompt-1",
+            "button_id": "play_1",
+            "event_id": "event-1",
+            "user": {"uid": "target-uid", "nickname": "Destino"},
+        },
+    }
+
+    asyncio.run(bot.handle_event(event))
+
+    assert len(received) == 1
+    assert received[0]["type"] == "interaction"
+    assert received[0]["threadId"] == "room-1"
+    assert received[0]["messageId"] == "prompt-1"
+    assert received[0]["buttonId"] == "play_1"
+    assert received[0]["eventId"] == "event-1"
+    assert received[0]["user"] == {
+        "uid": "target-uid",
+        "nickname": "Destino",
+    }
+
+
 def test_recipient_accepts_once_and_buttons_are_removed():
     bot = make_bot()
     bot._social_interactions[("room-1", "prompt-1")] = {

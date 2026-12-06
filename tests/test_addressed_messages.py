@@ -404,6 +404,46 @@ def test_ship_uses_native_mention_uid_for_target():
     assert "Emisor" in b.platform.sent[0][1]
     assert "Destino" in b.platform.sent[0][1]
 
+def test_author_raw_rejects_generic_author_id_as_account_uid():
+    b = bot()
+    uid, name = b._author_raw({
+        "messageId": "message-123",
+        "author": {"id": "author-record-id", "nickname": "Visible Name"},
+    })
+    assert uid == ""
+    assert name == "Visible Name"
+
+
+def test_author_raw_skips_generic_id_object_and_uses_explicit_sender_uid():
+    b = bot()
+    uid, name = b._author_raw({
+        "author": {"id": "author-record-id", "nickname": "Wrong Object"},
+        "sender": {"userId": "verified-account-uid", "nickname": "Verified Sender"},
+    })
+    assert uid == "verified-account-uid"
+    assert name == "Verified Sender"
+
+
+def test_capture_reply_author_does_not_cache_generic_author_id(tmp_path):
+    from stella.storage import Store
+
+    b = bot()
+    b.store = Store(tmp_path / "stella.sqlite3")
+    b.store.initialize()
+    event = {
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "message-123",
+            "content": "Mensaje sin UID verificable",
+            "author": {"id": "author-record-id", "nickname": "Visible Name"},
+        },
+    }
+
+    assert b.capture_reply_author(event) is False
+    assert b.store.find_message_author("room-1", ["message-123"]) is None
+
+
 def test_author_resolution_accepts_sender_user_id_and_flattened_events():
     b = bot()
     calls = []

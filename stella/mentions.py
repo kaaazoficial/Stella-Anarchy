@@ -83,9 +83,9 @@ def _clean_name(value: Any, fallback: str = "usuario") -> str:
 
 
 def identity_from_object(
-    value: Any, *, allow_generic_id: bool = True
+    value: Any, *, allow_generic_id: bool = False
 ) -> dict[str, str] | None:
-    """Read a user UID from an account object, not an arbitrary scalar."""
+    """Read an explicit account UID; generic id is disabled unless opted into."""
     if not isinstance(value, dict):
         return None
     fields = _MENTION_ID_FIELDS if allow_generic_id else _UID_FIELDS

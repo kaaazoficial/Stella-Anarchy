@@ -3,6 +3,13 @@ from __future__ import annotations
 from stella import mentions
 
 
+def test_identity_from_object_rejects_generic_id_by_default():
+    assert mentions.identity_from_object({
+        "id": "record-id",
+        "nickname": "Visible Name",
+    }) is None
+
+
 def test_anarchy_structured_mentions_accept_uid_aliases_and_common_wrapper():
     message = {
         "mentions": {
