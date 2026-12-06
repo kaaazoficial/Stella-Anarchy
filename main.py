@@ -72,6 +72,7 @@ seen_events: OrderedDict[str, float] = OrderedDict()
 _active_event_tasks: set[asyncio.Task[None]] = set()
 _dispatch_semaphore: asyncio.Semaphore | None = None
 _room_dispatch_locks: dict[str, asyncio.Lock] = {}
+_room_dispatch_lock_users: dict[str, int] = {}
 WEBHOOK_DISPATCH_CONCURRENCY = 4
 _WEBHOOK_MESSAGE_TYPES = frozenset({
     "message", "message.created", "message_create",
@@ -324,20 +325,29 @@ async def _dispatch_verified_event(event: dict[str, Any], event_key: str) -> Non
     # semaphore, preserving same-room arrival order without serializing other rooms.
     lock_key = room_id or f"unknown-room:{event_key}"
     room_lock = _room_dispatch_locks.setdefault(lock_key, asyncio.Lock())
+    _room_dispatch_lock_users[lock_key] = _room_dispatch_lock_users.get(lock_key, 0) + 1
     try:
-        async with room_lock:
-            async with _dispatch_semaphore:
-                await bot.handle_event(event)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        METRICS["webhook_dispatch_failures"] += 1
-        log.exception(
-            "Background event processing failed after webhook acknowledgement; event id=%s",
-            event_key[:80],
-        )
-    else:
-        METRICS["webhook_dispatch_completed"] += 1
+        try:
+            async with room_lock:
+                async with _dispatch_semaphore:
+                    await bot.handle_event(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            METRICS["webhook_dispatch_failures"] += 1
+            log.exception(
+                "Background event processing failed after webhook acknowledgement; event id=%s",
+                event_key[:80],
+            )
+        else:
+            METRICS["webhook_dispatch_completed"] += 1
+    finally:
+        remaining = _room_dispatch_lock_users.get(lock_key, 1) - 1
+        if remaining <= 0:
+            _room_dispatch_lock_users.pop(lock_key, None)
+            _room_dispatch_locks.pop(lock_key, None)
+        else:
+            _room_dispatch_lock_users[lock_key] = remaining
 
 
 async def receive_webhook(request: Request) -> dict[str, bool]:
