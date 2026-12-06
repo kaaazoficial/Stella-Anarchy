@@ -1192,25 +1192,45 @@ class StellaBot:
 
     @staticmethod
     def _author_raw(message: dict[str, Any]) -> tuple[str, str]:
-        """Read original Anarchy author fields for the local profile index."""
-        author = next(
-            (
-                message.get(key)
-                for key in ("author", "sender", "user", "member", "from", "participant", "account")
-                if isinstance(message.get(key), dict)
-            ),
-            {},
+        """Read an Anarchy account UID only from explicit UID fields."""
+        author_keys = (
+            "author", "sender", "user", "member", "from", "participant", "account"
         )
-        uid = str(
-            author.get("uid") or author.get("userId") or author.get("user_id")
-            or author.get("userID") or author.get("id")
-            or message.get("uid") or message.get("userId") or message.get("user_id")
-            or message.get("userID") or ""
-        ).strip()
+        first_author: dict[str, Any] = {}
+        selected_author: dict[str, Any] = {}
+        uid = ""
+
+        # An envelope can contain several author-shaped objects. Skip objects
+        # that only expose a generic id and keep looking for a documented UID.
+        for key in author_keys:
+            candidate = message.get(key)
+            if not isinstance(candidate, dict):
+                continue
+            if not first_author:
+                first_author = candidate
+            identity = mention_system.identity_from_object(
+                candidate, allow_generic_id=False
+            )
+            if identity:
+                selected_author = candidate
+                uid = identity["uid"]
+                break
+
+        # Preserve explicit flattened UID aliases used by older event envelopes.
+        # Never read message.id: it identifies the message, not its author.
+        if not uid:
+            flat_identity = mention_system.identity_from_object(
+                message, allow_generic_id=False
+            )
+            if flat_identity:
+                selected_author = message
+                uid = flat_identity["uid"]
+
+        name_source = selected_author or first_author
         name = str(
-            author.get("nickname") or author.get("displayName")
-            or author.get("display_name") or author.get("username")
-            or author.get("name") or message.get("nickname")
+            name_source.get("nickname") or name_source.get("displayName")
+            or name_source.get("display_name") or name_source.get("username")
+            or name_source.get("name") or message.get("nickname")
             or message.get("displayName") or message.get("display_name") or "Usuario"
         )[:80]
         return uid, name
