@@ -57,6 +57,38 @@ def test_room_settings_are_isolated(tmp_path: Path):
     assert store.get_setting("room-b", "antispam_enabled", "1") == "1"
 
 
+def test_local_message_author_index_is_exact_room_scoped_and_expires(tmp_path: Path):
+    store = Store(tmp_path / "stella.sqlite3")
+    store.initialize()
+
+    assert store.remember_message_author(
+        "room-a", "message-1", "author-uid", "Persona", now=100.0
+    )
+    # A duplicate webhook must not overwrite the first verified author.
+    assert not store.remember_message_author(
+        "room-a", "message-1", "different-uid", "Impostor", now=101.0
+    )
+    assert store.remember_message_author(
+        "room-b", "message-1", "other-room-uid", "Otra persona", now=100.0
+    )
+
+    assert store.find_message_author("room-a", ["message-1"], now=102.0) == {
+        "uid": "author-uid",
+        "name": "Persona",
+    }
+    assert store.find_message_author("room-b", ["message-1"], now=102.0) == {
+        "uid": "other-room-uid",
+        "name": "Otra persona",
+    }
+    assert store.find_message_author("room-c", ["message-1"], now=102.0) is None
+
+    expired = store.cleanup_expired(now=100.0 + 31 * 86400)
+    assert expired["message_authors_expired"] == 2
+    assert store.find_message_author(
+        "room-a", ["message-1"], now=100.0 + 31 * 86400
+    ) is None
+
+
 def test_poll_vote_changes_and_closes(tmp_path: Path):
     store = Store(tmp_path / "stella.sqlite3")
     store.initialize()
@@ -317,3 +349,52 @@ def test_webhook_shutdown_drain_timeout_is_bounded(monkeypatch):
     assert main._webhook_shutdown_drain_timeout_seconds() == 0.0
     monkeypatch.setenv("WEBHOOK_SHUTDOWN_DRAIN_SECONDS", "not-a-number")
     assert main._webhook_shutdown_drain_timeout_seconds() == 8.0
+
+
+def test_webhook_dispatch_preserves_order_within_each_room(monkeypatch):
+    import asyncio
+    import main
+
+    async def scenario():
+        main._room_dispatch_locks.clear()
+        main._dispatch_semaphore = asyncio.Semaphore(4)
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+        order = []
+
+        async def handle(event):
+            label = event["label"]
+            order.append(f"{label}:start")
+            if label == "original":
+                first_started.set()
+                await release_first.wait()
+            order.append(f"{label}:finish")
+
+        monkeypatch.setattr(main.bot, "handle_event", handle)
+
+        first = asyncio.create_task(main._dispatch_verified_event(
+            {"type": "message", "threadId": "room-191", "label": "original"},
+            "event-original",
+        ))
+        await first_started.wait()
+
+        second = asyncio.create_task(main._dispatch_verified_event(
+            {"type": "message", "threadId": "room-191", "label": "reply-command"},
+            "event-command",
+        ))
+        await asyncio.sleep(0)
+        assert order == ["original:start"]
+
+        release_first.set()
+        await asyncio.gather(first, second)
+        assert order == [
+            "original:start",
+            "original:finish",
+            "reply-command:start",
+            "reply-command:finish",
+        ]
+
+        main._room_dispatch_locks.clear()
+        main._dispatch_semaphore = None
+
+    asyncio.run(scenario())
