@@ -111,6 +111,74 @@ def test_reply_target_does_not_call_anarchy_for_opaque_non_numeric_message_id():
     assert calls == []
 
 
+def test_reply_target_uses_local_sqlite_webhook_index_before_anarchy_api_and_qdrant(tmp_path):
+    from stella.storage import Store
+
+    archive_calls = []
+    api_calls = []
+
+    class Archive:
+        async def find_message(self, room_id, message_id):
+            archive_calls.append((room_id, message_id))
+            raise AssertionError("Qdrant room archive must never resolve recipient UIDs")
+
+    async def forbidden_api_lookup(room_id, message_id):
+        api_calls.append((room_id, message_id))
+        raise AssertionError("an exact local webhook record must be used before the API")
+
+    bot = make_bot(Archive())
+    bot.store = Store(tmp_path / "stella.sqlite3")
+    bot.store.initialize()
+    bot.store.remember_message_author(
+        "room-1", "quoted-message-id", "verified-author-uid", "Persona verificada"
+    )
+    bot.platform.get_message_result = forbidden_api_lookup
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1",
+            {"messageId": "command-message-id", "replyMessageId": "quoted-message-id"},
+            "requester-uid",
+        )
+        assert target == {
+            "uid": "verified-author-uid",
+            "name": "Persona verificada",
+        }
+
+    asyncio.run(scenario())
+    assert archive_calls == []
+    assert api_calls == []
+
+
+def test_local_webhook_index_does_not_retarget_a_reply_from_its_verified_author(tmp_path):
+    from stella.storage import Store
+
+    api_calls = []
+    bot = make_bot()
+    bot.store = Store(tmp_path / "stella.sqlite3")
+    bot.store.initialize()
+    bot.store.remember_message_author(
+        "room-1", "own-message-id", "requester-uid", "Requester"
+    )
+
+    async def forbidden_api_lookup(room_id, message_id):
+        api_calls.append((room_id, message_id))
+        raise AssertionError("a locally confirmed excluded author is final")
+
+    bot.platform.get_message_result = forbidden_api_lookup
+
+    async def scenario():
+        target = await bot._resolve_reply_target(
+            "room-1",
+            {"replyMessageId": "own-message-id"},
+            "requester-uid",
+        )
+        assert target is None
+
+    asyncio.run(scenario())
+    assert api_calls == []
+
+
 def test_reply_target_prefers_anarchy_api_as_authoritative_source():
     archive_calls = []
     api_calls = []
