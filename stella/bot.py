@@ -1552,6 +1552,7 @@ class StellaBot:
         return bool(
             self._recipient_mention_labels(message)
             or message.get("mentions")
+            or bool(message.get("_stella_mention_raw_entry_count"))
             or message.get("_stella_reply_target")
             or message.get("_stella_reply_target_unresolved")
             or mention_system.reply_reference_objects(message)
@@ -1574,7 +1575,8 @@ class StellaBot:
         if not targets:
             await self._reply(
                 room_id,
-                "Para mencionar a alguien, menciona su cuenta con @ o responde directamente a su mensaje con !mencionar.",
+                "Para mencionar a alguien, selecciona su cuenta en las sugerencias de Anarchy "
+                "o responde directamente a su mensaje con !mencionar.",
                 message,
             )
             return
@@ -2636,7 +2638,10 @@ class StellaBot:
         message.pop("_stella_reply_target_unresolved", None)
         native_recipient_uids = self._structured_mention_targets(message, uid)
         explicit_recipient_labels = self._recipient_mention_labels(message)
-        native_mention_payload_present = bool(message.get("mentions"))
+        native_mention_payload_present = (
+            bool(message.get("mentions"))
+            or bool(message.get("_stella_mention_raw_entry_count"))
+        )
         if (
             command in target_commands
             and reply_context
@@ -4263,7 +4268,8 @@ class StellaBot:
                 prefix = getattr(getattr(self, "settings", None), "command_prefix", "!")
                 response = (
                     f"Uso: {prefix}{command_name}. "
-                    "Responde al mensaje de esa persona o menciona a la persona con @."
+                    "Responde al mensaje de esa persona o selecciónala en las sugerencias "
+                    "de menciones de Anarchy."
                 )
             await self._reply(room_id, response, message)
             return

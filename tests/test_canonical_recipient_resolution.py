@@ -34,6 +34,12 @@ def test_native_mention_uid_is_the_recipient_without_profile_lookup():
     assert bot._command_recipients(message) == [
         {"uid": "target-uid", "name": "Target"}
     ]
+    assert message["_stella_recipient_resolution"] == {
+        "outcome": "resolved",
+        "source": "native_mentions",
+        "targets": [{"uid": "target-uid", "name": "Target"}],
+        "error": None,
+    }
 
 
 def test_reply_author_uid_is_used_when_there_is_no_native_mention():
@@ -47,6 +53,10 @@ def test_reply_author_uid_is_used_when_there_is_no_native_mention():
     }
 
     assert bot._mentioned_user(message) == ("quoted-uid", "Quoted")
+    assert message["_stella_recipient_resolution"]["source"] == "reply_author"
+    assert message["_stella_recipient_resolution"]["targets"] == [
+        {"uid": "quoted-uid", "name": "Quoted"}
+    ]
 
 
 def test_anarchy_mention_uid_has_priority_when_reply_and_mention_are_both_present():
