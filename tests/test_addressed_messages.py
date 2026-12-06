@@ -1270,7 +1270,7 @@ def test_social_action_sends_unicode_decorated_target_with_safe_display_label():
     assert "\u05b1" not in outbound
     assert "\u0613" not in outbound
 
-def test_unresolvable_textual_target_preserves_verified_replied_author():
+def test_unresolvable_explicit_target_never_reuses_verified_replied_author():
     b = bot()
     b._social_interactions = {}
     message = {
@@ -1286,10 +1286,8 @@ def test_unresolvable_textual_target_preserves_verified_replied_author():
         "r", "sender-uid", "Persona", "@OtraPersona", message
     ))
 
-    session = b._social_interactions[("r", "sent-1")]
-    assert session["target_uid"] == "reply-uid"
-    assert session["target_name"] == "Persona del reply"
-    assert "OtraPersona" not in session["target_name"]
+    assert b._social_interactions == {}
+    assert "No pude verificar la identidad de esa mención" in b.platform.sent[-1][1]
 
 
 

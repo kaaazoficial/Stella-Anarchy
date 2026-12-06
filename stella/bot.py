@@ -1447,6 +1447,10 @@ class StellaBot:
             reply_target = None
 
         visible_labels = self._recipient_mention_labels(message)
+        if native_targets and len(native_targets) == len(visible_labels):
+            for target, label in zip(native_targets, visible_labels):
+                if target.get("name") == "usuario" and not label.startswith("<@"):
+                    target["name"] = safe_display_name(label)
         raw_mentions = message.get("mentions")
         raw_entries = (
             raw_mentions if isinstance(raw_mentions, list)
