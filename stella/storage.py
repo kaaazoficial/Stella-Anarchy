@@ -65,6 +65,19 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen);
                 CREATE INDEX IF NOT EXISTS idx_users_points ON users(points DESC);
+
+                -- Exact, room-scoped authorship index captured only from signed
+                -- Anarchy webhooks. This is operational SQLite data, never Qdrant.
+                CREATE TABLE IF NOT EXISTS message_authors (
+                    room_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    author_uid TEXT NOT NULL,
+                    author_name TEXT NOT NULL DEFAULT 'usuario',
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY(room_id, message_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_message_authors_created
+                    ON message_authors(created_at);
                 CREATE TABLE IF NOT EXISTS affinities (
                     uid TEXT NOT NULL,
                     target_uid TEXT NOT NULL,
@@ -366,6 +379,79 @@ class Store:
             for row in rows
             if self._normalize_member_nickname(str(row["nickname"] or "")) == needle
         ]
+
+    def remember_message_author(
+        self,
+        room_id: str,
+        message_id: str,
+        author_uid: str,
+        author_name: str = "usuario",
+        *,
+        now: float | None = None,
+    ) -> bool:
+        """Persist an exact room/message -> author UID mapping from an Anarchy webhook."""
+        room = str(room_id or "").strip()
+        reference = str(message_id or "").strip()
+        uid = str(author_uid or "").strip()
+        if (
+            not room or not reference or not uid
+            or len(room) > 160 or len(reference) > 160 or len(uid) > 160
+        ):
+            return False
+        name = " ".join(str(author_name or "usuario").split())[:80] or "usuario"
+        stamp = time.time() if now is None else float(now)
+        with self._session(self.connect()) as db:
+            cursor = db.execute(
+                """INSERT INTO message_authors
+                   (room_id,message_id,author_uid,author_name,created_at)
+                   VALUES(?,?,?,?,?)
+                   ON CONFLICT(room_id,message_id) DO NOTHING""",
+                (room, reference, uid, name, stamp),
+            )
+            # Keep the index bounded without relying on Qdrant or an AI service.
+            db.execute(
+                "DELETE FROM message_authors WHERE created_at < ?",
+                (stamp - 30 * 86400,),
+            )
+            return cursor.rowcount > 0
+
+    def find_message_author(
+        self, room_id: str, message_ids: list[str] | tuple[str, ...] | str,
+        *, now: float | None = None,
+    ) -> dict[str, str] | None:
+        """Find an exact author captured from a signed webhook, scoped to one room."""
+        room = str(room_id or "").strip()
+        if isinstance(message_ids, (str, int)):
+            candidates = [str(message_ids).strip()]
+        else:
+            candidates = [
+                str(value).strip() for value in (message_ids or [])
+                if str(value or "").strip()
+            ]
+        candidates = list(dict.fromkeys(
+            value for value in candidates if value and len(value) <= 160
+        ))[:8]
+        if not room or len(room) > 160 or not candidates:
+            return None
+        stamp = time.time() if now is None else float(now)
+        placeholders = ",".join("?" for _ in candidates)
+        with self._session(self.connect()) as db:
+            rows = db.execute(
+                f"""SELECT message_id,author_uid,author_name
+                    FROM message_authors
+                    WHERE room_id=? AND message_id IN ({placeholders})
+                      AND created_at >= ?""",
+                (room, *candidates, stamp - 30 * 86400),
+            ).fetchall()
+        found = {
+            str(row["message_id"]): {
+                "uid": str(row["author_uid"] or "").strip(),
+                "name": str(row["author_name"] or "usuario"),
+            }
+            for row in rows
+            if str(row["author_uid"] or "").strip()
+        }
+        return next((found[value] for value in candidates if value in found), None)
 
     def get_profile(self, uid: str) -> dict[str, Any] | None:
         with self._session(self.connect()) as db:
