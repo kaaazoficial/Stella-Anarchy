@@ -2486,7 +2486,7 @@ def test_webhook_keeps_opaque_scalar_mention_uid_before_command_dispatch():
         ),
     ],
 )
-def test_reply_archive_uses_the_same_author_uid_parser_as_commands(author_fields, expected_uid):
+def test_inbound_reply_author_cache_uses_the_same_uid_parser_as_commands(author_fields, expected_uid):
     b = bot()
 
     class RoomArchive:
@@ -2496,16 +2496,6 @@ def test_reply_archive_uses_the_same_author_uid_parser_as_commands(author_fields
         async def enqueue_event(self, room_id, event_type, **fields):
             self.events.append({"room_id": room_id, "event_type": event_type, **fields})
             return True
-
-        async def find_message(self, room_id, message_id):
-            return next(
-                (
-                    event for event in self.events
-                    if event["room_id"] == room_id
-                    and event.get("message_id") == message_id
-                ),
-                None,
-            )
 
     b.room_archive = RoomArchive()
     asyncio.run(b.handle_event({
