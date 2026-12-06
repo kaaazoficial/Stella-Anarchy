@@ -59,6 +59,9 @@ def cleanup_database_retention(db, *, now: float, today: date) -> dict[str, int]
         ("old_events_expired",
          "DELETE FROM community_events WHERE starts_at < ?",
          (event_cutoff,)),
+        ("message_authors_expired",
+         "DELETE FROM message_authors WHERE created_at < ?",
+         (float(now) - 30 * 86400,)),
     )
     for key, sql, params in statements:
         cursor = db.execute(sql, params)
