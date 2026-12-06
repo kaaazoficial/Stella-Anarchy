@@ -50,6 +50,8 @@ log = logging.getLogger("stella.bot")
 
 _EVENT_TYPE_ALIASES = {
     "chat.message": "message",
+    "message.created": "message",
+    "message_create": "message",
     "chat.message.in": "message",
     "chat.message.create": "message",
     "chat.message.created": "message",
