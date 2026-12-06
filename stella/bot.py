@@ -2352,6 +2352,11 @@ class StellaBot:
                 vector_memory.index_message(room_id, uid, name, content), label="vector-index"
             )
 
+        # When !leer is enabled, read ordinary incoming chat messages. Never
+        # send command text to TTS; command handling remains independent.
+        if not prefix:
+            await self.voice.enqueue_speech(room_id, content)
+
         if prefix:
             command_handled = await self._command(
                 room_id, uid, name, request_text[len(prefix):].strip(), message

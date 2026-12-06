@@ -909,7 +909,7 @@ def test_reply_to_stella_allows_a_natural_followup(monkeypatch):
     assert calls[0][3] == "¿Y qué piensas?"
 
 
-def test_unaddressed_messages_are_not_read_aloud_even_when_voice_reading_is_enabled():
+def test_unaddressed_messages_are_read_aloud_when_voice_reading_is_enabled():
     b = bot()
     b.voice.enabled = True
 
@@ -920,7 +920,7 @@ def test_unaddressed_messages_are_not_read_aloud_even_when_voice_reading_is_enab
     }))
 
     assert b.platform.sent == []
-    assert b.voice.speech == []
+    assert b.voice.speech == [("r", "Hola a todos")]
 
 
 @pytest.mark.parametrize("content", [
@@ -2608,3 +2608,38 @@ def test_inbound_reply_author_cache_uses_the_same_uid_parser_as_commands(author_
     ))
     assert target == {"uid": expected_uid, "name": "Persona de prueba"}
     assert "actor_uid" not in archived
+
+
+def test_enabled_reading_queues_ordinary_incoming_messages_but_not_commands():
+    b = bot()
+    b.voice.enabled = True
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "messageId": "ordinary-message",
+            "content": "Este es un mensaje normal para leer.",
+            "author": {"uid": "u", "nickname": "Persona"},
+        },
+    }))
+    assert len(b.voice.speech) == 1
+    assert b.voice.speech[0][0] == "r"
+    assert b.voice.speech[0][1] == "Este es un mensaje normal para leer."
+
+    b.voice.speech.clear()
+
+    async def consume_command(*args):
+        return True
+
+    b._command = consume_command
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "message": {
+            "messageId": "command-message",
+            "content": "!ping",
+            "author": {"uid": "u", "nickname": "Persona"},
+        },
+    }))
+    assert b.voice.speech == []
