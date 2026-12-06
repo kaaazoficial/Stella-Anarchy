@@ -195,7 +195,9 @@ def mention_payload_items(
                 if len(items) >= MAX_MENTION_TARGETS:
                     break
             return
-        if identity_from_object(value):
+        # A generic "id" may identify the mention record itself. Until the
+        # Anarchy contract confirms otherwise, accept only explicit UID aliases.
+        if identity_from_object(value, allow_generic_id=False):
             items.append(value)
 
     collect(raw)

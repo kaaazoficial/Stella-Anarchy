@@ -27,7 +27,6 @@ def test_anarchy_structured_mentions_use_native_uid_and_nickname_directly():
     assert mentions.structured_targets(message) == [
         {"uid": "first-uid", "name": "First"},
         {"uid": "second-uid", "name": "Second"},
-        {"uid": "third-uid", "name": "Third"},
     ]
 
 
@@ -193,6 +192,12 @@ def test_nested_mention_user_uid_wins_over_generic_wrapper_id():
     assert mentions.structured_targets(message) == [
         {"uid": "actual-user-uid", "name": "Actual User"}
     ]
+
+
+def test_generic_mention_record_id_without_user_uid_is_not_assumed_to_be_account_uid():
+    assert mentions.structured_targets({
+        "mentions": [{"id": "mention-record-id", "nickname": "Visible Name"}],
+    }) == []
 
 
 def test_reply_message_id_is_not_mixed_with_native_mention_uid():

@@ -34,6 +34,16 @@ def test_native_mention_uid_is_the_recipient_without_profile_lookup():
     assert bot._command_recipients(message) == [
         {"uid": "target-uid", "name": "Target"}
     ]
+    # A handler receives the already-decided result and must not reinterpret @ text.
+    assert bot._command_recipients({
+        **message, "content": "!acariciar @AnotherName",
+    }) == [{"uid": "target-uid", "name": "Target"}]
+    assert message["_stella_recipient_resolution"] == {
+        "outcome": "resolved",
+        "source": "native_mentions",
+        "targets": [{"uid": "target-uid", "name": "Target"}],
+        "error": None,
+    }
 
 
 def test_reply_author_uid_is_used_when_there_is_no_native_mention():
@@ -47,6 +57,10 @@ def test_reply_author_uid_is_used_when_there_is_no_native_mention():
     }
 
     assert bot._mentioned_user(message) == ("quoted-uid", "Quoted")
+    assert message["_stella_recipient_resolution"]["source"] == "reply_author"
+    assert message["_stella_recipient_resolution"]["targets"] == [
+        {"uid": "quoted-uid", "name": "Quoted"}
+    ]
 
 
 def test_anarchy_mention_uid_has_priority_when_reply_and_mention_are_both_present():
@@ -95,125 +109,92 @@ def test_sender_and_stella_are_never_recipient_targets():
     ]
 
 
-def test_visible_at_name_without_native_uid_uses_katheryne_exact_lookup_fallback():
-    class ExactStore:
-        def find_user_by_normalized_nickname(self, label):
-            return [{"uid": "target-uid", "nickname": "Destino"}] if label == "Destino" else []
-
-    bot = make_bot(store=ExactStore())
+def test_mention_to_stella_does_not_block_verified_reply_author_fallback():
+    bot = make_bot()
     message = {
-        "author": {"uid": "sender-uid"},
-        "mentions": [],
-        "content": "!acariciar @Destino",
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "mentions": [{"uid": "stella-bot", "nickname": "Stella"}],
+        "replyMessage": {"author": {"uid": "quoted-uid", "nickname": "Quoted"}},
     }
 
-    assert bot._mentioned_user(message) == ("target-uid", "Destino")
     assert bot._command_recipients(message) == [
-        {"uid": "target-uid", "name": "Destino"}
+        {"uid": "quoted-uid", "name": "Quoted"}
     ]
+    assert message["_stella_recipient_resolution"]["source"] == "reply_author"
 
 
-def test_visible_at_fallback_requires_one_exact_nickname_match():
-    class AmbiguousStore:
-        def find_user_by_normalized_nickname(self, label):
-            if label == "Destino":
-                return [
-                    {"uid": "first-uid", "nickname": "Destino"},
-                    {"uid": "second-uid", "nickname": "Destino"},
-                ]
-            return []
+def test_malformed_member_mention_is_not_hidden_by_stella_self_mention():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "mentions": [
+            {"uid": "stella-bot", "nickname": "Stella"},
+            {"nickname": "Unresolved member"},
+        ],
+        "replyMessage": {"author": {"uid": "quoted-uid", "nickname": "Quoted"}},
+    }
 
-    bot = make_bot(store=AmbiguousStore())
-    assert bot._command_recipients({
+    assert bot._command_recipients(message) == []
+    assert message["_stella_recipient_resolution"]["source"] == "native_mention_unresolved"
+    assert message["_stella_recipient_resolution"]["error"] == "native_mention_missing_user_uid"
+
+
+def test_visible_at_name_without_native_uid_never_uses_profile_lookup():
+    class ForbiddenLookup:
+        def find_user_by_normalized_nickname(self, *_args):
+            raise AssertionError("recipient identity must never come from a profile nickname")
+
+    bot = make_bot(store=ForbiddenLookup())
+    message = {
         "author": {"uid": "sender-uid"},
         "mentions": [],
         "content": "!acariciar @Destino",
-    }) == []
-
-
-def test_visible_at_label_with_trailing_command_text_uses_longest_exact_name():
-    class ExactStore:
-        def find_user_by_normalized_nickname(self, label):
-            return (
-                [{"uid": "target-uid", "nickname": "María Sol"}]
-                if label == "María Sol" else []
-            )
-
-    bot = make_bot(store=ExactStore())
-    assert bot._command_recipients({
-        "author": {"uid": "sender-uid"},
-        "content": "!mencionar @María Sol ven aquí",
-    }) == [{"uid": "target-uid", "name": "María Sol"}]
-
-
-def test_ambiguous_longer_name_never_falls_back_to_a_shorter_unique_name():
-    class ExactStore:
-        def find_user_by_normalized_nickname(self, label):
-            if label == "José Pérez":
-                return [
-                    {"uid": "first-uid", "nickname": "José Pérez"},
-                    {"uid": "second-uid", "nickname": "José Pérez"},
-                ]
-            if label == "José":
-                return [{"uid": "short-uid", "nickname": "José"}]
-            return []
-
-    bot = make_bot(store=ExactStore())
-    assert bot._command_recipients({
-        "author": {"uid": "sender-uid"},
-        "content": "!mencionar @José Pérez ven",
-    }) == []
-
-
-def test_visible_multiword_at_label_resolves_the_full_exact_nickname():
-    class ExactStore:
-        def find_user_by_normalized_nickname(self, label):
-            return (
-                [{"uid": "target-uid", "nickname": "José Pérez"}]
-                if label == "José Pérez" else []
-            )
-
-    bot = make_bot(store=ExactStore())
-    message = {
-        "author": {"uid": "sender-uid"},
-        "mentions": ["José Pérez"],
-        "content": "!acariciar @José Pérez",
     }
 
-    assert bot._mentioned_user(message) == ("target-uid", "José Pérez")
+    assert bot._command_recipients(message) == []
 
 
-def test_multiple_typed_at_labels_keep_order_and_resolve_to_uids():
-    class ExactStore:
-        def find_user_by_normalized_nickname(self, label):
-            return {
-                "Alpha": [{"uid": "first-uid", "nickname": "Alpha"}],
-                "Beta": [{"uid": "second-uid", "nickname": "Beta"}],
-            }.get(label, [])
-
-    bot = make_bot(store=ExactStore())
-    assert bot._command_recipients({
+def test_explicit_unresolved_at_never_falls_back_to_verified_reply_author():
+    bot = make_bot()
+    message = {
         "author": {"uid": "sender-uid"},
-        "content": "!ship @Alpha + @Beta",
-    }) == [
-        {"uid": "first-uid", "name": "Alpha"},
-        {"uid": "second-uid", "name": "Beta"},
-    ]
+        "mentions": [],
+        "content": "!acariciar @Juan",
+        "replyMessage": {"author": {"uid": "reply-uid", "nickname": "Pedro"}},
+    }
+
+    assert bot._command_recipients(message) == []
+    resolution = message.get("_stella_recipient_resolution")
+    assert resolution == {
+        "outcome": "unresolved",
+        "source": "explicit_mention_unresolved",
+        "targets": [],
+        "error": "explicit_mention_missing_native_uid",
+    }
 
 
-def test_social_command_prefers_exact_at_fallback_and_skips_reply_lookup():
+def test_malformed_native_mention_payload_never_falls_back_to_reply_author():
+    bot = make_bot()
+    message = {
+        "author": {"uid": "sender-uid"},
+        "mentions": [{"nickname": "No UID"}],
+        "replyMessage": {"author": {"uid": "reply-uid", "nickname": "Pedro"}},
+    }
+
+    assert bot._command_recipients(message) == []
+    assert message["_stella_recipient_resolution"]["source"] == "native_mention_unresolved"
+    assert message["_stella_recipient_resolution"]["error"] == "native_mention_missing_user_uid"
+
+
+def test_social_command_does_not_resolve_reply_when_explicit_at_is_unverified():
     import asyncio
 
-    class ExactStore:
-        def find_user_by_normalized_nickname(self, label):
-            return [{"uid": "typed-target-uid", "nickname": "Destino"}] if label == "Destino" else []
-
-    bot = make_bot(store=ExactStore())
+    bot = make_bot()
     bot.settings = SimpleNamespace(command_prefix="!", sinner_uid="owner")
     captured = []
 
     async def forbidden_reply_lookup(*_args):
-        raise AssertionError("an explicit @label must be resolved before reply fallback")
+        raise AssertionError("an unresolved explicit @ must block reply fallback")
 
     async def capture_social_action(room_id, sender_uid, sender_name, args, message):
         captured.append(bot._mentioned_user(message))
@@ -224,30 +205,13 @@ def test_social_command_prefers_exact_at_fallback_and_skips_reply_lookup():
         "content": "!acariciar @Destino",
         "replyMessageId": "quoted-message-id",
         "author": {"uid": "sender-uid", "nickname": "Sender"},
+        "mentions": [],
     }
 
-    asyncio.run(bot._command("room", "sender-uid", "Sender", "acariciar @Destino", message))
-    assert captured == [("typed-target-uid", "Destino")]
-
-
-def test_unresolved_or_ambiguous_typed_at_preserves_verified_reply_uid():
-    class AmbiguousStore:
-        def find_user_by_normalized_nickname(self, label):
-            return [
-                {"uid": "first-uid", "nickname": "Destino"},
-                {"uid": "second-uid", "nickname": "Destino"},
-            ] if label == "Destino" else []
-
-    bot = make_bot(store=AmbiguousStore())
-    message = {
-        "author": {"uid": "sender-uid"},
-        "content": "!acariciar @Destino",
-        "replyMessage": {"author": {"uid": "reply-uid", "nickname": "Reply"}},
-    }
-
-    assert bot._command_recipients(message) == [
-        {"uid": "reply-uid", "name": "Reply"}
-    ]
+    asyncio.run(bot._command(
+        "room", "sender-uid", "Sender", "acariciar @Destino", message
+    ))
+    assert captured == [None]
 
 
 def test_reply_message_id_alone_is_not_a_user_uid():

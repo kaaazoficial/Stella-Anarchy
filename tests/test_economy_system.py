@@ -265,22 +265,18 @@ def test_owner_grant_ignores_invisible_unicode_in_amount(tmp_path):
     assert store.points_ranking()[0]["points"] == 1000
 
 
-def test_owner_grant_resolves_formatted_at_label_from_command_args(tmp_path):
+def test_owner_grant_rejects_formatted_at_label_without_native_uid(tmp_path):
     store = make_store(
         tmp_path,
         (("owner", "Dueño", 0), ("member-uid", "UsuarioDestino_123", 0)),
     )
     bot = make_bot(store)
-
-    async def no_reply_target(room_id, message, requester_uid):
-        return None
-
-    bot._resolve_reply_target = no_reply_target
     message = {
         "content": "!regalarpuntos ‎‏@UsuarioDestino_123 ‌‬‭10,000",
         "mentions": [],
         "_stella_event_id": "explicit-mention-event-100",
     }
+
     asyncio.run(
         bot._command(
             "room",
@@ -291,9 +287,9 @@ def test_owner_grant_resolves_formatted_at_label_from_command_args(tmp_path):
         )
     )
 
-    assert store.points_balance("member-uid") == 10000
-    assert store.points_ranking()[0]["points"] == 10000
-    assert "UsuarioDestino＿123" in bot.replies[-1]
+    assert store.points_balance("member-uid") == 0
+    assert store.points_ranking()[0]["points"] == 0
+    assert "Uso:" in bot.replies[-1]
 
 
 def test_owner_can_grant_points_to_self(tmp_path):
@@ -703,15 +699,15 @@ def test_owner_grant_uses_native_mention_uid_before_nested_reply_author(tmp_path
     assert store.points_balance("reply-target") == 0
     assert "L" in bot.replies[-1]
 
-def test_owner_grant_resolves_a_unique_exact_visible_at_label(tmp_path):
+def test_owner_grant_rejects_unique_typed_at_label_without_native_uid(tmp_path):
     store = make_store(tmp_path, (("owner", "Dueño", 0), ("target", "Target", 0)))
     bot = make_bot(store)
     message = {"content": "!regalarpuntos @Target 500"}
 
     asyncio.run(bot._give_points("room", "owner", "Dueño", "@Target 500", message))
 
-    assert store.points_balance("target") == 500
-    assert "entregó 500 puntos" in bot.replies[-1]
+    assert store.points_balance("target") == 0
+    assert "Uso:" in bot.replies[-1]
 
 
 def test_owner_grant_does_not_choose_between_duplicate_visible_at_labels(tmp_path):
