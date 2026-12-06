@@ -320,17 +320,19 @@ def test_visible_at_name_without_native_uid_is_not_resolved_when_unknown():
     assert b._mentioned_user(message) is None
 
 
-def test_malformed_mention_metadata_uses_exact_profile_fallback():
+def test_malformed_mention_metadata_never_uses_profile_as_identity():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda label: (
-        [{"uid": "target-uid", "nickname": "Destino"}] if label == "Destino" else []
-    )
+
+    def forbidden_lookup(*_args):
+        raise AssertionError("a nickname record is not a verified Anarchy UID")
+
+    b.store.find_user_by_normalized_nickname = forbidden_lookup
     message = {
         "content": "!acariciar @Destino",
         "author": {"uid": "sender-uid", "nickname": "Emisor"},
         "mentions": [{"nickname": "Destino"}],
     }
-    assert b._mentioned_user(message) == ("target-uid", "Destino")
+    assert b._mentioned_user(message) is None
 
 def test_invalid_zero_numeric_mention_uid_is_rejected():
     b = bot()
@@ -1912,9 +1914,10 @@ def test_mentioned_user_uses_native_uid_without_profile_lookup():
 
 def test_native_mention_uid_remains_authoritative_over_visible_name():
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda _value: [
-        {"uid": "registered-uid", "nickname": "Destino"}
-    ]
+    def forbidden_lookup(*_args):
+        raise AssertionError("native Anarchy UID must be the sole identity source")
+
+    b.store.find_user_by_normalized_nickname = forbidden_lookup
     message = {
         "author": {"uid": "sender-uid", "nickname": "SINNER"},
         "_stella_command": "beso",
@@ -2292,15 +2295,16 @@ def test_unresolved_reply_audit_logs_sender_and_marks_target_missing(caplog):
     assert recipient_events[-1]["target_count"] == 0
 
 
-def test_typed_at_command_audit_logs_sender_and_exact_nickname_uid(caplog):
+def test_typed_at_command_audit_logs_unresolved_without_profile_lookup(caplog):
     import json
     import logging
 
     b = bot()
-    b.store.find_user_by_normalized_nickname = lambda label: (
-        [{"uid": "typed-target-uid", "nickname": "PersonaObjetivo"}]
-        if label == "PersonaObjetivo" else []
-    )
+
+    def forbidden_lookup(*_args):
+        raise AssertionError("recipient audit must not resolve a UID from a nickname")
+
+    b.store.find_user_by_normalized_nickname = forbidden_lookup
     with caplog.at_level(logging.INFO, logger="stella.audit"):
         asyncio.run(b.handle_event({
             "type": "message",
@@ -2320,8 +2324,10 @@ def test_typed_at_command_audit_logs_sender_and_exact_nickname_uid(caplog):
     ]
     assert events
     assert events[-1]["sender_uid"] == "typed-sender-uid"
-    assert events[-1]["exact_nickname_uids"] == ["typed-target-uid"]
-    assert events[-1]["resolved_target_uids"] == ["typed-target-uid"]
+    assert events[-1]["outcome"] == "unresolved"
+    assert events[-1]["source"] == "explicit_mention_unresolved"
+    assert events[-1]["target_count"] == 0
+    assert "exact_nickname_uids" not in events[-1]
 
 
 def test_reply_author_alias_fields_are_read_directly_from_the_reply_object():
