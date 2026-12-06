@@ -377,6 +377,17 @@ async def receive_webhook(request: Request) -> dict[str, bool]:
     _prune_seen_events(now)
     if key in seen_events:
         return {"ok": True, "duplicate": True}
+
+    # Persist the exact author mapping before acknowledging the webhook. The
+    # reply resolver must not wait for background command/Qdrant processing.
+    try:
+        bot.capture_reply_author(event)
+    except Exception:
+        log.exception(
+            "Could not capture the verified message author before webhook acknowledgement; event id=%s",
+            key[:80],
+        )
+
     if len(_active_event_tasks) >= MAX_PENDING_WEBHOOK_DISPATCHES:
         raise HTTPException(status_code=503, detail="Webhook processing queue is full.")
 
