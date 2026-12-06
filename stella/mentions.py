@@ -390,7 +390,9 @@ def author_from_reply_objects(*sources: dict[str, Any]) -> dict[str, str] | None
     for reference in reply_reference_objects(*sources):
         for key, value in reference.items():
             if key.casefold() in author_fields and isinstance(value, dict):
-                target = identity_from_object(value)
+                # The API documents account identity as author.uid. Do not
+                # treat an arbitrary author.id as a user UID.
+                target = identity_from_object(value, allow_generic_id=False)
                 if target:
                     return target
         # A UID on the reply object is safe; its generic "id" is not.
@@ -414,7 +416,9 @@ def author_from_message_record(value: Any) -> dict[str, str] | None:
         for key in ("author", "sender", "user", "member", "from", "participant", "account"):
             author = candidate.get(key)
             if isinstance(author, dict):
-                target = identity_from_object(author)
+                # Message-read responses document author.uid; generic id may
+                # identify another object and must never become a recipient.
+                target = identity_from_object(author, allow_generic_id=False)
                 if target:
                     return target
         queue.extend(

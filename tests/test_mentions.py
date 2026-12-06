@@ -181,6 +181,53 @@ def test_message_read_response_returns_author_uid_not_message_id():
     }
 
 
+def test_reply_author_objects_reject_generic_author_id_without_explicit_uid():
+    reference = {
+        "replyMessage": {
+            "id": "quoted-message-id",
+            "author": {"id": "author-record-id", "nickname": "Target"},
+        }
+    }
+    assert mentions.author_from_reply_objects(reference) is None
+    assert mentions.reply_message_ids(reference) == ["quoted-message-id"]
+
+
+def test_reply_author_objects_accept_documented_uid_aliases():
+    for uid_field in ("uid", "userId", "user_id", "userID"):
+        reference = {
+            "replyMessage": {
+                "author": {uid_field: f"target-{uid_field}", "nickname": "Target"},
+            }
+        }
+        assert mentions.author_from_reply_objects(reference) == {
+            "uid": f"target-{uid_field}", "name": "Target"
+        }
+
+
+def test_message_read_response_rejects_generic_author_and_sender_ids():
+    for author_field in ("author", "sender"):
+        record = {
+            "message": {
+                "id": "quoted-message-id",
+                author_field: {"id": "account-looking-but-unverified", "nickname": "Target"},
+            }
+        }
+        assert mentions.author_from_message_record(record) is None
+
+
+def test_message_read_response_accepts_explicit_uid_aliases():
+    for uid_field in ("uid", "userId", "user_id", "userID"):
+        record = {
+            "message": {
+                "id": "quoted-message-id",
+                "author": {uid_field: f"target-{uid_field}", "nickname": "Target"},
+            }
+        }
+        assert mentions.author_from_message_record(record) == {
+            "uid": f"target-{uid_field}", "name": "Target"
+        }
+
+
 def test_nested_mention_user_uid_wins_over_generic_wrapper_id():
     message = {
         "mentions": [{
