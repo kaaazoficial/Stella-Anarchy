@@ -96,7 +96,20 @@ def test_public_and_admin_help_use_reply_first_target_instructions():
     assert "responde al mensaje" in admin_help.casefold()
 
 
-def test_inbound_webhook_author_is_saved_in_local_sqlite_for_later_replies(tmp_path):
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        "message",
+        "message.created",
+        "message_create",
+        "chat.message",
+        "chat.message.created",
+        "chat.message.in",
+        "message.received",
+        "chat.message.received",
+    ],
+)
+def test_inbound_webhook_author_is_saved_in_local_sqlite_for_later_replies(tmp_path, event_type):
     from stella.storage import Store
 
     b = bot()
@@ -104,7 +117,7 @@ def test_inbound_webhook_author_is_saved_in_local_sqlite_for_later_replies(tmp_p
     b.store.initialize()
 
     asyncio.run(b.handle_event({
-        "type": "message",
+        "type": event_type,
         "threadId": "room-1",
         "message": {
             "messageId": "original-message-id",
