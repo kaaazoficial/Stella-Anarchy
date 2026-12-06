@@ -2869,7 +2869,6 @@ class StellaBot:
         # Recover authorship from an exact signed-webhook record persisted in
         # Stella's own SQLite database. This survives the in-memory TTL and does
         # not consult Qdrant, embeddings, nicknames, or an AI provider.
-        local_author_confirmed = False
         find_local_author = getattr(
             getattr(self, "store", None), "find_message_author", None
         )
@@ -2891,7 +2890,6 @@ class StellaBot:
                     allow_generic_id=False,
                 )
                 if local_target:
-                    local_author_confirmed = True
                     if local_target["uid"] not in excluded:
                         audit_event(
                             "chat.reply_target.resolution",
@@ -2913,6 +2911,28 @@ class StellaBot:
                             )[:160] or None,
                         )
                         return local_target
+                    # The exact webhook record confirms that the quoted author
+                    # is the sender or Stella. Never replace that identity using
+                    # another source.
+                    audit_event(
+                        "chat.reply_target.resolution",
+                        room_id=str(room_id),
+                        command=command,
+                        outcome="unresolved",
+                        source="quoted_author_excluded",
+                        lookup_attempted=False,
+                        api_lookup_attempted=False,
+                        sender_uid=sender or None,
+                        target_uid=None,
+                        target_uid_available=False,
+                        embedded_author_present=bool(embedded),
+                        reply_message_reference=reply_ids[0],
+                        message_reference=str(
+                            message.get("messageId") or message.get("message_id")
+                            or message.get("id") or ""
+                        )[:160] or None,
+                    )
+                    return None
 
         # Anarchy's exact message-read endpoint remains the last fallback for
         # replies whose author is absent from both the webhook and local index.
@@ -2982,7 +3002,7 @@ class StellaBot:
         # payload or its exact message-read API. Qdrant is an archive, not an
         # identity directory: historical/stale authors must never select a target.
         if has_reference:
-            if api_author_confirmed or local_author_confirmed:
+            if api_author_confirmed:
                 unresolved_source = "quoted_author_excluded"
             elif api_lookup_attempted:
                 unresolved_source = "anarchy_api_miss"
