@@ -1643,6 +1643,64 @@ class StellaBot:
                     queue.append(child)
         return result
 
+    def capture_reply_author(self, event: dict[str, Any]) -> bool:
+        """Index an inbound author synchronously before acknowledging its webhook."""
+        containers = self._event_payload_containers(event)
+        event_types = [
+            _canonical_event_type(container.get("type"))
+            for container in containers if container.get("type")
+        ]
+        if not any(value in {"message", "message.edited"} for value in event_types):
+            return False
+
+        message_source = next(
+            (
+                container.get("message") for container in containers
+                if isinstance(container.get("message"), dict)
+            ),
+            None,
+        )
+        message = dict(message_source) if isinstance(message_source, dict) else {}
+        room_id = next(
+            (
+                str(container.get(key)).strip()
+                for container in containers
+                for key in ("threadId", "thread_id", "roomId", "room_id")
+                if container.get(key) is not None and str(container.get(key)).strip()
+            ),
+            "",
+        )
+        message_id = (
+            event.get("messageId") or event.get("message_id")
+            or message.get("messageId") or message.get("message_id")
+            or message.get("id")
+            or next(
+                (
+                    container.get(key)
+                    for container in containers
+                    for key in ("messageId", "message_id")
+                    if container.get(key) is not None
+                    and str(container.get(key)).strip()
+                ),
+                None,
+            )
+        )
+        author_uid, author_name = self._author_raw(message)
+        if not author_uid:
+            for container in containers:
+                author_uid, author_name = self._author_raw(container)
+                if author_uid:
+                    break
+        if not room_id or message_id is None or not author_uid:
+            return False
+
+        # This executes synchronously in the verified webhook request, before
+        # its 2xx acknowledgement and before background dispatch can reorder it.
+        self._remember_reply_author(
+            room_id, str(message_id), author_uid, str(author_name or "usuario")
+        )
+        return True
+
     async def handle_event(self, event: dict[str, Any]) -> None:
         event_containers = self._event_payload_containers(event)
         event_payload = next(
