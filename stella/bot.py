@@ -48,6 +48,26 @@ from stella.link_analysis import extract_message_urls, inspect_link_signals, for
 
 log = logging.getLogger("stella.bot")
 
+_EVENT_TYPE_ALIASES = {
+    "chat.message": "message",
+    "message.created": "message",
+    "message_create": "message",
+    "chat.message.in": "message",
+    "chat.message.create": "message",
+    "chat.message.created": "message",
+    "message.received": "message",
+    "chat.message.received": "message",
+    "chat.message.edited": "message.edited",
+    "chat.message.deleted": "message.deleted",
+    "chat.message.delete": "message.deleted",
+}
+
+
+def _canonical_event_type(value: Any) -> str:
+    raw = str(value or "").strip().casefold()
+    return _EVENT_TYPE_ALIASES.get(raw, raw)
+
+
 _REPLY_AUTHOR_CACHE_TTL_SECONDS = 15 * 60
 _REPLY_AUTHOR_CACHE_MAX_ENTRIES = 5000
 
@@ -1625,6 +1645,64 @@ class StellaBot:
                     queue.append(child)
         return result
 
+    def capture_reply_author(self, event: dict[str, Any]) -> bool:
+        """Index an inbound author synchronously before acknowledging its webhook."""
+        containers = self._event_payload_containers(event)
+        event_types = [
+            _canonical_event_type(container.get("type"))
+            for container in containers if container.get("type")
+        ]
+        if not any(value in {"message", "message.edited"} for value in event_types):
+            return False
+
+        message_source = next(
+            (
+                container.get("message") for container in containers
+                if isinstance(container.get("message"), dict)
+            ),
+            None,
+        )
+        message = dict(message_source) if isinstance(message_source, dict) else {}
+        room_id = next(
+            (
+                str(container.get(key)).strip()
+                for container in containers
+                for key in ("threadId", "thread_id", "roomId", "room_id")
+                if container.get(key) is not None and str(container.get(key)).strip()
+            ),
+            "",
+        )
+        message_id = (
+            event.get("messageId") or event.get("message_id")
+            or message.get("messageId") or message.get("message_id")
+            or message.get("id")
+            or next(
+                (
+                    container.get(key)
+                    for container in containers
+                    for key in ("messageId", "message_id")
+                    if container.get(key) is not None
+                    and str(container.get(key)).strip()
+                ),
+                None,
+            )
+        )
+        author_uid, author_name = self._author_raw(message)
+        if not author_uid:
+            for container in containers:
+                author_uid, author_name = self._author_raw(container)
+                if author_uid:
+                    break
+        if not room_id or message_id is None or not author_uid:
+            return False
+
+        # This executes synchronously in the verified webhook request, before
+        # its 2xx acknowledgement and before background dispatch can reorder it.
+        self._remember_reply_author(
+            room_id, str(message_id), author_uid, str(author_name or "usuario")
+        )
+        return True
+
     async def handle_event(self, event: dict[str, Any]) -> None:
         event_containers = self._event_payload_containers(event)
         event_payload = next(
@@ -1638,7 +1716,7 @@ class StellaBot:
             "thread.added", "thread.removed",
         }
         event_types = [
-            str(container.get("type") or "").strip().casefold()
+            _canonical_event_type(container.get("type"))
             for container in event_containers
             if container.get("type")
         ]
@@ -1846,11 +1924,9 @@ class StellaBot:
             and archive_message_id is not None
             and archive_uid
         ):
-            # Keep a short-lived, process-local index of authors for every
-            # authenticated inbound message. Anarchy's single-message endpoint
-            # can miss otherwise visible messages (including stickers), while
-            # the webhook already supplies both the message ID and its author.
-            # This cache is never written to Qdrant or the room archive.
+            # Record authorship immediately, before any archive/Qdrant work or
+            # command processing can yield. The SQLite index is room-scoped and
+            # stores only the exact message ID, verified author UID and safe name.
             self._remember_reply_author(
                 room_id, str(archive_message_id), archive_uid, str(archive_name or "usuario")
             )
@@ -2733,9 +2809,19 @@ class StellaBot:
                 cache.popitem(last=False)
             else:
                 break
-        cache[(room, reference)] = (
-            now, uid, safe_display_name(author_name or "usuario")
-        )
+        safe_name = safe_display_name(author_name or "usuario")
+        # SQLite is the longer-lived local index. It contains no message body,
+        # and it is deliberately separate from Qdrant, embeddings and AI memory.
+        persist_author = getattr(getattr(self, "store", None), "remember_message_author", None)
+        if callable(persist_author):
+            try:
+                persist_author(room, reference, uid, safe_name)
+            except Exception as exc:
+                log.warning(
+                    "Local reply-author index write failed (%s).",
+                    type(exc).__name__,
+                )
+        cache[(room, reference)] = (now, uid, safe_name)
         cache.move_to_end((room, reference))
         while len(cache) > _REPLY_AUTHOR_CACHE_MAX_ENTRIES:
             cache.popitem(last=False)
@@ -2840,8 +2926,76 @@ class StellaBot:
             )
             return cached
 
-        # Anarchy's exact message-read endpoint remains the fallback for replies
-        # whose original webhook was not observed by this process.
+        # Recover authorship from an exact signed-webhook record persisted in
+        # Stella's own SQLite database. This survives the in-memory TTL and does
+        # not consult Qdrant, embeddings, nicknames, or an AI provider.
+        find_local_author = getattr(
+            getattr(self, "store", None), "find_message_author", None
+        )
+        if has_reference and reply_ids and callable(find_local_author):
+            try:
+                local_record = find_local_author(str(room_id), reply_ids)
+            except Exception as exc:
+                local_record = None
+                log.warning(
+                    "Local reply-author index lookup failed (%s).",
+                    type(exc).__name__,
+                )
+            if isinstance(local_record, dict):
+                local_target = mention_system.identity_from_object(
+                    {
+                        "uid": local_record.get("uid"),
+                        "nickname": local_record.get("name"),
+                    },
+                    allow_generic_id=False,
+                )
+                if local_target:
+                    if local_target["uid"] not in excluded:
+                        audit_event(
+                            "chat.reply_target.resolution",
+                            room_id=str(room_id),
+                            command=command,
+                            outcome="resolved",
+                            source="local_sqlite_message_index",
+                            lookup_attempted=False,
+                            api_lookup_attempted=False,
+                            sender_uid=sender or None,
+                            target_uid=local_target["uid"],
+                            target_uid_available=True,
+                            embedded_author_present=bool(embedded),
+                            resolved_target_uid=local_target["uid"],
+                            reply_message_reference=reply_ids[0],
+                            message_reference=str(
+                                message.get("messageId") or message.get("message_id")
+                                or message.get("id") or ""
+                            )[:160] or None,
+                        )
+                        return local_target
+                    # The exact webhook record confirms that the quoted author
+                    # is the sender or Stella. Never replace that identity using
+                    # another source.
+                    audit_event(
+                        "chat.reply_target.resolution",
+                        room_id=str(room_id),
+                        command=command,
+                        outcome="unresolved",
+                        source="quoted_author_excluded",
+                        lookup_attempted=False,
+                        api_lookup_attempted=False,
+                        sender_uid=sender or None,
+                        target_uid=None,
+                        target_uid_available=False,
+                        embedded_author_present=bool(embedded),
+                        reply_message_reference=reply_ids[0],
+                        message_reference=str(
+                            message.get("messageId") or message.get("message_id")
+                            or message.get("id") or ""
+                        )[:160] or None,
+                    )
+                    return None
+
+        # Anarchy's exact message-read endpoint remains the last fallback for
+        # replies whose author is absent from both the webhook and local index.
         api_lookup_attempted = False
         api_lookup_outcome: str | None = None
         api_author_confirmed = False

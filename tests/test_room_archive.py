@@ -235,10 +235,10 @@ def test_archive_is_scoped_and_read_in_chronological_order(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_find_message_resolves_contentless_message_from_local_archive_cache(monkeypatch, tmp_path):
+def test_room_archive_outbox_never_persists_account_identity(monkeypatch, tmp_path):
     async def scenario():
         monkeypatch.setenv("ROOM_ARCHIVE_OUTBOX_PATH", str(tmp_path / "outbox.sqlite3"))
-        archive, fake = _archive(monkeypatch)
+        archive, _fake = _archive(monkeypatch)
         assert await archive.enqueue_event(
             "room-1", "chat.message.in",
             actor_uid="synthetic-target-uid", actor_name="Persona citada",
@@ -252,37 +252,7 @@ def test_find_message_resolves_contentless_message_from_local_archive_cache(monk
         finally:
             db.close()
         assert "synthetic-target-uid" not in queued
-        found = await archive.find_message("room-1", "sticker-message")
-        assert found is None  # Archive records intentionally no longer identify authors.
-        await archive.close()
-
-    asyncio.run(scenario())
-
-
-def test_find_message_uses_exact_room_scoped_qdrant_lookup_after_restart(monkeypatch):
-    async def scenario():
-        archive, fake = _archive(monkeypatch)
-        await archive.record_event(
-            "room-1", "chat.message.in",
-            actor_uid="target-uid", actor_name="Persona citada",
-            message_id="quoted-123", content=None,
-        )
-        await archive.record_event(
-            "room-2", "chat.message.in",
-            actor_uid="other-room-uid", actor_name="Otra sala",
-            message_id="quoted-123", content="Mismo ID en otra sala",
-        )
-        # Simulate a process restart: no in-memory copy remains.
-        archive._recent_context_cache.clear()
-
-        found = await archive.find_message("room-1", "quoted-123")
-        assert found is None  # Historical Qdrant points cannot resolve a recipient UID.
-        request = next(
-            call[2] for call in fake.calls
-            if call[0] == "POST" and call[1].endswith("/points/scroll")
-        )
-        assert {"key": "message_id", "match": {"value": "quoted-123"}} in request["filter"]["must"]
-        assert {"key": "room_id", "match": {"value": "room-1"}} in request["filter"]["must"]
+        assert "actor_uid" not in queued
         await archive.close()
 
     asyncio.run(scenario())

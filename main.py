@@ -71,7 +71,14 @@ SEEN_EVENTS_LIMIT = 3000
 seen_events: OrderedDict[str, float] = OrderedDict()
 _active_event_tasks: set[asyncio.Task[None]] = set()
 _dispatch_semaphore: asyncio.Semaphore | None = None
+_room_dispatch_locks: dict[str, asyncio.Lock] = {}
+_room_dispatch_lock_users: dict[str, int] = {}
 WEBHOOK_DISPATCH_CONCURRENCY = 4
+_WEBHOOK_MESSAGE_TYPES = frozenset({
+    "message", "message.created", "message_create",
+    "chat.message", "chat.message.in", "chat.message.create",
+    "chat.message.created", "message.received", "chat.message.received",
+})
 MAX_PENDING_WEBHOOK_DISPATCHES = 1000
 PROCESS_STARTED_AT = IMPORT_STARTED_AT
 METRICS: dict[str, float] = {
@@ -296,24 +303,51 @@ def _prune_seen_events(now: float) -> None:
         seen_events.popitem(last=False)
 
 
+def _webhook_room_id(event: dict[str, Any]) -> str:
+    """Extract the room key before dispatch so messages from one room stay ordered."""
+    for container in bot._event_payload_containers(event):
+        value = (
+            container.get("threadId") or container.get("thread_id")
+            or container.get("roomId") or container.get("room_id")
+        )
+        if value is not None and str(value).strip():
+            return str(value).strip()[:160]
+    return ""
+
+
 async def _dispatch_verified_event(event: dict[str, Any], event_key: str) -> None:
-    """Process an acknowledged webhook outside the HTTP request."""
+    """Process verified webhooks in arrival order within each room."""
     global _dispatch_semaphore
     if _dispatch_semaphore is None:
         _dispatch_semaphore = asyncio.Semaphore(WEBHOOK_DISPATCH_CONCURRENCY)
+    room_id = _webhook_room_id(event)
+    # Lock acquisition is FIFO. The lock is acquired before the global
+    # semaphore, preserving same-room arrival order without serializing other rooms.
+    lock_key = room_id or f"unknown-room:{event_key}"
+    room_lock = _room_dispatch_locks.setdefault(lock_key, asyncio.Lock())
+    _room_dispatch_lock_users[lock_key] = _room_dispatch_lock_users.get(lock_key, 0) + 1
     try:
-        async with _dispatch_semaphore:
-            await bot.handle_event(event)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        METRICS["webhook_dispatch_failures"] += 1
-        log.exception(
-            "Background event processing failed after webhook acknowledgement; event id=%s",
-            event_key[:80],
-        )
-    else:
-        METRICS["webhook_dispatch_completed"] += 1
+        try:
+            async with room_lock:
+                async with _dispatch_semaphore:
+                    await bot.handle_event(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            METRICS["webhook_dispatch_failures"] += 1
+            log.exception(
+                "Background event processing failed after webhook acknowledgement; event id=%s",
+                event_key[:80],
+            )
+        else:
+            METRICS["webhook_dispatch_completed"] += 1
+    finally:
+        remaining = _room_dispatch_lock_users.get(lock_key, 1) - 1
+        if remaining <= 0:
+            _room_dispatch_lock_users.pop(lock_key, None)
+            _room_dispatch_locks.pop(lock_key, None)
+        else:
+            _room_dispatch_lock_users[lock_key] = remaining
 
 
 async def receive_webhook(request: Request) -> dict[str, bool]:
@@ -343,6 +377,17 @@ async def receive_webhook(request: Request) -> dict[str, bool]:
     _prune_seen_events(now)
     if key in seen_events:
         return {"ok": True, "duplicate": True}
+
+    # Persist the exact author mapping before acknowledging the webhook. The
+    # reply resolver must not wait for background command/Qdrant processing.
+    try:
+        bot.capture_reply_author(event)
+    except Exception:
+        log.exception(
+            "Could not capture the verified message author before webhook acknowledgement; event id=%s",
+            key[:80],
+        )
+
     if len(_active_event_tasks) >= MAX_PENDING_WEBHOOK_DISPATCHES:
         raise HTTPException(status_code=503, detail="Webhook processing queue is full.")
 
@@ -351,7 +396,7 @@ async def receive_webhook(request: Request) -> dict[str, bool]:
     message = event.get("message")
     message = message if isinstance(message, dict) else {}
     command = event.get("command")
-    if event_type in {"message", "message.created", "message_create"}:
+    if event_type in _WEBHOOK_MESSAGE_TYPES:
         METRICS["text_messages_received"] += 1
         content = str(message.get("content") or message.get("text") or "")
         prefixes = tuple(dict.fromkeys((settings.command_prefix, "!", "-", "/")))

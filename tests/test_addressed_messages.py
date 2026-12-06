@@ -96,6 +96,57 @@ def test_public_and_admin_help_use_reply_first_target_instructions():
     assert "responde al mensaje" in admin_help.casefold()
 
 
+@pytest.mark.parametrize(
+    "event_type",
+    [
+        "message",
+        "message.created",
+        "message_create",
+        "chat.message",
+        "chat.message.created",
+        "chat.message.in",
+        "message.received",
+        "chat.message.received",
+    ],
+)
+def test_inbound_webhook_author_is_saved_in_local_sqlite_for_later_replies(tmp_path, event_type):
+    from stella.storage import Store
+
+    b = bot()
+    b.store = Store(tmp_path / "stella.sqlite3")
+    b.store.initialize()
+
+    event = {
+        "type": event_type,
+        "threadId": "room-1",
+        "message": {
+            "messageId": "original-message-id",
+            "content": "Mensaje original de prueba",
+            "author": {"uid": "verified-author-uid", "nickname": "Persona original"},
+        },
+    }
+    assert b.capture_reply_author(event) is True
+    assert b.store.find_message_author("room-1", ["original-message-id"]) == {
+        "uid": "verified-author-uid",
+        "name": "Persona original",
+    }
+    asyncio.run(b.handle_event(event))
+
+    # The local index must work even after the in-memory hot cache is gone.
+    b._reply_author_cache.clear()
+    target = asyncio.run(b._resolve_reply_target(
+        "room-1",
+        {"messageId": "command-message-id", "replyMessageId": "original-message-id"},
+        "command-sender-uid",
+    ))
+
+    assert target == {
+        "uid": "verified-author-uid",
+        "name": "Persona original",
+    }
+    assert b.platform.read_requests == []
+
+
 def test_plain_chat_does_not_receive_a_chat_reply():
     b=bot()
     asyncio.run(b.handle_event({"type":"message","threadId":"r","message":{"content":"hola a todos","author":{"uid":"u","nickname":"Persona"}}}))
@@ -2435,7 +2486,7 @@ def test_webhook_keeps_opaque_scalar_mention_uid_before_command_dispatch():
         ),
     ],
 )
-def test_reply_archive_uses_the_same_author_uid_parser_as_commands(author_fields, expected_uid):
+def test_inbound_reply_author_cache_uses_the_same_uid_parser_as_commands(author_fields, expected_uid):
     b = bot()
 
     class RoomArchive:
@@ -2445,16 +2496,6 @@ def test_reply_archive_uses_the_same_author_uid_parser_as_commands(author_fields
         async def enqueue_event(self, room_id, event_type, **fields):
             self.events.append({"room_id": room_id, "event_type": event_type, **fields})
             return True
-
-        async def find_message(self, room_id, message_id):
-            return next(
-                (
-                    event for event in self.events
-                    if event["room_id"] == room_id
-                    and event.get("message_id") == message_id
-                ),
-                None,
-            )
 
     b.room_archive = RoomArchive()
     asyncio.run(b.handle_event({
