@@ -178,15 +178,22 @@ def test_webhook_acknowledges_and_dispatches_verified_event_in_background(monkey
 
         monkeypatch.setattr(main.settings, "webhook_secret", "test-secret", raising=False)
         calls = []
+        capture_calls = []
         async def handle(event):
             calls.append(event)
+        def capture(event):
+            capture_calls.append(event)
+            return True
         monkeypatch.setattr(main.bot, "handle_event", handle)
+        monkeypatch.setattr(main.bot, "capture_reply_author", capture)
 
         key = main._event_key(json.loads(raw), raw)
         main.seen_events.pop(key, None)
         result = await main.receive_webhook(Request())
         assert result == {"ok": True}
         assert key in main.seen_events
+        assert len(capture_calls) == 1
+        assert capture_calls[0]["eventId"] == "background-dispatch-test"
         assert calls == []
 
         await asyncio.gather(*list(main._active_event_tasks))
