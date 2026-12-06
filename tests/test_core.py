@@ -357,6 +357,7 @@ def test_webhook_dispatch_preserves_order_within_each_room(monkeypatch):
 
     async def scenario():
         main._room_dispatch_locks.clear()
+        main._room_dispatch_lock_users.clear()
         main._dispatch_semaphore = asyncio.Semaphore(4)
         first_started = asyncio.Event()
         release_first = asyncio.Event()
@@ -393,8 +394,11 @@ def test_webhook_dispatch_preserves_order_within_each_room(monkeypatch):
             "reply-command:start",
             "reply-command:finish",
         ]
+        assert "room-191" not in main._room_dispatch_locks
+        assert "room-191" not in main._room_dispatch_lock_users
 
         main._room_dispatch_locks.clear()
+        main._room_dispatch_lock_users.clear()
         main._dispatch_semaphore = None
 
     asyncio.run(scenario())
