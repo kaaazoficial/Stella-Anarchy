@@ -96,6 +96,38 @@ def test_public_and_admin_help_use_reply_first_target_instructions():
     assert "responde al mensaje" in admin_help.casefold()
 
 
+def test_inbound_webhook_author_is_saved_in_local_sqlite_for_later_replies(tmp_path):
+    from stella.storage import Store
+
+    b = bot()
+    b.store = Store(tmp_path / "stella.sqlite3")
+    b.store.initialize()
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "messageId": "original-message-id",
+            "content": "Mensaje original de prueba",
+            "author": {"uid": "verified-author-uid", "nickname": "Persona original"},
+        },
+    }))
+
+    # The local index must work even after the in-memory hot cache is gone.
+    b._reply_author_cache.clear()
+    target = asyncio.run(b._resolve_reply_target(
+        "room-1",
+        {"messageId": "command-message-id", "replyMessageId": "original-message-id"},
+        "command-sender-uid",
+    ))
+
+    assert target == {
+        "uid": "verified-author-uid",
+        "name": "Persona original",
+    }
+    assert b.platform.read_requests == []
+
+
 def test_plain_chat_does_not_receive_a_chat_reply():
     b=bot()
     asyncio.run(b.handle_event({"type":"message","threadId":"r","message":{"content":"hola a todos","author":{"uid":"u","nickname":"Persona"}}}))
