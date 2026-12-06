@@ -177,6 +177,44 @@ def test_generic_nested_interaction_user_id_is_not_an_actor_uid():
     }) is None
 
 
+def test_handle_event_normalizes_wrapped_interaction_fields_before_dispatch():
+    bot = make_bot()
+    received = []
+
+    async def not_silenced():
+        return False
+
+    async def capture_interaction(event):
+        received.append(event)
+
+    bot._global_chat_silenced = not_silenced
+    bot.voice = SimpleNamespace(handle_interaction=capture_interaction)
+    event = {
+        "type": "webhook",
+        "data": {
+            "type": "interaction",
+            "thread_id": "room-1",
+            "message_id": "prompt-1",
+            "button_id": "play_1",
+            "event_id": "event-1",
+            "user": {"uid": "target-uid", "nickname": "Destino"},
+        },
+    }
+
+    asyncio.run(bot.handle_event(event))
+
+    assert len(received) == 1
+    assert received[0]["type"] == "interaction"
+    assert received[0]["threadId"] == "room-1"
+    assert received[0]["messageId"] == "prompt-1"
+    assert received[0]["buttonId"] == "play_1"
+    assert received[0]["eventId"] == "event-1"
+    assert received[0]["user"] == {
+        "uid": "target-uid",
+        "nickname": "Destino",
+    }
+
+
 def test_recipient_accepts_once_and_buttons_are_removed():
     bot = make_bot()
     bot._social_interactions[("room-1", "prompt-1")] = {
