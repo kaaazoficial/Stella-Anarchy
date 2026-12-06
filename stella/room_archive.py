@@ -835,50 +835,6 @@ class RoomArchive:
             self._report_failure("read", exc)
             return []
 
-    async def find_message(
-        self, room_id: str, message_id: str
-    ) -> dict[str, Any] | None:
-        """Legacy compatibility lookup; identity-free archive records return no author."""
-        room = str(room_id or "").strip()
-        target_id = str(message_id or "").strip()
-        if not room or not target_id:
-            return None
-
-        allowed_types = {
-            "chat.message.in", "chat.message.out", "chat.message.edited",
-            "message.created", "message.create", "message.edited",
-        }
-        # The archive deliberately stores no account UID. This method remains
-        # for compatibility but cannot be used to identify a recipient.
-        for event in self._recent_context_cache.get(room, []):
-            if (
-                str(event.get("message_id") or "").strip() == target_id
-                and str(event.get("event_type") or "").casefold() in allowed_types
-                and str(event.get("actor_uid") or "").strip()
-            ):
-                return dict(event)
-
-        # Historical Qdrant points are scrubbed of author identity as well.
-        events = await self.list_room_events(
-            room, message_id=target_id, reverse=True, limit=10
-        )
-        matches = [
-            event for event in events
-            if str(event.get("message_id") or "").strip() == target_id
-            and str(event.get("event_type") or "").casefold() in allowed_types
-            and str(event.get("actor_uid") or "").strip()
-        ]
-        if not matches:
-            return None
-        matches.sort(
-            key=lambda event: (
-                int(event.get("occurred_at_ms") or 0),
-                int(event.get("order_key") or 0),
-            ),
-            reverse=True,
-        )
-        return dict(matches[0])
-
     async def search_room_events(
         self,
         room_id: str,
