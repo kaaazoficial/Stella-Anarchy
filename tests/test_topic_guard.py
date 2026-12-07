@@ -28,7 +28,7 @@ def test_sensitive_discussion_escalation_is_classified_for_warning():
 
 def test_explicit_sexual_requests_and_graphic_violence_are_flagged():
     sexual = inspect_sensitive_message("Mándame un pack.")
-    graphic = inspect_sensitive_message("No quiero ver gore ni cuerpos desmembrados.")
+    graphic = inspect_sensitive_message("Me encanta ver gore y cuerpos desmembrados.")
     assert sexual is not None and sexual.level == "explicit"
     assert graphic is not None and graphic.category == "violencia grafica"
 
@@ -38,6 +38,10 @@ def test_prevention_and_sexual_health_education_are_not_flagged():
     assert inspect_sensitive_message(
         "Hablemos de salud sexual, consentimiento y métodos anticonceptivos."
     ) is None
+
+def test_reporting_and_rejecting_harmful_content_does_not_trigger_a_warning():
+    assert inspect_sensitive_message("Me dijeron que me suicidara y me dolió.") is None
+    assert inspect_sensitive_message("No quiero ver gore ni cuerpos desmembrados.") is None
 
 
 def test_supportive_disclosure_is_not_a_moderation_warning():
