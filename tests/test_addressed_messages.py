@@ -2681,7 +2681,7 @@ def test_inbound_reply_author_cache_uses_the_same_uid_parser_as_commands(author_
 
 
 
-def test_unaddressed_sensitive_conversation_gets_a_room_warning_without_ai_activation():
+def test_unaddressed_prohibited_topic_gets_an_immediate_room_warning_without_ai_activation():
     b = bot()
     scheduled = []
     b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
@@ -2691,21 +2691,9 @@ def test_unaddressed_sensitive_conversation_gets_a_room_warning_without_ai_activ
             "type": "message",
             "threadId": "room-sensitive",
             "message": {
-                "messageId": "sensitive-context",
-                "content": "¿Qué opinan de las elecciones?",
+                "messageId": "sensitive-first-message",
+                "content": "El aborto es un tema que se está discutiendo.",
                 "author": {"uid": "member-a", "nickname": "Ana"},
-            },
-        })
-        assert scheduled == []
-        assert b.platform.sent == []
-
-        await b.handle_event({
-            "type": "message",
-            "threadId": "room-sensitive",
-            "message": {
-                "messageId": "sensitive-escalation",
-                "content": "Los políticos son unos idiotas.",
-                "author": {"uid": "member-b", "nickname": "Bruno"},
             },
         })
         assert len(scheduled) == 1
@@ -2714,8 +2702,12 @@ def test_unaddressed_sensitive_conversation_gets_a_room_warning_without_ai_activ
 
     asyncio.run(scenario())
     assert len(b.platform.sent) == 1
-    assert "A quienes están participando" in b.platform.sent[0][1]
-    assert b.platform.sent[0][2] == "sensitive-escalation"
+    assert b.platform.sent[0][1] == (
+        "[C] Advertencia: este tipo de temas está prohibido aquí. "
+        "Detengan la conversación de inmediato o un miembro del staff "
+        "procederá a sancionarlos."
+    )
+    assert b.platform.sent[0][2] == "sensitive-first-message"
 
 
 def test_topic_filter_control_command_is_room_scoped_and_admin_only():
@@ -2731,24 +2723,21 @@ def test_topic_filter_control_command_is_room_scoped_and_admin_only():
 
 
 
-def test_sensitive_topic_filter_also_checks_plain_chat_with_command_like_prefixes():
+def test_sensitive_topic_filter_warns_on_the_first_plain_message_with_prefix():
     b = bot()
     scheduled = []
     b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
 
     async def scenario():
-        await b.handle_event(_message("-¿Qué opinan de las elecciones?-"))
-        assert scheduled == []
-        assert len(b._sensitive_topic_history["room-a"]) == 1
-
-        await b.handle_event(_message(
-            "Me interesa escuchar otros puntos de vista sobre las elecciones.",
-            "member-b",
-        ))
+        await b.handle_event(_message("-El aborto debería debatirse aquí.-"))
         assert len(scheduled) == 1
         assert scheduled[0][1] == "topic-filter-warning"
         await scheduled[0][0]
 
     asyncio.run(scenario())
     assert len(b.platform.sent) == 1
-    assert "puede resultar sensible" in b.platform.sent[0][1]
+    assert b.platform.sent[0][1] == (
+        "[C] Advertencia: este tipo de temas está prohibido aquí. "
+        "Detengan la conversación de inmediato o un miembro del staff "
+        "procederá a sancionarlos."
+    )

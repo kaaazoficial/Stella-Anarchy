@@ -675,12 +675,9 @@ class StellaBot:
         # AI replies run outside the webhook room lock, but turns from one
         # member remain ordered so their short-term context cannot race.
         self._ai_session_queues: dict[tuple[str, str], dict[str, Any]] = {}
-        # Only short-lived topic labels and verified speaker identifiers are
-        # retained; message bodies are never stored by the topic guard.
-        self._sensitive_topic_history: dict[str, deque[tuple[float, str, str, str]]] = defaultdict(deque)
-        self._sensitive_topic_warning_cooldown: dict[str, float] = {}
+        # The strict topic filter retains only short-lived warning cooldowns.
+        self._sensitive_topic_warning_cooldown: dict[tuple[str, str], float] = {}
         self._sensitive_topic_filter_settings_cache: dict[str, tuple[float, bool]] = {}
-        self._sensitive_topic_last_prune = 0.0
 
     def _ai_allowed_commands(self, uid: str) -> frozenset[str]:
         allowed = set(AI_PUBLIC_COMMANDS)
@@ -2643,8 +2640,10 @@ class StellaBot:
             if session_key.startswith(str(room_id) + ":"):
                 self.ai_core._memory.pop(session_key, None)
         getattr(self, "_social_room_activity", {}).pop(str(room_id), None)
-        getattr(self, "_sensitive_topic_history", {}).pop(str(room_id), None)
-        getattr(self, "_sensitive_topic_warning_cooldown", {}).pop(str(room_id), None)
+        cooldowns = getattr(self, "_sensitive_topic_warning_cooldown", {})
+        for key in list(cooldowns):
+            if isinstance(key, tuple) and key[0] == str(room_id):
+                cooldowns.pop(key, None)
         getattr(self, "_sensitive_topic_filter_settings_cache", {}).pop(str(room_id), None)
         for mapping in (self._recent, self._warned_until, self._auto_reply_cooldown):
             for key in list(mapping):
@@ -2689,10 +2688,9 @@ class StellaBot:
         content: str,
         message: dict[str, Any],
     ) -> None:
-        """Warn only for explicit harmful content or a clearly escalating sensitive debate."""
+        """Immediately warn when a message mentions a prohibited topic."""
         room_key = str(room_id or "").strip()
-        member_uid = str(uid or "").strip()
-        if not room_key or not member_uid or not self._sensitive_topic_filters_enabled(room_key):
+        if not room_key or not self._sensitive_topic_filters_enabled(room_key):
             return
 
         signal = inspect_sensitive_message(content)
@@ -2700,139 +2698,36 @@ class StellaBot:
             return
 
         now = time.monotonic()
-        histories = getattr(self, "_sensitive_topic_history", None)
-        if not isinstance(histories, dict):
-            histories = defaultdict(deque)
-            self._sensitive_topic_history = histories
-        last_prune = float(getattr(self, "_sensitive_topic_last_prune", 0.0) or 0.0)
-        if now - last_prune >= 30.0:
-            self._sensitive_topic_last_prune = now
-            for tracked_room, tracked_history in list(histories.items()):
-                while tracked_history and now - tracked_history[0][0] > 120.0:
-                    tracked_history.popleft()
-                if not tracked_history:
-                    histories.pop(tracked_room, None)
-            for tracked_room, expiry in list(
-                getattr(self, "_sensitive_topic_warning_cooldown", {}).items()
-            ):
-                if float(expiry or 0.0) <= now:
-                    self._sensitive_topic_warning_cooldown.pop(tracked_room, None)
-            for tracked_room, cached in list(
-                getattr(self, "_sensitive_topic_filter_settings_cache", {}).items()
-            ):
-                if cached[0] <= now:
-                    self._sensitive_topic_filter_settings_cache.pop(tracked_room, None)
-        if room_key not in histories and len(histories) >= 500:
-            oldest_room = min(
-                histories,
-                key=lambda tracked: histories[tracked][-1][0] if histories[tracked] else 0.0,
-            )
-            histories.pop(oldest_room, None)
-        history = histories.setdefault(room_key, deque())
-        while history and now - history[0][0] > 120.0:
-            history.popleft()
-
-        category = signal.category
-        level = signal.level
-        if level == "context":
-            prior = next(
-                (
-                    entry for entry in reversed(history)
-                    if entry[1] != member_uid and entry[3] == category
-                ),
-                None,
-            )
-            if prior is None:
-                history.append((now, member_uid, safe_display_name(name), category))
-                while len(history) > 12:
-                    history.popleft()
-                return
-            # A second verified participant has joined the same sensitive
-            # subject. Give a neutral reminder before the discussion escalates.
-            level = "preventive"
-
-        if level == "hostile":
-            # A generic insult is not enough on its own. It becomes a warning
-            # only when another verified member recently introduced a sensitive
-            # subject in this same room.
-            prior = next(
-                (entry for entry in reversed(history) if entry[1] != member_uid),
-                None,
-            )
-            if prior is None:
-                return
-            category = prior[3]
-            level = "heated"
-
         cooldowns = getattr(self, "_sensitive_topic_warning_cooldown", None)
         if not isinstance(cooldowns, dict):
             cooldowns = {}
             self._sensitive_topic_warning_cooldown = cooldowns
-        if float(cooldowns.get(room_key, 0.0) or 0.0) > now:
+
+        # Rate-limit the same topic in the same room to avoid flooding, while
+        # allowing a different prohibited topic to be flagged immediately.
+        cooldown_key = (room_key, signal.category)
+        for key, expiry in list(cooldowns.items()):
+            if float(expiry or 0.0) <= now:
+                cooldowns.pop(key, None)
+        if float(cooldowns.get(cooldown_key, 0.0) or 0.0) > now:
             return
 
-        participants: dict[str, str] = {}
-        for _, participant_uid, participant_name, participant_category in history:
-            if participant_category == category and participant_uid:
-                participants[participant_uid] = participant_name
-        participants[member_uid] = safe_display_name(name)
-        directed = len(participants) > 1
-        if directed:
-            opening = "A quienes están participando en este intercambio: "
-        else:
-            opening = f"{safe_display_name(name)}, "
+        if len(cooldowns) >= 2000:
+            cooldowns.clear()
+        cooldowns[cooldown_key] = now + 15.0
 
-        if level == "threat":
-            warning = (
-                opening
-                + "las amenazas y los mensajes que animan a otra persona a hacerse daño "
-                "no son aceptables. No sigamos por ese camino."
-            )
-        elif level == "discriminatory":
-            warning = (
-                opening
-                + "evitemos los ataques por la identidad de otras personas. Se puede "
-                "discrepar sin humillar ni discriminar."
-            )
-        elif category == "contenido sexual explicito":
-            warning = (
-                opening
-                + "evitemos las solicitudes de contenido sexual explícito y las descripciones "
-                "detalladas en el chat. "
-                "No todo el mundo desea encontrarse con ese contenido."
-            )
-        elif category == "violencia grafica":
-            warning = (
-                opening
-                + "evitemos las descripciones gráficas de violencia y los detalles explícitos. "
-                "Cuidemos el espacio compartido."
-            )
-        elif level == "preventive":
-            warning = (
-                opening
-                + "este tema puede resultar sensible para algunas personas. Pueden conversarlo, "
-                "pero les pido cuidar el tono, evitar detalles explícitos y respetar a quien "
-                "prefiera no participar."
-            )
-        else:
-            warning = (
-                opening
-                + "se puede hablar de política, religión y otros temas delicados, pero sin "
-                "descalificaciones ni ataques personales. Mantengamos el respeto y no "
-                "presionemos a quien prefiera no participar."
-            )
-
-        cooldowns[room_key] = now + 120.0
-        history.clear()
+        warning = (
+            "Advertencia: este tipo de temas está prohibido aquí. "
+            "Detengan la conversación de inmediato o un miembro del staff "
+            "procederá a sancionarlos."
+        )
         audit_event(
             "chat.topic_filter.warning",
             room_id=room_key,
-            category=category,
-            level=level,
-            speaker_count=len(participants),
+            category=signal.category,
+            level=signal.level,
         )
-        # The warning is sent in the room as a reply to the triggering message.
-        # It is advisory only: it creates no formal moderation record or penalty.
+        # Keep the notice fixed: no discussion, justification or generated text.
         self._schedule_background(
             self._reply(room_key, warning, dict(message)),
             label="topic-filter-warning",
@@ -5581,28 +5476,31 @@ class StellaBot:
 
     async def _topic_filters(self, room_id, uid, name, args, message):
         if not self._is_admin(uid):
-            await self._reply(room_id, "Solo el equipo administrativo puede configurar los filtros preventivos.", message)
+            await self._reply(room_id, "Solo el equipo administrativo puede configurar los filtros estrictos.", message)
             return
         action = str(args or "").strip().casefold()
         if action in {"activar", "on", "encender"}:
             self.store.set_setting(room_id, "sensitive_topic_filters_enabled", "1")
             getattr(self, "_sensitive_topic_filter_settings_cache", {}).pop(str(room_id), None)
             response = (
-                "Los filtros preventivos están activados en esta sala. "
-                "Stella avisará ante contenido explícito o debates sensibles que se estén convirtiendo en ataques."
+                "Los filtros estrictos están activados en esta sala. "
+                "Stella emitirá una advertencia inmediata ante cualquiera de los temas prohibidos."
             )
         elif action in {"desactivar", "off", "apagar"}:
             self.store.set_setting(room_id, "sensitive_topic_filters_enabled", "0")
             getattr(self, "_sensitive_topic_filter_settings_cache", {}).pop(str(room_id), None)
-            getattr(self, "_sensitive_topic_history", {}).pop(str(room_id), None)
-            response = "Los filtros preventivos están desactivados en esta sala."
+            cooldowns = getattr(self, "_sensitive_topic_warning_cooldown", {})
+            for key in list(cooldowns):
+                if isinstance(key, tuple) and key[0] == str(room_id):
+                    cooldowns.pop(key, None)
+            response = "Los filtros estrictos están desactivados en esta sala."
         elif action in {"estado", "config", "configuracion", ""}:
             enabled = self._sensitive_topic_filters_enabled(room_id)
             response = (
-                "🛡️ FILTROS PREVENTIVOS DE CONVERSACIÓN\n"
+                "🛡️ FILTROS ESTRICTOS DE TEMAS PROHIBIDOS\n"
                 f"Estado: {'activados' if enabled else 'desactivados'}\n"
-                "Alcance: avisos en el chat, dirigidos a quien participa en el intercambio.\n"
-                "No bloquean mensajes ni registran sanciones. Las menciones neutrales y las conversaciones de apoyo no generan avisos.\n"
+                "Alcance: advertencia inmediata ante temas sexuales o explícitos, aborto, identidad/orientación de género, religión, autolesiones, violencia grave y discursos de odio.\n"
+                "Las sanciones, si corresponden, las determina el staff.\n"
                 f"Uso: {self.settings.command_prefix}filtros activar|desactivar|estado"
             )
         else:
