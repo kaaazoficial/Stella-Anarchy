@@ -680,6 +680,7 @@ class StellaBot:
         self._sensitive_topic_history: dict[str, deque[tuple[float, str, str, str]]] = defaultdict(deque)
         self._sensitive_topic_warning_cooldown: dict[str, float] = {}
         self._sensitive_topic_filter_settings_cache: dict[str, tuple[float, bool]] = {}
+        self._sensitive_topic_last_prune = 0.0
 
     def _ai_allowed_commands(self, uid: str) -> frozenset[str]:
         allowed = set(AI_PUBLIC_COMMANDS)
@@ -2699,6 +2700,30 @@ class StellaBot:
         if not isinstance(histories, dict):
             histories = defaultdict(deque)
             self._sensitive_topic_history = histories
+        last_prune = float(getattr(self, "_sensitive_topic_last_prune", 0.0) or 0.0)
+        if now - last_prune >= 30.0:
+            self._sensitive_topic_last_prune = now
+            for tracked_room, tracked_history in list(histories.items()):
+                while tracked_history and now - tracked_history[0][0] > 120.0:
+                    tracked_history.popleft()
+                if not tracked_history:
+                    histories.pop(tracked_room, None)
+            for tracked_room, expiry in list(
+                getattr(self, "_sensitive_topic_warning_cooldown", {}).items()
+            ):
+                if float(expiry or 0.0) <= now:
+                    self._sensitive_topic_warning_cooldown.pop(tracked_room, None)
+            for tracked_room, cached in list(
+                getattr(self, "_sensitive_topic_filter_settings_cache", {}).items()
+            ):
+                if cached[0] <= now:
+                    self._sensitive_topic_filter_settings_cache.pop(tracked_room, None)
+        if room_key not in histories and len(histories) >= 500:
+            oldest_room = min(
+                histories,
+                key=lambda tracked: histories[tracked][-1][0] if histories[tracked] else 0.0,
+            )
+            histories.pop(oldest_room, None)
         history = histories.setdefault(room_key, deque())
         while history and now - history[0][0] > 120.0:
             history.popleft()
