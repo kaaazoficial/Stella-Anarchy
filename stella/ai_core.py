@@ -199,7 +199,7 @@ AI_COMMAND_CATALOG = {
     "admin": "[resumen|actividad|antispam|avisos|historial]: panel administrativo.",
     "historial": "[cantidad]|buscar <texto>|usuario <UID/nombre>|desde AAAA-MM-DD|anterior <cursor>|exportar [cantidad]|integridad: consulta el archivo cronológico de esta sala (solo administradores).",
     "respuesta": "añadir palabra | respuesta; lista; eliminar ID (administradores).",
-    "filtros": "activar|desactivar|estado: configura los avisos preventivos sobre temas sensibles en esta sala (administradores).",
+    "filtros": "activar|desactivar|estado: configura las advertencias inmediatas ante temas prohibidos en esta sala (administradores).",
     "advertir": "@usuario [motivo]: registra una advertencia (administradores).",
     "advertencias": "[@usuario]: consulta advertencias (administradores).",
     "quitaradvertencia": "ID: retira una advertencia (administradores).",
