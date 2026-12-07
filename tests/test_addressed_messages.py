@@ -2678,3 +2678,77 @@ def test_inbound_reply_author_cache_uses_the_same_uid_parser_as_commands(author_
     ))
     assert target == {"uid": expected_uid, "name": "Persona de prueba"}
     assert "actor_uid" not in archived
+
+
+
+def test_unaddressed_sensitive_conversation_gets_a_room_warning_without_ai_activation():
+    b = bot()
+    scheduled = []
+    b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
+
+    async def scenario():
+        await b.handle_event({
+            "type": "message",
+            "threadId": "room-sensitive",
+            "message": {
+                "messageId": "sensitive-context",
+                "content": "¿Qué opinan de las elecciones?",
+                "author": {"uid": "member-a", "nickname": "Ana"},
+            },
+        })
+        assert scheduled == []
+        assert b.platform.sent == []
+
+        await b.handle_event({
+            "type": "message",
+            "threadId": "room-sensitive",
+            "message": {
+                "messageId": "sensitive-escalation",
+                "content": "Los políticos son unos idiotas.",
+                "author": {"uid": "member-b", "nickname": "Bruno"},
+            },
+        })
+        assert len(scheduled) == 1
+        assert scheduled[0][1] == "topic-filter-warning"
+        await scheduled[0][0]
+
+    asyncio.run(scenario())
+    assert len(b.platform.sent) == 1
+    assert "A quienes están participando" in b.platform.sent[0][1]
+    assert b.platform.sent[0][2] == "sensitive-escalation"
+
+
+def test_topic_filter_control_command_is_room_scoped_and_admin_only():
+    b = bot()
+
+    asyncio.run(b._command("room-a", "owner", "SINNER", "filtros desactivar", {}))
+    assert b.store.get_setting("room-a", "sensitive_topic_filters_enabled", "1") == "0"
+    assert "desactivados" in b.platform.sent[-1][1]
+
+    asyncio.run(b._command("room-b", "owner", "SINNER", "filtros activar", {}))
+    assert b.store.get_setting("room-b", "sensitive_topic_filters_enabled", "1") == "1"
+    assert "activados" in b.platform.sent[-1][1]
+
+
+
+def test_sensitive_topic_filter_also_checks_plain_chat_with_command_like_prefixes():
+    b = bot()
+    scheduled = []
+    b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
+
+    async def scenario():
+        await b.handle_event(_message("-¿Qué opinan de las elecciones?-"))
+        assert scheduled == []
+        assert len(b._sensitive_topic_history["room-a"]) == 1
+
+        await b.handle_event(_message(
+            "Me interesa escuchar otros puntos de vista sobre las elecciones.",
+            "member-b",
+        ))
+        assert len(scheduled) == 1
+        assert scheduled[0][1] == "topic-filter-warning"
+        await scheduled[0][0]
+
+    asyncio.run(scenario())
+    assert len(b.platform.sent) == 1
+    assert "puede resultar sensible" in b.platform.sent[0][1]

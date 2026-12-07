@@ -149,7 +149,7 @@ AI_ADMIN_COMMANDS = frozenset({
     "laboratorio", "autotest", "admin", "saludfuentes",
     "respuestas", "respuesta", "advertir", "advertencias",
     "quitaradvertencia", "antispam", "perfilbot", "avatarbot",
-    "eliminarmensajes", "historial", "regalarpuntos", "darpuntos",
+    "eliminarmensajes", "historial", "regalarpuntos", "darpuntos", "filtros",
 })
 
 # Backwards-compatible public allowlist. Privileged tools are added only for
@@ -170,7 +170,7 @@ AI_PLAN_SAFE_COMMANDS = frozenset({
 AI_DIRECT_ACTION_COMMANDS = frozenset({
     "bio", "miestado", "interaccion", "regalo", "evento", "roast",
     "pagar", "transferir", "advertir", "quitaradvertencia",
-    "antispam", "respuestas", "respuesta", "perfilbot", "avatarbot",
+    "antispam", "filtros", "respuestas", "respuesta", "perfilbot", "avatarbot",
     "eliminarmensajes",
 })
 
@@ -199,6 +199,7 @@ AI_COMMAND_CATALOG = {
     "admin": "[resumen|actividad|antispam|avisos|historial]: panel administrativo.",
     "historial": "[cantidad]|buscar <texto>|usuario <UID/nombre>|desde AAAA-MM-DD|anterior <cursor>|exportar [cantidad]|integridad: consulta el archivo cronológico de esta sala (solo administradores).",
     "respuesta": "añadir palabra | respuesta; lista; eliminar ID (administradores).",
+    "filtros": "activar|desactivar|estado: configura los avisos preventivos sobre temas sensibles en esta sala (administradores).",
     "advertir": "@usuario [motivo]: registra una advertencia (administradores).",
     "advertencias": "[@usuario]: consulta advertencias (administradores).",
     "quitaradvertencia": "ID: retira una advertencia (administradores).",

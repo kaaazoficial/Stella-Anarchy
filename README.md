@@ -13,6 +13,7 @@ Stella is an independent Python bot for Anarchy Apps. It has its own codebase, c
 
 - Moderation records: `!advertir`, `!advertencias`, `!quitaradvertencia`.
 - Room anti-spam configuration: `!antispam activar|desactivar`.
+- Preventive sensitive-topic filters, enabled by default per room: administrators can use `!filtros estado|activar|desactivar`. A neutral, multi-member discussion of a sensitive subject gets one brief reminder to keep the tone respectful; explicit sexual requests, graphic violence, threats and discriminatory targeting can trigger an immediate verbal warning. Neutral or educational mentions, help-seeking and reports of harmful messages are not treated as misconduct. Warnings are visible replies in the room only: they do not block, delete, mute or formally sanction anyone. The detector keeps only short-lived topic labels and speaker identifiers in memory, never message text.
 - Polls with voting, vote changes, results and closure: `!encuesta crear|votar|resultados|cerrar|lista`.
 - Community events with date/time, location, RSVPs and closure: `!evento crear|lista|apuntarse|cerrar`.
 - Aggregate activity reports for administrators: `!actividad`.
