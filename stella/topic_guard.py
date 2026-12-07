@@ -36,7 +36,7 @@ _TOPIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"musulm\w*|jud(?:io|ios|ia|ias|aismo|a)|budism\w*|biblia|coran)\b"
     )),
     ("identidad", re.compile(
-        r"\b(?:lgbtq\w*|homosexual\w*|gay\w*|lesbian\w*|trans\w*|"
+        r"\b(?:lgbtq\w*|homosexual\w*|gay\w*|lesbian\w*|"
         r"bisexual\w*|trans(?:genero|sexual)?|transexual(?:es)?|genero|raza|etnia|racism\w*|sexism\w*|"
         r"feminism\w*|machism\w*|inmigr\w*|migracion|aborto)\b"
     )),
