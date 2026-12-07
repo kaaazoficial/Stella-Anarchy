@@ -797,7 +797,7 @@ class StellaBot:
                 label="consciousness-memory",
             )
 
-    def _schedule_background(self, coroutine, *, label: str) -> None:
+    def _schedule_background(self, coroutine, *, label: str) -> asyncio.Task:
         """Run non-critical persistence work without delaying a chat reply."""
         tasks = getattr(self, "_background_tasks", None)
         if tasks is None:
