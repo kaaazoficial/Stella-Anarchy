@@ -98,7 +98,7 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
     joking = bool(_CLEAR_JOKE_CONTEXT.search(text))
     serious = bool(_SERIOUS_CONTEXT.search(text))
     denied_serious = bool(re.search(
-        r"\bno (?:estoy |estaba |estuve )?(?:hablando|diciendo|hablo) en serio\b",
+        r"\bno (?:estoy |estaba |estuve )?(?:hablando|hablaba|diciendo|hablo) en serio\b",
         text,
     ))
     if joking and (not serious or denied_serious):
