@@ -25,7 +25,7 @@ def _normalize(value: str) -> str:
 # Clear joking markers prevent false positives in casual banter. Explicit
 # serious framing always takes priority (for example, "no es broma, en serio").
 _CLEAR_JOKE_CONTEXT = re.compile(
-    r"(?<!\w)(?:j+a+j+a+|j+e+j+e+|j+i+j+i+|x+d+|lmao|lol|rofl)(?!\w)|"
+    r"(?<!\w)(?:j+a+(?:j+a+)+|j+e+(?:j+e+)+|j+i+(?:j+i+)+|x+d+|lmao|lol|rofl)(?!\w)|"
     r"\b(?:era broma|era una broma|es broma|es una broma|en broma|"
     r"de broma|estoy bromeando|solo bromeo|solo era un chiste|"
     r"es un chiste|era un chiste|sarcasmo|sarcastic\w*|ironia|"
