@@ -2314,7 +2314,22 @@ class StellaAICore:
                 provider_state["failures"] = float(provider_state.get("failures", 0) or 0) + 1
                 provider_state["last_error"] = type(exc).__name__
                 provider_state["last_failure_at"] = time.time()
-                if failures >= 2:
+                timeout_failure = "timeout" in type(exc).__name__.casefold()
+                if timeout_failure:
+                    # A slow provider should not consume another full timeout
+                    # on every message. Cool it briefly after the first timeout;
+                    # other failures retain the existing two-strike breaker.
+                    cooldown = 90.0
+                    provider_state["cooldown_until"] = max(
+                        float(provider_state.get("cooldown_until", 0) or 0),
+                        time.monotonic() + cooldown,
+                    )
+                    self.metrics["ai_provider_timeout_circuit_opened"] += 1
+                    logging.warning(
+                        "[AI] Pausa por timeout | proveedor=%s | segundos=%.0f",
+                        config["name"], cooldown,
+                    )
+                elif failures >= 2:
                     cooldown = min(300.0, 30.0 * (2 ** min(3, int(failures) - 2)))
                     provider_state["circuit_open_until"] = max(
                         float(provider_state.get("circuit_open_until", 0) or 0),

@@ -135,3 +135,125 @@ def test_ai_http_requests_reuse_one_keepalive_client(monkeypatch):
         assert created[0].is_closed
 
     asyncio.run(scenario())
+
+
+
+def test_ai_turns_do_not_block_room_dispatch_and_preserve_each_users_order():
+    bot = object.__new__(StellaBot)
+    bot._background_tasks = set()
+    bot._ai_session_queues = {}
+    started = []
+    finished = []
+    first_started = asyncio.Event()
+    other_started = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def fake_ai(room_id, uid, name, prompt, message, playful_kind=None):
+        started.append((uid, prompt))
+        if prompt == "first":
+            first_started.set()
+            await release_first.wait()
+        elif uid == "other":
+            other_started.set()
+        finished.append((uid, prompt))
+
+    bot._ai_assist = fake_ai
+
+    async def scenario():
+        bot._schedule_ai_assist("room", "member", "Member", "first", {})
+        bot._schedule_ai_assist("room", "member", "Member", "second", {})
+        bot._schedule_ai_assist("room", "other", "Other", "parallel", {})
+
+        await asyncio.wait_for(first_started.wait(), timeout=0.2)
+        await asyncio.wait_for(other_started.wait(), timeout=0.2)
+        assert ("member", "second") not in started
+
+        release_first.set()
+        await asyncio.gather(*tuple(bot._background_tasks))
+
+        member_order = [prompt for uid, prompt in started if uid == "member"]
+        assert member_order == ["first", "second"]
+        assert ("member", "second") in finished
+        assert ("other", "parallel") in finished
+        assert bot._background_tasks == set()
+        assert bot._ai_session_queues == {}
+
+    asyncio.run(scenario())
+
+
+def test_room_end_cancels_queued_ai_responses():
+    from types import SimpleNamespace
+
+    bot = object.__new__(StellaBot)
+    bot._background_tasks = set()
+    bot._ai_session_queues = {}
+    bot.ai = SimpleNamespace(_memory={})
+    bot.ai_core = SimpleNamespace(_memory={})
+    bot._recent = {}
+    bot._warned_until = {}
+    bot._auto_reply_cooldown = {}
+    started = asyncio.Event()
+    never = asyncio.Event()
+
+    async def fake_ai(*args):
+        started.set()
+        await never.wait()
+
+    bot._ai_assist = fake_ai
+
+    async def scenario():
+        bot._schedule_ai_assist("room", "member", "Member", "pending", {})
+        await asyncio.wait_for(started.wait(), timeout=0.2)
+        bot._forget_room("room")
+        await asyncio.sleep(0)
+        await asyncio.gather(*tuple(bot._background_tasks), return_exceptions=True)
+        assert bot._ai_session_queues == {}
+
+    asyncio.run(scenario())
+
+
+def test_ai_provider_read_timeout_opens_circuit_on_first_timeout(monkeypatch):
+    import httpx
+    import pytest
+    import time
+
+    core = StellaAICore()
+    config = {
+        "name": "Google Gemini",
+        "key": "test-key",
+        "url": "https://example.test/generate",
+        "model": "test-model",
+    }
+    monkeypatch.setattr(core, "_primary_provider_config", lambda: dict(config))
+    monkeypatch.setattr(core, "_fallback_provider_configs", lambda: [])
+
+    async def timeout_request(*args, **kwargs):
+        raise httpx.ReadTimeout("provider timed out")
+
+    monkeypatch.setattr(core, "_request_json_with_provider", timeout_request)
+    before = time.monotonic()
+
+    async def scenario():
+        with pytest.raises(httpx.ReadTimeout):
+            await core._request_json(
+                "instructions",
+                [{"role": "user", "content": "hola"}],
+                object(),
+                max_output_tokens=180,
+            )
+
+    asyncio.run(scenario())
+    state = core._provider_runtime_state["Google Gemini"]
+    assert state["cooldown_until"] >= before + 89
+    assert core.metrics["ai_provider_timeout_circuit_opened"] == 1
+
+    async def second_request():
+        with pytest.raises(RuntimeError, match="IA_PROVEEDORES_EN_ESPERA"):
+            await core._request_json(
+                "instructions",
+                [{"role": "user", "content": "otra consulta"}],
+                object(),
+                max_output_tokens=180,
+            )
+
+    asyncio.run(second_request())

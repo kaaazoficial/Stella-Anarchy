@@ -671,6 +671,9 @@ class StellaBot:
         self._social_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._social_counter_interactions: dict[tuple[str, str], dict[str, Any]] = {}
         self._background_tasks: set[asyncio.Task] = set()
+        # AI replies run outside the webhook room lock, but turns from one
+        # member remain ordered so their short-term context cannot race.
+        self._ai_session_queues: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _ai_allowed_commands(self, uid: str) -> frozenset[str]:
         allowed = set(AI_PUBLIC_COMMANDS)
@@ -794,7 +797,7 @@ class StellaBot:
                 label="consciousness-memory",
             )
 
-    def _schedule_background(self, coroutine, *, label: str) -> None:
+    def _schedule_background(self, coroutine, *, label: str) -> asyncio.Task:
         """Run non-critical persistence work without delaying a chat reply."""
         tasks = getattr(self, "_background_tasks", None)
         if tasks is None:
@@ -812,6 +815,48 @@ class StellaBot:
                 log.warning("Background %s failed (%s).", label, type(error).__name__)
 
         task.add_done_callback(finished)
+        return task
+
+    def _schedule_ai_assist(
+        self,
+        room_id: str,
+        uid: str,
+        name: str,
+        prompt: str,
+        message: dict[str, Any],
+        playful_kind: str | None = None,
+    ) -> None:
+        """Queue one AI turn without holding the room's webhook dispatch lock."""
+        key = (str(room_id or ""), str(uid or ""))
+        queues = getattr(self, "_ai_session_queues", None)
+        if not isinstance(queues, dict):
+            queues = {}
+            self._ai_session_queues = queues
+        state = queues.get(key)
+        if state is None:
+            state = {
+                "lock": asyncio.Lock(),
+                "pending": 0,
+                "tasks": set(),
+            }
+            queues[key] = state
+        state["pending"] = int(state.get("pending", 0)) + 1
+
+        async def run_turn() -> None:
+            try:
+                async with state["lock"]:
+                    await self._ai_assist(
+                        room_id, uid, name, prompt, message, playful_kind
+                    )
+            finally:
+                state["pending"] = max(0, int(state.get("pending", 1)) - 1)
+                if state["pending"] == 0 and queues.get(key) is state:
+                    queues.pop(key, None)
+
+        task = self._schedule_background(run_turn(), label="ai-response")
+        if isinstance(task, asyncio.Task):
+            state["tasks"].add(task)
+            task.add_done_callback(lambda done, bucket=state: bucket["tasks"].discard(done))
 
     async def _remember_ai_facts(self, room_id: str, uid: str, content: str) -> list[str]:
         """Capture only clear, useful first-person facts under the automatic memory policy."""
@@ -2443,7 +2488,7 @@ class StellaBot:
         if playful_tone:
             # Detection remains local and deterministic; Gemini/Groq generate the
             # contextual comeback. The local repertoire is only an outage fallback.
-            await self._ai_assist(
+            self._schedule_ai_assist(
                 room_id, uid, name, request_text, message, playful_tone
             )
             return
@@ -2466,7 +2511,7 @@ class StellaBot:
             await self._command(room_id, uid, name, natural, message)
         else:
             prompt = natural.removeprefix("asistente ").strip() if natural else request_text
-            await self._ai_assist(room_id, uid, name, prompt, message)
+            self._schedule_ai_assist(room_id, uid, name, prompt, message)
 
     def _stella_identity_ids(self) -> set[str]:
         platform = getattr(self, "platform", None)
@@ -2564,6 +2609,13 @@ class StellaBot:
         return bool(author.get("isBot") or author.get("is_bot") or author.get("bot"))
 
     def _forget_room(self, room_id: str) -> None:
+        ai_queues = getattr(self, "_ai_session_queues", {})
+        for key, state in list(ai_queues.items()):
+            if isinstance(key, tuple) and key and key[0] == str(room_id):
+                ai_queues.pop(key, None)
+                for task in tuple(state.get("tasks", ())):
+                    if isinstance(task, asyncio.Task) and not task.done():
+                        task.cancel()
         reply_cache = getattr(self, "_reply_author_cache", {})
         for key in list(reply_cache):
             if key[0] == str(room_id):
