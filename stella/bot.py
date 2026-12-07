@@ -5476,28 +5476,31 @@ class StellaBot:
 
     async def _topic_filters(self, room_id, uid, name, args, message):
         if not self._is_admin(uid):
-            await self._reply(room_id, "Solo el equipo administrativo puede configurar los filtros preventivos.", message)
+            await self._reply(room_id, "Solo el equipo administrativo puede configurar los filtros estrictos.", message)
             return
         action = str(args or "").strip().casefold()
         if action in {"activar", "on", "encender"}:
             self.store.set_setting(room_id, "sensitive_topic_filters_enabled", "1")
             getattr(self, "_sensitive_topic_filter_settings_cache", {}).pop(str(room_id), None)
             response = (
-                "Los filtros preventivos están activados en esta sala. "
-                "Stella avisará ante contenido explícito o debates sensibles que se estén convirtiendo en ataques."
+                "Los filtros estrictos están activados en esta sala. "
+                "Stella emitirá una advertencia inmediata ante cualquiera de los temas prohibidos."
             )
         elif action in {"desactivar", "off", "apagar"}:
             self.store.set_setting(room_id, "sensitive_topic_filters_enabled", "0")
             getattr(self, "_sensitive_topic_filter_settings_cache", {}).pop(str(room_id), None)
-            getattr(self, "_sensitive_topic_history", {}).pop(str(room_id), None)
-            response = "Los filtros preventivos están desactivados en esta sala."
+            cooldowns = getattr(self, "_sensitive_topic_warning_cooldown", {})
+            for key in list(cooldowns):
+                if isinstance(key, tuple) and key[0] == str(room_id):
+                    cooldowns.pop(key, None)
+            response = "Los filtros estrictos están desactivados en esta sala."
         elif action in {"estado", "config", "configuracion", ""}:
             enabled = self._sensitive_topic_filters_enabled(room_id)
             response = (
-                "🛡️ FILTROS PREVENTIVOS DE CONVERSACIÓN\n"
+                "🛡️ FILTROS ESTRICTOS DE TEMAS PROHIBIDOS\n"
                 f"Estado: {'activados' if enabled else 'desactivados'}\n"
-                "Alcance: avisos en el chat, dirigidos a quien participa en el intercambio.\n"
-                "No bloquean mensajes ni registran sanciones. Las menciones neutrales y las conversaciones de apoyo no generan avisos.\n"
+                "Alcance: advertencia inmediata ante temas sexuales o explícitos, aborto, identidad/orientación de género, religión, autolesiones, violencia grave y discursos de odio.\n"
+                "Las sanciones, si corresponden, las determina el staff.\n"
                 f"Uso: {self.settings.command_prefix}filtros activar|desactivar|estado"
             )
         else:
