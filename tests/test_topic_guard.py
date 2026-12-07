@@ -46,6 +46,32 @@ def test_unrelated_words_are_not_mistaken_for_prohibited_topics():
         assert inspect_sensitive_message(message) is None
 
 
+def test_clear_jokes_memes_and_laughter_do_not_trigger_warnings():
+    for message in (
+        "JAJAJA, hablemos de religión.",
+        "El aborto, qué meme jajaja.",
+        "XD la orientación sexual, siempre con bromas.",
+        "Era una broma sobre el sexo, no hablaba en serio.",
+        "Me voy a suicidar jajajaja, qué exageración.",
+        "La guerra, lol.",
+        "Es sarcasmo, no una conversación seria sobre religión.",
+        "💀💀 qué chiste lo del aborto.",
+    ):
+        assert inspect_sensitive_message(message) is None, message
+
+
+def test_explicit_serious_framing_overrides_jokes_and_laughter():
+    for message, category in (
+        ("No es broma, estoy hablando en serio sobre el aborto jajaja.", "aborto"),
+        ("Fuera de broma, la religión no se puede tratar como chiste.", "religion"),
+        ("Es en serio: quiero hablar de identidad de género, aunque me ría.", "identidad_genero_orientacion"),
+    ):
+        signal = inspect_sensitive_message(message)
+        assert signal is not None
+        assert signal.category == category
+        assert signal.level == "prohibited"
+
+
 class _Store:
     def __init__(self):
         self.settings = {}
