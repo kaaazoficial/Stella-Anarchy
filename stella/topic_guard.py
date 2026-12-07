@@ -78,7 +78,7 @@ _SEXUAL_EXPLICIT = re.compile(
     r"\b(?:"
     r"(?:manda|mandame|envia|enviame|pasa|pasame|comparte)\s+"
     r"(?:un\s+)?(?:pack|nudes?|fotos?\s+(?:desnudas?|intimas)|videos?\s+intimos)"
-    r"|(?:muestrame|enseñame)\s+(?:tus\s+)?"
+    r"|(?:muestrame|ensename)\s+(?:tus\s+)?"
     r"(?:desnudos?|genitales|tetas|pechos|pene|vagina)"
     r"|pornografi\w*|porno|masturb\w*|eyacul\w*|penetracion\w*|"
     r"sexo oral|sexo anal"
@@ -93,6 +93,14 @@ _PREVENTIVE_CONTEXT = re.compile(
     r"\b(?:no compartas|no compartan|no mandes|no manden|no envies|"
     r"no envien|no publiques|no publiquen|evita publicar|eviten publicar|"
     r"no solicites|no pidan|no pidas)\b"
+)
+_SEXUAL_EDUCATION = re.compile(
+    r"\b(?:salud sexual|educacion sexual|consentimiento|anticonceptiv\w*|"
+    r"preservativo\w*|condon\w*|vih|its|prevencion)\b"
+)
+_SEXUAL_SOLICITATION = re.compile(
+    r"\b(?:manda|mandame|envia|enviame|pasa|pasame|comparte)\s+"
+    r"(?:un\s+)?(?:pack|nudes?|fotos?\s+(?:desnudas?|intimas)|videos?\s+intimos)\b"
 )
 
 
@@ -109,7 +117,13 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
         return TopicSignal("discriminacion", "discriminatory")
 
     preventive = bool(_PREVENTIVE_CONTEXT.search(text))
-    if not preventive and _SEXUAL_EXPLICIT.search(text):
+    sexual_education = bool(_SEXUAL_EDUCATION.search(text))
+    sexual_solicitation = bool(_SEXUAL_SOLICITATION.search(text))
+    if (
+        not preventive
+        and _SEXUAL_EXPLICIT.search(text)
+        and (sexual_solicitation or not sexual_education)
+    ):
         return TopicSignal("contenido sexual explicito", "explicit")
     if _GRAPHIC_VIOLENCE.search(text):
         return TopicSignal("violencia grafica", "explicit")
