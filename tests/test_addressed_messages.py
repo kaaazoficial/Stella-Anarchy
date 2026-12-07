@@ -2710,6 +2710,20 @@ def test_unaddressed_prohibited_topic_gets_an_immediate_room_warning_without_ai_
     assert b.platform.sent[0][2] == "sensitive-first-message"
 
 
+def test_sensitive_topic_filter_ignores_clear_jokes_in_plain_chat():
+    b = bot()
+    scheduled = []
+    b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
+
+    async def scenario():
+        await b.handle_event(_message("JAJAJA, hablemos de religión."))
+        await b.handle_event(_message("XD, la orientación sexual, puro meme."))
+        assert scheduled == []
+        assert b.platform.sent == []
+
+    asyncio.run(scenario())
+
+
 def test_topic_filter_control_command_is_room_scoped_and_admin_only():
     b = bot()
 
