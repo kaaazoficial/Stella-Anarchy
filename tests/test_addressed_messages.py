@@ -2737,7 +2737,7 @@ def test_sensitive_topic_filter_warns_on_the_first_plain_message_with_prefix():
     asyncio.run(scenario())
     assert len(b.platform.sent) == 1
     assert b.platform.sent[0][1] == (
-        "Advertencia: este tipo de temas está prohibido aquí. "
+        "[C] Advertencia: este tipo de temas está prohibido aquí. "
         "Detengan la conversación de inmediato o un miembro del staff "
         "procederá a sancionarlos."
     )
