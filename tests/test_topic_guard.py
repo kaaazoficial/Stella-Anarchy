@@ -44,6 +44,16 @@ def test_reporting_and_rejecting_harmful_content_does_not_trigger_a_warning():
     assert inspect_sensitive_message("No quiero ver gore ni cuerpos desmembrados.") is None
 
 
+def test_common_transport_and_legal_terms_are_not_identity_or_religion_topics():
+    assert inspect_sensitive_message("El transporte público está saturado.") is None
+    assert inspect_sensitive_message("El proceso judicial sigue abierto.") is None
+
+
+def test_reporting_abuse_and_identity_attacks_does_not_trigger_a_warning():
+    assert inspect_sensitive_message("Me acosaron por ser trans.") is None
+    assert inspect_sensitive_message("Sufrí abuso y estoy reportando lo ocurrido.") is None
+
+
 def test_supportive_disclosure_is_not_a_moderation_warning():
     assert inspect_sensitive_message(
         "Me preocupa la guerra y necesito hablar con alguien."
