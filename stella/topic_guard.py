@@ -1,0 +1,128 @@
+"""Fast, conservative checks for sensitive or escalating room conversations.
+
+The guard is intentionally local and stateless with respect to message text:
+only short-lived topic labels and verified speaker identifiers are kept by
+StellaBot. A neutral mention of a sensitive subject is context, not a reason
+to warn anyone.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+import unicodedata
+
+
+@dataclass(frozen=True)
+class TopicSignal:
+    category: str
+    level: str
+
+
+def _normalize(value: str) -> str:
+    raw = unicodedata.normalize("NFKD", str(value or "").casefold())
+    plain = "".join(char for char in raw if not unicodedata.combining(char))
+    return re.sub(r"\s+", " ", plain).strip()[:1600]
+
+
+_TOPIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("politica", re.compile(
+        r"\b(?:politic\w*|elecciones?|gobierno|president\w*|parlamento|"
+        r"congreso|partido politico|izquierda|derecha|comunismo|socialismo|"
+        r"capitalismo|fascismo|dictadura|ideologia)\b"
+    )),
+    ("religion", re.compile(
+        r"\b(?:religion\w*|creyente\w*|ate[oa]s?|agnostic\w*|"
+        r"iglesia|cristian\w*|catolic\w*|evangelic\w*|islam\w*|"
+        r"musulm\w*|jud\w*|budism\w*|dios|biblia|coran)\b"
+    )),
+    ("identidad", re.compile(
+        r"\b(?:lgbtq\w*|homosexual\w*|gay\w*|lesbian\w*|trans\w*|"
+        r"bisexual\w*|genero|raza|etnia|racism\w*|sexism\w*|"
+        r"feminism\w*|machism\w*|inmigr\w*|migracion|aborto)\b"
+    )),
+    ("conflicto", re.compile(
+        r"\b(?:guerra\w*|conflicto armado|invasion\w*|terrorism\w*|"
+        r"genocidio\w*|crimen de guerra|atentado\w*|masacre\w*)\b"
+    )),
+    ("salud_publica", re.compile(
+        r"\b(?:vacuna\w*|pandemia\w*|epidemia\w*|salud publica|"
+        r"aborto\w*|eutanasia\w*)\b"
+    )),
+)
+
+_TARGETED_HOSTILITY = re.compile(
+    r"\b(?:"
+    r"(?:eres|sos|son|sois|ustedes son|todos son|todos ustedes son)\s+"
+    r"(?:(?:un|una|unos|unas)\s+)?"
+    r"(?:idiot\w*|imbecil\w*|estupid\w*|pendej\w*|pelotud\w*|"
+    r"bolud\w*|tarad\w*|ignorant\w*|basur\w*|asqueros\w*|"
+    r"fanatic\w*|inutil\w*)"
+    r"|callate|cierren la boca|cierra la boca|vete a la mierda|"
+    r"no tienes cerebro|no tienen cerebro|das asco|dan asco|"
+    r"no vales nada|no valen nada"
+    r")\b"
+)
+_IDENTITY_ATTACK = re.compile(
+    r"\b(?:por ser|por tu|por su|debido a ser|solo por ser)\s+"
+    r"(?:gay|lesbiana|trans|bisexual|mujer|hombre|negro|negra|"
+    r"extranjero|inmigrante|musulman|jud(a|io)|cristiano|atea?)\b"
+)
+
+_DIRECT_THREAT = re.compile(
+    r"\b(?:te voy a matar|voy a matarte|ojala te mueras|"
+    r"ojala te maten|muerete|suicidate|matate|hazte dano|"
+    r"cortate las venas|deberias suicidarte|deberias matarte)\b"
+)
+
+_SEXUAL_EXPLICIT = re.compile(
+    r"\b(?:"
+    r"(?:manda|mandame|envia|enviame|pasa|pasame|comparte)\s+"
+    r"(?:un\s+)?(?:pack|nudes?|fotos?\s+(?:desnudas?|intimas)|videos?\s+intimos)"
+    r"|(?:muestrame|enseñame)\s+(?:tus\s+)?"
+    r"(?:desnudos?|genitales|tetas|pechos|pene|vagina)"
+    r"|pornografi\w*|porno|masturb\w*|eyacul\w*|penetracion\w*|"
+    r"sexo oral|sexo anal"
+    r")\b"
+)
+_GRAPHIC_VIOLENCE = re.compile(
+    r"\b(?:gore|desmembr\w*|decapit\w*|mutil\w*|desoll\w*|"
+    r"visceras|tripas|organos expuestos|heridas abiertas|"
+    r"cadaver mutilado|tortura grafica|video de una ejecucion)\b"
+)
+_PREVENTIVE_CONTEXT = re.compile(
+    r"\b(?:no compartas|no compartan|no mandes|no manden|no envies|"
+    r"no envien|no publiques|no publiquen|evita publicar|eviten publicar|"
+    r"no solicites|no pidan|no pidas)\b"
+)
+
+
+def inspect_sensitive_message(value: str) -> TopicSignal | None:
+    """Classify one message without flagging neutral or supportive discussion."""
+    text = _normalize(value)
+    if not text:
+        return None
+
+    if _DIRECT_THREAT.search(text):
+        return TopicSignal("amenazas", "threat")
+
+    if _IDENTITY_ATTACK.search(text):
+        return TopicSignal("discriminacion", "discriminatory")
+
+    preventive = bool(_PREVENTIVE_CONTEXT.search(text))
+    if not preventive and _SEXUAL_EXPLICIT.search(text):
+        return TopicSignal("contenido sexual explicito", "explicit")
+    if _GRAPHIC_VIOLENCE.search(text):
+        return TopicSignal("violencia grafica", "explicit")
+
+    category = next(
+        (label for label, pattern in _TOPIC_PATTERNS if pattern.search(text)),
+        None,
+    )
+    hostile = bool(_TARGETED_HOSTILITY.search(text))
+    if category and hostile:
+        return TopicSignal(category, "heated")
+    if category:
+        return TopicSignal(category, "context")
+    if hostile:
+        return TopicSignal("conflicto", "hostile")
+    return None
