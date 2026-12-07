@@ -255,7 +255,7 @@ def test_real_stella_mention_is_audited_with_a_positive_uid_match(monkeypatch):
     async def capture_ai(*_args):
         return None
 
-    b._schedule_ai_assist = lambda *args: events.append(args)
+    b._schedule_ai_assist = lambda *_args: None
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
     asyncio.run(b.handle_event({
         "type": "message",
@@ -1553,7 +1553,7 @@ def test_bare_help_in_reply_to_stella_is_not_the_help_command(monkeypatch):
     async def capture_command(*args):
         command_calls.append(args)
 
-    b._schedule_ai_assist = lambda *args: command_calls.append(args)
+    b._schedule_ai_assist = lambda *args: ai_calls.append(args)
     b._command = capture_command
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
 
