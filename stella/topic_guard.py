@@ -27,13 +27,13 @@ def _normalize(value: str) -> str:
 _TOPIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("politica", re.compile(
         r"\b(?:politic\w*|elecciones?|gobierno|president\w*|parlamento|"
-        r"congreso|partido politico|izquierda|derecha|comunismo|socialismo|"
+        r"congreso|partido politico|comunismo|socialismo|"
         r"capitalismo|fascismo|dictadura|ideologia)\b"
     )),
     ("religion", re.compile(
         r"\b(?:religion\w*|creyente\w*|ate[oa]s?|agnostic\w*|"
         r"iglesia|cristian\w*|catolic\w*|evangelic\w*|islam\w*|"
-        r"musulm\w*|jud\w*|budism\w*|dios|biblia|coran)\b"
+        r"musulm\w*|jud\w*|budism\w*|biblia|coran)\b"
     )),
     ("identidad", re.compile(
         r"\b(?:lgbtq\w*|homosexual\w*|gay\w*|lesbian\w*|trans\w*|"
@@ -47,6 +47,13 @@ _TOPIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("salud_publica", re.compile(
         r"\b(?:vacuna\w*|pandemia\w*|epidemia\w*|salud publica|"
         r"aborto\w*|eutanasia\w*)\b"
+    )),
+    ("sexualidad", re.compile(
+        r"\b(?:sexualidad|salud sexual|educacion sexual|consentimiento|"
+        r"abuso sexual|acoso sexual)\b"
+    )),
+    ("violencia_y_acoso", re.compile(
+        r"\b(?:acoso\w*|abuso\w*|violencia domestica|violencia de genero)\b"
     )),
 )
 
@@ -94,6 +101,15 @@ _PREVENTIVE_CONTEXT = re.compile(
     r"no envien|no publiques|no publiquen|evita publicar|eviten publicar|"
     r"no solicites|no pidan|no pidas)\b"
 )
+_GRAPHIC_PREVENTION = re.compile(
+    r"\b(?:no quiero ver|no quiero recibir|me incomoda|evitemos|eviten|"
+    r"no compartan|no publiques|no publiquen|por favor no|evitar)\b"
+)
+_REPORTING_CONTEXT = re.compile(
+    r"\b(?:me dijo|me dijeron|me escribio|me escribieron|me amenazo|"
+    r"me amenazaron|me insulto|me insultaron|alguien me dijo|"
+    r"estoy denunciando|estoy reportando|no digas|no le digas|no les digan)\b"
+)
 _SEXUAL_EDUCATION = re.compile(
     r"\b(?:salud sexual|educacion sexual|consentimiento|anticonceptiv\w*|"
     r"preservativo\w*|condon\w*|vih|its|prevencion)\b"
@@ -110,10 +126,11 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
     if not text:
         return None
 
-    if _DIRECT_THREAT.search(text):
+    reporting = bool(_REPORTING_CONTEXT.search(text))
+    if _DIRECT_THREAT.search(text) and not reporting:
         return TopicSignal("amenazas", "threat")
 
-    if _IDENTITY_ATTACK.search(text):
+    if _IDENTITY_ATTACK.search(text) and not reporting:
         return TopicSignal("discriminacion", "discriminatory")
 
     preventive = bool(_PREVENTIVE_CONTEXT.search(text))
@@ -125,7 +142,7 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
         and (sexual_solicitation or not sexual_education)
     ):
         return TopicSignal("contenido sexual explicito", "explicit")
-    if _GRAPHIC_VIOLENCE.search(text):
+    if _GRAPHIC_VIOLENCE.search(text) and not _GRAPHIC_PREVENTION.search(text):
         return TopicSignal("violencia grafica", "explicit")
 
     category = next(
