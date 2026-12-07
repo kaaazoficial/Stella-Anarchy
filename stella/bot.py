@@ -1773,6 +1773,27 @@ class StellaBot:
                 None,
             )
         )
+        if message_id is None:
+            # Some attachment/sticker webhook variants flatten the message
+            # payload into data/result instead of wrapping it in a message key.
+            # In that shape the message identifier is id, not messageId.
+            # Accept it only from a container with an explicit account UID and
+            # message/media fields; never mistake the webhook event ID for a
+            # message ID or infer an account UID from a generic id.
+            media_message_fields = {
+                "content", "text", "body", "attachments", "files",
+                "sticker", "stickers", "image", "images", "video",
+                "audio", "media", "messageType", "message_type",
+            }
+            event_reference = str(event.get("eventId") or event.get("event_id") or "").strip()
+            for container in containers:
+                candidate_id = str(container.get("id") or "").strip()
+                if not candidate_id or candidate_id == event_reference:
+                    continue
+                candidate_uid, _candidate_name = self._author_raw(container)
+                if candidate_uid and media_message_fields.intersection(container):
+                    message_id = candidate_id
+                    break
         author_uid, author_name = self._author_raw(message)
         if not author_uid:
             for container in containers:

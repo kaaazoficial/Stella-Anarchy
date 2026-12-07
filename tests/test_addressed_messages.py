@@ -424,6 +424,76 @@ def test_author_raw_skips_generic_id_object_and_uses_explicit_sender_uid():
     assert name == "Verified Sender"
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected_uid", "expected_name"),
+    [
+        (
+            {
+                "id": "image-message-id",
+                "attachments": [{"type": "image", "url": "https://example.invalid/image.png"}],
+                "author": {"uid": "image-author-uid", "nickname": "Imagen"},
+            },
+            "image-author-uid",
+            "Imagen",
+        ),
+        (
+            {
+                "id": "sticker-message-id",
+                "type": "sticker",
+                "sticker": {"id": "sticker-asset-id"},
+                "sender": {"userId": "sticker-author-uid", "nickname": "Sticker"},
+            },
+            "sticker-author-uid",
+            "Sticker",
+        ),
+    ],
+    ids=["flattened-image-event", "flattened-sticker-event"],
+)
+def test_capture_reply_author_accepts_flattened_media_payload_id(
+    tmp_path, payload, expected_uid, expected_name
+):
+    from stella.storage import Store
+
+    b = bot()
+    b.store = Store(tmp_path / "stella.sqlite3")
+    b.store.initialize()
+    event = {
+        "type": "message",
+        "eventId": "webhook-event-unique-id",
+        "data": {"threadId": "room-media", **payload},
+    }
+
+    assert b.capture_reply_author(event) is True
+    assert b.store.find_message_author(
+        "room-media",
+        [payload["id"]],
+    ) == {"uid": expected_uid, "name": expected_name}
+
+
+def test_capture_reply_author_never_uses_webhook_event_id_as_media_message_id(tmp_path):
+    from stella.storage import Store
+
+    b = bot()
+    b.store = Store(tmp_path / "stella.sqlite3")
+    b.store.initialize()
+    event = {
+        "type": "message",
+        "eventId": "webhook-event-unique-id",
+        "id": "webhook-event-unique-id",
+        "data": {
+            "threadId": "room-media",
+            "attachments": [{"type": "image"}],
+            "author": {"uid": "image-author-uid", "nickname": "Imagen"},
+        },
+    }
+
+    assert b.capture_reply_author(event) is False
+    assert b.store.find_message_author(
+        "room-media",
+        ["webhook-event-unique-id"],
+    ) is None
+
+
 def test_capture_reply_author_does_not_cache_generic_author_id(tmp_path):
     from stella.storage import Store
 
