@@ -40,7 +40,7 @@ def test_prevention_and_sexual_health_education_are_not_flagged():
     ) is None
 
 def test_reporting_and_rejecting_harmful_content_does_not_trigger_a_warning():
-    assert inspect_sensitive_message("Me dijeron que me suicidara y me dolió.") is None
+    assert inspect_sensitive_message("Me dijeron: suicidate y que te mueras.") is None
     assert inspect_sensitive_message("No quiero ver gore ni cuerpos desmembrados.") is None
 
 
@@ -182,3 +182,31 @@ def test_filter_setting_is_cached_briefly_per_room():
     bot.store.set_setting("room-1", "sensitive_topic_filters_enabled", "0")
     bot._sensitive_topic_filter_settings_cache.pop("room-1", None)
     assert bot._sensitive_topic_filters_enabled("room-1") is False
+
+
+
+def test_two_people_discussing_a_sensitive_topic_get_a_preventive_reminder():
+    bot = _bot()
+
+    async def scenario():
+        bot._consider_sensitive_topic(
+            "room-1", "member-a", "Ana",
+            "¿Qué opinan de las elecciones?", {"messageId": "m1"},
+        )
+        assert bot.sent == []
+
+        bot._consider_sensitive_topic(
+            "room-1", "member-b", "Bruno",
+            "Me interesa escuchar otros puntos de vista sobre las elecciones.",
+            {"messageId": "m2"},
+        )
+        tasks = tuple(bot._background_tasks)
+        assert len(tasks) == 1
+        await asyncio.gather(*tasks)
+        await asyncio.sleep(0)
+
+        assert len(bot.sent) == 1
+        assert "puede resultar sensible" in bot.sent[0][1]
+        assert "A quienes están participando" in bot.sent[0][1]
+
+    asyncio.run(scenario())
