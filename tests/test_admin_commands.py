@@ -6,7 +6,7 @@ def test_admin_help_catalog_contains_registered_admin_commands():
     for command in (
         "!admin", "!estado", "!fuentes", "!metricas", "!autotest",
         "!advertir", "!advertencias", "!quitaradvertencia",
-        "!antispam", "!respuestas", "!perfilbot", "!avatarbot",
+        "!antispam", "!filtros", "!respuestas", "!perfilbot", "!avatarbot",
         "!eliminarmensajes", "!silenciarchat", "!hablarchat",
     ):
         assert command in text
