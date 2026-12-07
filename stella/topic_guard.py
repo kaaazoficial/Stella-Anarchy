@@ -33,11 +33,11 @@ _TOPIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("religion", re.compile(
         r"\b(?:religion\w*|creyente\w*|ate[oa]s?|agnostic\w*|"
         r"iglesia|cristian\w*|catolic\w*|evangelic\w*|islam\w*|"
-        r"musulm\w*|jud\w*|budism\w*|biblia|coran)\b"
+        r"musulm\w*|jud(?:io|ios|ia|ias|aismo|a)|budism\w*|biblia|coran)\b"
     )),
     ("identidad", re.compile(
         r"\b(?:lgbtq\w*|homosexual\w*|gay\w*|lesbian\w*|trans\w*|"
-        r"bisexual\w*|genero|raza|etnia|racism\w*|sexism\w*|"
+        r"bisexual\w*|trans(?:genero|sexual)?|transexual(?:es)?|genero|raza|etnia|racism\w*|sexism\w*|"
         r"feminism\w*|machism\w*|inmigr\w*|migracion|aborto)\b"
     )),
     ("conflicto", re.compile(
@@ -108,11 +108,13 @@ _GRAPHIC_PREVENTION = re.compile(
 _REPORTING_CONTEXT = re.compile(
     r"\b(?:me dijo|me dijeron|me escribio|me escribieron|me amenazo|"
     r"me amenazaron|me insulto|me insultaron|alguien me dijo|"
-    r"estoy denunciando|estoy reportando|no digas|no le digas|no les digan)\b"
+    r"me paso algo|me hicieron|me acosaron|me abusaron|me agredieron|"
+    r"sufri|fui victima|estoy denunciando|estoy reportando|"
+    r"no digas|no le digas|no les digan)\b"
 )
 _SEXUAL_EDUCATION = re.compile(
-    r"\b(?:salud sexual|educacion sexual|consentimiento|anticonceptiv\w*|"
-    r"preservativo\w*|condon\w*|vih|its|prevencion)\b"
+    r"\b(?:salud sexual|educacion sexual|consentimiento sexual|anticonceptiv\w*|"
+    r"preservativo\w*|condon\w*|vih|its)\b"
 )
 _SEXUAL_SOLICITATION = re.compile(
     r"\b(?:manda|mandame|envia|enviame|pasa|pasame|comparte)\s+"
@@ -133,6 +135,11 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
     if _IDENTITY_ATTACK.search(text) and not reporting:
         return TopicSignal("discriminacion", "discriminatory")
 
+    # People reporting harassment, abuse or threats must not be reprimanded
+    # for describing what happened to them.
+    if reporting:
+        return None
+
     preventive = bool(_PREVENTIVE_CONTEXT.search(text))
     sexual_education = bool(_SEXUAL_EDUCATION.search(text))
     sexual_solicitation = bool(_SEXUAL_SOLICITATION.search(text))
@@ -142,8 +149,8 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
         and (sexual_solicitation or not sexual_education)
     ):
         return TopicSignal("contenido sexual explicito", "explicit")
-    if sexual_education and not sexual_solicitation:
-        return None
+    # Educational context suppresses the explicit-sexual signal above, but it
+    # does not suppress unrelated safety categories later in this classifier.
     if _GRAPHIC_VIOLENCE.search(text) and not _GRAPHIC_PREVENTION.search(text):
         return TopicSignal("violencia grafica", "explicit")
 
