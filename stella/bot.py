@@ -2793,7 +2793,8 @@ class StellaBot:
         elif category == "contenido sexual explicito":
             warning = (
                 opening
-                + "evitemos las solicitudes y descripciones sexuales explícitas en el chat. "
+                + "evitemos las solicitudes de contenido sexual explícito y las descripciones "
+                "detalladas en el chat. "
                 "No todo el mundo desea encontrarse con ese contenido."
             )
         elif category == "violencia grafica":
