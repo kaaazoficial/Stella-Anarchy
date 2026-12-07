@@ -142,6 +142,8 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
         and (sexual_solicitation or not sexual_education)
     ):
         return TopicSignal("contenido sexual explicito", "explicit")
+    if sexual_education and not sexual_solicitation:
+        return None
     if _GRAPHIC_VIOLENCE.search(text) and not _GRAPHIC_PREVENTION.search(text):
         return TopicSignal("violencia grafica", "explicit")
 
