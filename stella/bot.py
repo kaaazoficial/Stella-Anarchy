@@ -2700,16 +2700,27 @@ class StellaBot:
             histories = defaultdict(deque)
             self._sensitive_topic_history = histories
         history = histories.setdefault(room_key, deque())
-        while history and now - history[0][0] > 180.0:
+        while history and now - history[0][0] > 120.0:
             history.popleft()
 
         category = signal.category
         level = signal.level
         if level == "context":
-            history.append((now, member_uid, safe_display_name(name), category))
-            while len(history) > 12:
-                history.popleft()
-            return
+            prior = next(
+                (
+                    entry for entry in reversed(history)
+                    if entry[1] != member_uid and entry[3] == category
+                ),
+                None,
+            )
+            if prior is None:
+                history.append((now, member_uid, safe_display_name(name), category))
+                while len(history) > 12:
+                    history.popleft()
+                return
+            # A second verified participant has joined the same sensitive
+            # subject. Give a neutral reminder before the discussion escalates.
+            level = "preventive"
 
         if level == "hostile":
             # A generic insult is not enough on its own. It becomes a warning
@@ -2765,6 +2776,13 @@ class StellaBot:
                 opening
                 + "evitemos las descripciones gráficas de violencia y los detalles explícitos. "
                 "Cuidemos el espacio compartido."
+            )
+        elif level == "preventive":
+            warning = (
+                opening
+                + "este tema puede resultar sensible para algunas personas. Pueden conversarlo, "
+                "pero les pido cuidar el tono, evitar detalles explícitos y respetar a quien "
+                "prefiera no participar."
             )
         else:
             warning = (
