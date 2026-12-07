@@ -246,3 +246,14 @@ def test_ai_provider_read_timeout_opens_circuit_on_first_timeout(monkeypatch):
     state = core._provider_runtime_state["Google Gemini"]
     assert state["cooldown_until"] >= before + 89
     assert core.metrics["ai_provider_timeout_circuit_opened"] == 1
+
+    async def second_request():
+        with pytest.raises(RuntimeError, match="IA_PROVEEDORES_EN_ESPERA"):
+            await core._request_json(
+                "instructions",
+                [{"role": "user", "content": "otra consulta"}],
+                object(),
+                max_output_tokens=180,
+            )
+
+    asyncio.run(second_request())
