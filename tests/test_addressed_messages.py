@@ -2731,24 +2731,21 @@ def test_topic_filter_control_command_is_room_scoped_and_admin_only():
 
 
 
-def test_sensitive_topic_filter_also_checks_plain_chat_with_command_like_prefixes():
+def test_sensitive_topic_filter_warns_on_the_first_plain_message_with_prefix():
     b = bot()
     scheduled = []
     b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
 
     async def scenario():
-        await b.handle_event(_message("-¿Qué opinan de las elecciones?-"))
-        assert scheduled == []
-        assert len(b._sensitive_topic_history["room-a"]) == 1
-
-        await b.handle_event(_message(
-            "Me interesa escuchar otros puntos de vista sobre las elecciones.",
-            "member-b",
-        ))
+        await b.handle_event(_message("-El aborto debería debatirse aquí.-"))
         assert len(scheduled) == 1
         assert scheduled[0][1] == "topic-filter-warning"
         await scheduled[0][0]
 
     asyncio.run(scenario())
     assert len(b.platform.sent) == 1
-    assert "puede resultar sensible" in b.platform.sent[0][1]
+    assert b.platform.sent[0][1] == (
+        "Advertencia: este tipo de temas está prohibido aquí. "
+        "Detengan la conversación de inmediato o un miembro del staff "
+        "procederá a sancionarlos."
+    )
