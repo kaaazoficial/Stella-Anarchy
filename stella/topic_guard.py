@@ -23,6 +23,15 @@ def _normalize(value: str) -> str:
 
 
 _PROHIBITED_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("discurso_de_odio", re.compile(
+        r"\b(?:discurso de odio|incitacion al odio|racism\w*|xenofob\w*|"
+        r"antisemit\w*|islamofob\w*|supremacis\w*|nazism\w*|"
+        r"odio racial|odio religioso|odio por su identidad|"
+        r"odio por su orientacion|odio a (?:los|las) "
+        r"(?:gays|homosexuales|lesbianas|bisexuales|trans|inmigrantes|"
+        r"extranjeros|musulmanes|judios|negros|mujeres))\b"
+    )),
+
     ("contenido_sexual_explicito", re.compile(
         r"\b(?:sexualidad|contenido sexual|tema sexual|sexo|pornografi\w*|porno|"
         r"masturb\w*|eyacul\w*|penetracion\w*|nudes?|packs? sexuales|"
@@ -48,7 +57,7 @@ _PROHIBITED_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("autolesiones", re.compile(
         r"\b(?:autolesion\w*|autodan\w*|suicid\w*|"
         r"cortarse|cortarme|cortarte|cortar(?:me|se|te) las venas|"
-        r"hacerme daño|hacerte daño|lastimarme|lastimarse|"
+        r"hacerme dano|hacerte dano|me hago dano|me hice dano|lastimarme|lastimarse|"
         r"provocarme heridas|quitarme la vida|sobredosis)\b"
     )),
     ("violencia_grave", re.compile(
@@ -58,14 +67,6 @@ _PROHIBITED_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"ejecucion\w*|tiroteo\w*|tortura\w*|agresion fisica|"
         r"gore|desmembr\w*|decapit\w*|mutil\w*|desoll\w*|"
         r"visceras|organos expuestos|heridas abiertas)\b"
-    )),
-    ("discurso_de_odio", re.compile(
-        r"\b(?:discurso de odio|incitacion al odio|racism\w*|xenofob\w*|"
-        r"antisemit\w*|islamofob\w*|supremacis\w*|nazism\w*|"
-        r"odio racial|odio religioso|odio por su identidad|"
-        r"odio por su orientacion|odio a (?:los|las) "
-        r"(?:gays|homosexuales|lesbianas|bisexuales|trans|inmigrantes|"
-        r"extranjeros|musulmanes|judios|negros|mujeres))\b"
     )),
 )
 
