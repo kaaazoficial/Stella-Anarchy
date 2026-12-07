@@ -90,7 +90,7 @@ def build_admin_commands_help_text(prefix: str = "!") -> str:
         f"▸ {p}autotest|laboratorio — Ejecuta las pruebas internas.",
         f"▸ {p}advertir <UID> | <motivo> · {p}advertencias [UID] · {p}quitaradvertencia <ID>.",
         f"▸ {p}antispam [estado|activar|desactivar|limite <n>|ventana <seg>|repeticiones <n>|enlaces <n>|menciones <n>].",
-        f"▸ {p}filtros [estado|activar|desactivar] — Avisos preventivos ante contenido explícito o debates sensibles que escalen.",
+        f"▸ {p}filtros [estado|activar|desactivar] — Advertencia inmediata ante temas sensibles prohibidos.",
         f"▸ {p}respuestas — Gestiona respuestas automáticas de la sala.",
         f"▸ {p}perfilbot <texto> · {p}avatarbot <acción> — Perfil del bot.",
         f"▸ {p}eliminarmensajes — Elimina mensajes propios de Stella cuando la API lo permite.",
