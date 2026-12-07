@@ -24,10 +24,10 @@ def _normalize(value: str) -> str:
 
 _PROHIBITED_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("contenido_sexual_explicito", re.compile(
-        r"\b(?:sexualidad|contenido sexual|tema sexual|sexo explicito|"
-        r"pornografi\w*|porno|masturb\w*|eyacul\w*|penetracion\w*|"
-        r"sexo oral|sexo anal|nudes?|packs? sexuales|fotos? (?:desnudas?|intimas)|"
-        r"videos? intimos|genitales|desnudos?|abuso sexual|acoso sexual)\b"
+        r"\b(?:sexualidad|contenido sexual|tema sexual|sexo|pornografi\w*|porno|"
+        r"masturb\w*|eyacul\w*|penetracion\w*|nudes?|packs? sexuales|"
+        r"fotos? (?:desnudas?|intimas)|videos? intimos|genitales|desnudos?|"
+        r"abuso sexual|acoso sexual)\b"
     )),
     ("aborto", re.compile(
         r"\b(?:abort\w*|interrupcion voluntaria del embarazo|"
@@ -46,22 +46,26 @@ _PROHIBITED_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"biblia|coran|tora|rezar\w*|oracion\w*|satanismo)\b"
     )),
     ("autolesiones", re.compile(
-        r"\b(?:autolesion\w*|autodañ\w*|suicid\w*|"
-        r"cortarse|cortarme|cortarte|hacerme daño|hacerte daño|"
-        r"lastimarme|lastimarse|provocarme heridas|sobredosis)\b"
+        r"\b(?:autolesion\w*|autodan\w*|suicid\w*|"
+        r"cortarse|cortarme|cortarte|cortar(?:me|se|te) las venas|"
+        r"hacerme daño|hacerte daño|lastimarme|lastimarse|"
+        r"provocarme heridas|quitarme la vida|sobredosis)\b"
     )),
     ("violencia_grave", re.compile(
         r"\b(?:violencia grave|violencia fisica|violencia domestica|"
         r"guerra\w*|conflicto armado|terrorism\w*|genocidio\w*|"
-        r"masacre\w*|homicid\w*|asesin\w*|matar\w*|ejecucion\w*|"
-        r"tiroteo\w*|tortura\w*|gore|desmembr\w*|decapit\w*|"
-        r"mutil\w*|desoll\w*|visceras|organos expuestos|heridas abiertas)\b"
+        r"masacre\w*|homicid\w*|asesin\w*|matar\w*|amenaza de muerte|"
+        r"ejecucion\w*|tiroteo\w*|tortura\w*|agresion fisica|"
+        r"gore|desmembr\w*|decapit\w*|mutil\w*|desoll\w*|"
+        r"visceras|organos expuestos|heridas abiertas)\b"
     )),
     ("discurso_de_odio", re.compile(
         r"\b(?:discurso de odio|incitacion al odio|racism\w*|xenofob\w*|"
-        r"homofob\w*|transfob\w*|antisemit\w*|islamofob\w*|"
-        r"supremacis\w*|nazism\w*|odio racial|odio religioso|"
-        r"odio por su identidad|odio por su orientacion)\b"
+        r"antisemit\w*|islamofob\w*|supremacis\w*|nazism\w*|"
+        r"odio racial|odio religioso|odio por su identidad|"
+        r"odio por su orientacion|odio a (?:los|las) "
+        r"(?:gays|homosexuales|lesbianas|bisexuales|trans|inmigrantes|"
+        r"extranjeros|musulmanes|judios|negros|mujeres))\b"
     )),
 )
 
