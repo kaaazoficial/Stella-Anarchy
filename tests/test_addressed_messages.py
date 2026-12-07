@@ -2741,7 +2741,10 @@ def test_sensitive_topic_filter_also_checks_plain_chat_with_command_like_prefixe
         assert scheduled == []
         assert len(b._sensitive_topic_history["room-a"]) == 1
 
-        await b.handle_event(_message("Me interesa escuchar otros puntos de vista sobre las elecciones."))
+        await b.handle_event(_message(
+            "Me interesa escuchar otros puntos de vista sobre las elecciones.",
+            "member-b",
+        ))
         assert len(scheduled) == 1
         assert scheduled[0][1] == "topic-filter-warning"
         await scheduled[0][0]
