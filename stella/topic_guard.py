@@ -25,17 +25,17 @@ def _normalize(value: str) -> str:
 # Clear joking markers prevent false positives in casual banter. Explicit
 # serious framing always takes priority (for example, "no es broma, en serio").
 _CLEAR_JOKE_CONTEXT = re.compile(
-    r"(?<!\\w)(?:j+a+j+a+|j+e+j+e+|j+i+j+i+|x+d+|lmao|lol|rofl)(?!\\w)|"
-    r"\\b(?:era broma|era una broma|es broma|es una broma|en broma|"
+    r"(?<!\w)(?:j+a+j+a+|j+e+j+e+|j+i+j+i+|x+d+|lmao|lol|rofl)(?!\w)|"
+    r"\b(?:era broma|era una broma|es broma|es una broma|en broma|"
     r"de broma|estoy bromeando|solo bromeo|solo era un chiste|"
     r"es un chiste|era un chiste|sarcasmo|sarcastic\w*|ironia|"
-    r"ironico|ironica|meme|shitpost|no te lo tomes en serio)\\b|"
+    r"ironico|ironica|meme|shitpost|no te lo tomes en serio)\b|"
     r"[😂🤣😅😆💀]"
 )
 _SERIOUS_CONTEXT = re.compile(
-    r"\\b(?:hablando en serio|en serio|es en serio|de verdad|"
+    r"\b(?:hablando en serio|en serio|es en serio|de verdad|"
     r"seriamente|no es broma|no es una broma|fuera de broma|"
-    r"sin bromas|lo digo en serio|hablo en serio|seriamente hablando)\\b"
+    r"sin bromas|lo digo en serio|hablo en serio|seriamente hablando)\b"
 )
 
 _PROHIBITED_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -97,7 +97,11 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
     # serious discussion. Explicit serious framing takes precedence.
     joking = bool(_CLEAR_JOKE_CONTEXT.search(text))
     serious = bool(_SERIOUS_CONTEXT.search(text))
-    if joking and not serious:
+    denied_serious = bool(re.search(
+        r"\bno (?:estoy |estaba |estuve )?(?:hablando|diciendo|hablo) en serio\b",
+        text,
+    ))
+    if joking and (not serious or denied_serious):
         return None
 
     for category, pattern in _PROHIBITED_TOPICS:
