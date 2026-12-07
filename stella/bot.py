@@ -2440,6 +2440,10 @@ class StellaBot:
             if command_handled is not False:
                 return
             prefix = None
+            # A message that merely starts with a punctuation character is
+            # ordinary chat when no command matches; it still goes through
+            # the room's preventive topic filter before we return silently.
+            self._consider_sensitive_topic(room_id, uid, name, content, message)
             explicitly_addressed = bool(
                 direct_call is not None or mentioned or replied
                 or prefixed_named_call is not None or owner_control_request
