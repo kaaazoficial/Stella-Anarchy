@@ -131,11 +131,19 @@ def test_same_topic_warns_again_after_its_short_cooldown_expires():
     bot = _bot()
     bot._sensitive_topic_warning_cooldown[("room-1", "religion")] = time.monotonic() - 1
 
-    bot._consider_sensitive_topic(
-        "room-1", "member-a", "Ana",
-        "Hablemos de religión.", {"messageId": "m1"},
-    )
-    assert len(bot._background_tasks) == 1
+    async def scenario():
+        bot._consider_sensitive_topic(
+            "room-1", "member-a", "Ana",
+            "Hablemos de religión.", {"messageId": "m1"},
+        )
+        tasks = tuple(bot._background_tasks)
+        assert len(tasks) == 1
+        await asyncio.gather(*tasks)
+        await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+    assert len(bot.sent) == 1
+    assert bot.sent[0][1] == WARNING
 
 
 def test_disabled_room_filter_does_not_warn():
