@@ -170,7 +170,7 @@ def test_ordinary_conversation_and_invitations_never_trigger_stella(content):
     async def capture_ai(*args):
         ai_calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: ai_calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -189,7 +189,7 @@ def test_name_only_and_short_greeting_calls_get_a_natural_presence_reply(content
     calls=[]
     async def capture_ai(*args):
         calls.append(args)
-    b._ai_assist=capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
 
     asyncio.run(b.handle_event({
         "type":"message",
@@ -255,7 +255,7 @@ def test_real_stella_mention_is_audited_with_a_positive_uid_match(monkeypatch):
     async def capture_ai(*_args):
         return None
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: events.append(args)
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
     asyncio.run(b.handle_event({
         "type": "message",
@@ -600,7 +600,7 @@ def test_event_level_user_mentions_alias_is_forwarded_to_stella_detection(monkey
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
 
     asyncio.run(b.handle_event({
@@ -626,7 +626,7 @@ def test_nested_webhook_payload_preserves_stella_mention_metadata(monkeypatch):
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
 
     asyncio.run(b.handle_event({
@@ -909,7 +909,7 @@ def test_unmentioned_followup_stays_silent_after_a_direct_stella_call():
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -936,7 +936,7 @@ def test_structured_mention_allows_a_natural_response(monkeypatch):
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
 
     asyncio.run(b.handle_event({
@@ -962,7 +962,7 @@ def test_reply_to_stella_allows_a_natural_followup(monkeypatch):
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
 
     asyncio.run(b.handle_event({
@@ -1006,7 +1006,7 @@ def test_playful_insults_are_routed_to_ai_generation(content):
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -1031,7 +1031,7 @@ def test_teasing_is_routed_to_ai_generated_playful_reply(content):
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -1056,7 +1056,7 @@ def test_distress_or_real_complaints_do_not_trigger_playful_comebacks(content):
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -1553,7 +1553,7 @@ def test_bare_help_in_reply_to_stella_is_not_the_help_command(monkeypatch):
     async def capture_command(*args):
         command_calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: command_calls.append(args)
     b._command = capture_command
     monkeypatch.setattr(bot_module, "interpret_natural_request", lambda _value: None)
 
@@ -1602,7 +1602,7 @@ def test_single_word_insult_in_reply_to_stella_uses_ai_generation(monkeypatch):
     async def capture_ai(*args):
         calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -1647,7 +1647,7 @@ def test_direct_insult_is_forwarded_to_ai_instead_of_local_phrase_bank():
     async def capture_ai(*args):
         ai_calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: ai_calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -1670,7 +1670,7 @@ def test_insult_reply_to_stella_uses_ai_from_webhook_reply_author():
     async def capture_ai(*args):
         ai_calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: ai_calls.append(args)
     asyncio.run(b.handle_event({
         "type": "message",
         "threadId": "r",
@@ -1774,7 +1774,7 @@ def test_roleplay_emotes_starting_with_command_symbols_are_not_commands(content)
     async def capture_ai(*args):
         ai_calls.append(args)
 
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: ai_calls.append(args)
     asyncio.run(b.handle_event(_message(content)))
 
     assert b.platform.sent == []
@@ -1815,7 +1815,7 @@ def test_documented_message_mention_triggers_the_community_bot(monkeypatch):
     b = bot()
     async def capture_ai(*args):
         calls.append(args)
-    b._ai_assist = capture_ai
+    b._schedule_ai_assist = lambda *args: calls.append(args)
 
     asyncio.run(b.handle_event({
         "type": "message",
