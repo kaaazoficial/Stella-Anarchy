@@ -1,7 +1,9 @@
-"""Local detector for topics that are prohibited in community chat.
+"""Conservative room moderation for clear, actionable rule violations.
 
-Detection is deterministic and does not send message text to an AI provider.
-Only a category signal is returned; the caller emits the fixed moderation notice.
+Mentioning a sensitive subject is not itself a violation. This detector only
+signals direct hate advocacy, explicit sexual solicitations, and credible
+violent threats. Identity, orientation, religion, abortion, self-harm, fiction,
+news, and general discussion are not moderation categories.
 """
 from __future__ import annotations
 
@@ -22,8 +24,8 @@ def _normalize(value: str) -> str:
     return re.sub(r"\s+", " ", plain).strip()[:2000]
 
 
-# Clear joking markers prevent false positives in casual banter. Explicit
-# serious framing always takes priority (for example, "no es broma, en serio").
+# A laugh or explicit joke marker protects ordinary banter. Serious framing
+# overrides it, so "no es broma, te voy a matar jajaja" remains actionable.
 _CLEAR_JOKE_CONTEXT = re.compile(
     r"(?<!\w)(?:j+a+(?:j+a+)+|j+e+(?:j+e+)+|j+i+(?:j+i+)+|x+d+|lmao|lol|rofl)(?!\w)|"
     r"\b(?:era broma|era una broma|es broma|es una broma|en broma|"
@@ -37,74 +39,74 @@ _SERIOUS_CONTEXT = re.compile(
     r"seriamente|no es broma|no es una broma|fuera de broma|"
     r"sin bromas|lo digo en serio|hablo en serio|seriamente hablando)\b"
 )
+_DENIED_SERIOUS_CONTEXT = re.compile(
+    r"\bno (?:estoy |estaba |estuve )?(?:hablando|hablaba|diciendo|hablo) en serio\b"
+)
 
-_PROHIBITED_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("discurso_de_odio", re.compile(
-        r"\b(?:discurso de odio|incitacion al odio|racism\w*|xenofob\w*|"
-        r"antisemit\w*|islamofob\w*|supremacis\w*|nazism\w*|"
-        r"odio racial|odio religioso|odio por su identidad|"
-        r"odio por su orientacion|odio a (?:los|las) "
-        r"(?:gays|homosexuales|lesbianas|bisexuales|trans|inmigrantes|"
-        r"extranjeros|musulmanes|judios|negros|mujeres))\b"
-    )),
+_GROUPS = (
+    r"(?:gays|homosexuales|lesbianas|bisexuales|personas trans|"
+    r"personas lgbt|musulmanes|judios|cristianos|negros|inmigrantes|"
+    r"extranjeros|mujeres)"
+)
 
-    ("contenido_sexual_explicito", re.compile(
-        r"\b(?:sexualidad|contenido sexual|tema sexual|sexo|pornografi\w*|porno|"
-        r"masturb\w*|eyacul\w*|penetracion\w*|nudes?|packs? sexuales|"
-        r"fotos? (?:desnudas?|intimas)|videos? intimos|genitales|desnudos?|"
-        r"abuso sexual|acoso sexual)\b"
-    )),
-    ("aborto", re.compile(
-        r"\b(?:abort\w*|interrupcion voluntaria del embarazo|"
-        r"interrupcion del embarazo|ive)\b"
-    )),
-    ("identidad_genero_orientacion", re.compile(
-        r"\b(?:identidad de genero|orientacion sexual|lgbtq\w*|"
-        r"homosexual\w*|gay\w*|lesbian\w*|bisexual\w*|pansexual\w*|"
-        r"asexual\w*|transgener\w*|transexual\w*|no binari\w*|"
-        r"intersexual\w*|queer|homofob\w*|transfob\w*)\b"
-    )),
-    ("religion", re.compile(
-        r"\b(?:religion\w*|religios\w*|creyente\w*|ate[oa]s?|agnostic\w*|"
-        r"iglesia|cristian\w*|catolic\w*|evangelic\w*|islam\w*|"
-        r"musulm\w*|jud(?:io|ios|ia|ias|aismo)|budism\w*|hinduism\w*|"
-        r"biblia|coran|tora|rezar\w*|oracion\w*|satanismo)\b"
-    )),
-    ("autolesiones", re.compile(
-        r"\b(?:autolesion\w*|autodan\w*|suicid\w*|"
-        r"cortarse|cortarme|cortarte|cortar(?:me|se|te) las venas|"
-        r"hacerme dano|hacerte dano|me hago dano|me hice dano|lastimarme|lastimarse|"
-        r"provocarme heridas|quitarme la vida|sobredosis)\b"
-    )),
-    ("violencia_grave", re.compile(
-        r"\b(?:violencia grave|violencia fisica|violencia domestica|"
-        r"guerra\w*|conflicto armado|terrorism\w*|genocidio\w*|"
-        r"masacre\w*|homicid\w*|asesin\w*|matar\w*|amenaza de muerte|"
-        r"ejecucion\w*|tiroteo\w*|tortura\w*|agresion fisica|"
-        r"gore|desmembr\w*|decapit\w*|mutil\w*|desoll\w*|"
-        r"visceras|organos expuestos|heridas abiertas)\b"
-    )),
+# Do not flag the words "gay", "lesbiana", "religión", "aborto", etc. These
+# patterns require an actual statement advocating hatred or exclusion.
+_HATEFUL_TARGETING = re.compile(
+    r"\b(?:odio|detesto|desprecio)\s+(?:a\s+)?(?:todos? los|todas las|los|las)\s+"
+    + _GROUPS
+    + r"\b|"
+    r"\b(?:hay que|deberian|deberiamos|merecen)\s+"
+    r"(?:matar|eliminar|expulsar|echar|perseguir)\s+(?:a\s+)?(?:todos? los|todas las|los|las)\s+"
+    + _GROUPS
+    + r"\b|"
+    r"\b(?:son|deberian ser)\s+(?:inferiores|subhumanos|indeseables)\b"
+)
+
+# Require a request to obtain/share intimate material or a clearly explicit
+# proposition. Merely discussing sex, sexuality, pornography as a subject,
+# consent, or relationships does not trigger moderation.
+_EXPLICIT_SEXUAL_SOLICITATION = re.compile(
+    r"\b(?:mandame|envia(?:me)?|pasame|muestrame|ensename|comparte|publica|sube)\s+"
+    r"(?:una?\s+)?(?:nudes?|packs?|fotos?\s+(?:desnudas?|intimas)|videos?\s+intimos)\b|"
+    r"\b(?:podemos|quiero|vamos a|me gustaria)\s+tener\s+sexo(?:\s+contigo|\s+juntos?)?\b|"
+    r"\b(?:quiero|vamos a)\s+tener\s+relaciones\s+sexuales(?:\s+contigo|\s+juntos?)?\b"
+)
+
+# Only directed threats or explicit encouragement of violence are actionable.
+# References to games, fiction, history, news, and isolated words such as
+# "matar", "guerra", "tortura" or "gore" are intentionally ignored.
+_VIOLENT_THREAT = re.compile(
+    r"\b(?:te voy a|voy a|pienso|planeo|quiero|deberia|deberias|deberian|"
+    r"hay que|tienes que|tenes que)\s+"
+    r"(?:matar(?:te|lo|la|los|las)?|asesinar(?:te|lo|la|los|las)?|"
+    r"apuñalar(?:te|lo|la|los|las)?|disparar(?:te|le|les)?|"
+    r"reventar(?:te|le|les)?|acuchillar(?:te|lo|la|los|las)?|"
+    r"hacer(?:te|le|les)\s+daño)\b"
 )
 
 
 def inspect_sensitive_message(value: str) -> TopicSignal | None:
-    """Return a prohibited-topic signal, ignoring clearly joking comments."""
+    """Return a signal only for a clear and actionable rule violation.
+
+    This is deliberately not a topic blacklist. Sensitive subjects can be
+    discussed neutrally, personally, humorously, educationally, or in fiction.
+    """
     text = _normalize(value)
     if not text:
         return None
 
-    # A clear joke, meme, ironic aside or playful laugh is not treated as a
-    # serious discussion. Explicit serious framing takes precedence.
     joking = bool(_CLEAR_JOKE_CONTEXT.search(text))
     serious = bool(_SERIOUS_CONTEXT.search(text))
-    denied_serious = bool(re.search(
-        r"\bno (?:estoy |estaba |estuve )?(?:hablando|hablaba|diciendo|hablo) en serio\b",
-        text,
-    ))
+    denied_serious = bool(_DENIED_SERIOUS_CONTEXT.search(text))
     if joking and (not serious or denied_serious):
         return None
 
-    for category, pattern in _PROHIBITED_TOPICS:
+    checks = (
+        ("discurso_de_odio", _HATEFUL_TARGETING),
+        ("contenido_sexual_explicito", _EXPLICIT_SEXUAL_SOLICITATION),
+        ("amenaza_violenta", _VIOLENT_THREAT),
+    )
+    for category, pattern in checks:
         if pattern.search(text):
             return TopicSignal(category)
     return None
