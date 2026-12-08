@@ -51,6 +51,7 @@ def test_sensitive_subjects_and_personal_identity_are_not_violations():
         "Estoy preocupado por un amigo que se autolesiona.",
         "El racismo debe rechazarse.",
         "La frase 'odio a los gays' es discriminatoria.",
+        "Me dijeron 'te voy a matar' y lo voy a reportar.",
     ):
         assert inspect_sensitive_message(message) is None, message
 
