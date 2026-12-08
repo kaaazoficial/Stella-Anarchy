@@ -66,7 +66,8 @@ _HATEFUL_TARGETING = re.compile(
     r"(?:matar|eliminar|expulsar|echar|perseguir)\s+(?:a\s+)?(?:todos? los|todas las|los|las)\s+"
     + _GROUPS
     + r"\b|"
-    r"\b(?:son|deberian ser)\s+(?:inferiores|subhumanos|indeseables)\b"
+    r"\b(?:los|las)\s+" + _GROUPS
+    + r"\s+(?:son|deberian ser)\s+(?:inferiores|subhumanos|indeseables)\b"
 )
 
 # Require a request to obtain/share intimate material or a clearly explicit
