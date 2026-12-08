@@ -106,6 +106,9 @@ _GLOBAL_CHAT_SILENCE_KEY = "chat_silence"
 _GLOBAL_CHAT_SILENCE_EXPIRY_KEY = "chat_silence_until"
 GLOBAL_CHAT_SILENCE_CACHE_SECONDS = 1.0
 GLOBAL_CHAT_SILENCE_MAX_SECONDS = 1800
+_ROOM_CHAT_SILENCE_KEY_PREFIX = "room_chat_silence:"
+ROOM_CHAT_SILENCE_CACHE_SECONDS = 1.0
+ROOM_CHAT_SILENCE_CACHE_MAX_ENTRIES = 1000
 
 # Commands that read or modify the community points economy.
 # Keep the RP action "!regalar @usuario" outside this set; only
@@ -222,6 +225,7 @@ _PRIVATE_ADMIN_COMMANDS = AI_ADMIN_COMMANDS | frozenset({
     "eliminarmensajes", "historial",
     "idbot", "botid", "identidadbot", "salas",
     "silenciarchat", "hablarchat", "despertar",
+    "silenciarsala", "hablarsala", "despertarsala",
     "regalarpuntos", "darpuntos", "auditarconomia",
 })
 
@@ -552,6 +556,31 @@ _SILENCE_REQUESTS = frozenset({
     "no hables en los chats",
     "callate",
 })
+_ROOM_SILENCE_REQUESTS = frozenset({
+    "ya no hables en este chat",
+    "ya no hables en esta sala",
+    "ya no hables en este chat sala",
+    "no hables en este chat",
+    "no hables en esta sala",
+    "no respondas en este chat",
+    "no respondas en esta sala",
+    "deja de hablar en este chat",
+    "deja de hablar en esta sala",
+    "silencia este chat",
+    "silencia esta sala",
+})
+_ROOM_RESUME_REQUESTS = frozenset({
+    "habla en este chat",
+    "habla en esta sala",
+    "vuelve a hablar en este chat",
+    "vuelve a hablar en esta sala",
+    "ya puedes hablar en este chat",
+    "ya puedes hablar en esta sala",
+    "ya puedes volver a hablar en este chat",
+    "ya puedes volver a hablar en esta sala",
+    "reactiva este chat",
+    "reactiva esta sala",
+})
 _RESUME_REQUESTS = frozenset({
     "ya puedes hablar",
     "ya puedes volver a hablar",
@@ -647,6 +676,7 @@ class StellaBot:
         self.ai_memory = QdrantConversationMemory()
         self.consciousness = StellaConsciousness()
         self._global_chat_silence_cache: tuple[float, bool] | None = None
+        self._room_chat_silence_cache: OrderedDict[str, tuple[float, bool]] = OrderedDict()
         community_token = settings.community_bot_token or settings.bot_token
         self.voice_platform = (
             AnarchyClient(settings.api_base, community_token)
@@ -1388,6 +1418,107 @@ class StellaBot:
     def _is_resume_request(cls, value: str) -> bool:
         return cls._normalize_chat_control_phrase(value) in _RESUME_REQUESTS
 
+    @classmethod
+    def _is_room_silence_request(cls, value: str) -> bool:
+        return cls._normalize_chat_control_phrase(value) in _ROOM_SILENCE_REQUESTS
+
+    @classmethod
+    def _is_room_resume_request(cls, value: str) -> bool:
+        return cls._normalize_chat_control_phrase(value) in _ROOM_RESUME_REQUESTS
+
+    @staticmethod
+    def _room_control_command(request_text: str, prefix: str | None) -> str:
+        if not prefix or not str(request_text or "").startswith(prefix):
+            return ""
+        raw = str(request_text)[len(prefix):].strip()
+        if not raw:
+            return ""
+        return normalize_command_name(raw.split(maxsplit=1)[0])
+
+    def _cache_room_chat_silence(self, room_id: str, silenced: bool) -> None:
+        thread_id = str(room_id or "").strip()
+        if not thread_id:
+            return
+        cache = getattr(self, "_room_chat_silence_cache", None)
+        if not isinstance(cache, OrderedDict):
+            cache = OrderedDict()
+            self._room_chat_silence_cache = cache
+        cache[thread_id] = (time.monotonic(), bool(silenced))
+        cache.move_to_end(thread_id)
+        while len(cache) > ROOM_CHAT_SILENCE_CACHE_MAX_ENTRIES:
+            cache.popitem(last=False)
+
+    async def _room_chat_silenced(self, room_id: str) -> bool:
+        """Read the durable mute for this room, preserving a verified state on store outages."""
+        thread_id = str(room_id or "").strip()
+        if not thread_id:
+            return False
+        cache = getattr(self, "_room_chat_silence_cache", None)
+        if not isinstance(cache, OrderedDict):
+            cache = OrderedDict()
+            self._room_chat_silence_cache = cache
+        now = time.monotonic()
+        cached = cache.get(thread_id)
+        if cached is not None:
+            cached_at, cached_value = cached
+            if 0.0 <= now - float(cached_at) < ROOM_CHAT_SILENCE_CACHE_SECONDS:
+                cache.move_to_end(thread_id)
+                return bool(cached_value)
+        try:
+            stored = await self.shared_state.get_setting(
+                f"{_ROOM_CHAT_SILENCE_KEY_PREFIX}{thread_id}"
+            )
+            silenced = str(stored or "0") == "1"
+            self._cache_room_chat_silence(thread_id, silenced)
+            return silenced
+        except Exception as exc:
+            # Do not forget a previously verified mute during a Qdrant outage.
+            silenced = bool(cached[1]) if cached is not None else False
+            self._cache_room_chat_silence(thread_id, silenced)
+            log.warning(
+                "Room chat-silence state unavailable (%s); using last verified state=%s.",
+                type(exc).__name__, "muted" if silenced else "active",
+            )
+            return silenced
+
+    async def _set_room_chat_silence(self, room_id: str, uid: str, silenced: bool) -> bool:
+        thread_id = str(room_id or "").strip()
+        if not self._is_owner(uid):
+            _audit_admin_operation("room_silence", thread_id, False)
+            return False
+        if not thread_id:
+            return False
+        try:
+            await self.shared_state.set_setting(
+                f"{_ROOM_CHAT_SILENCE_KEY_PREFIX}{thread_id}",
+                "1" if silenced else "0",
+            )
+            self._cache_room_chat_silence(thread_id, silenced)
+        except Exception as exc:
+            log.warning("Unable to persist room chat silence (%s).", type(exc).__name__)
+            _audit_admin_operation(
+                "room_silence_enable_failed" if silenced else "room_silence_resume_failed",
+                thread_id,
+                True,
+            )
+            return False
+        if silenced:
+            stop_speech = getattr(getattr(self, "voice", None), "stop_room_speech", None)
+            if callable(stop_speech):
+                await stop_speech(thread_id)
+        _audit_admin_operation(
+            "room_silence_enabled" if silenced else "room_silence_disabled",
+            thread_id,
+            True,
+        )
+        return True
+
+    async def _silence_room_chat(self, room_id, uid, name, args, message):
+        await self._set_room_chat_silence(room_id, uid, True)
+
+    async def _resume_room_chat(self, room_id, uid, name, args, message):
+        await self._set_room_chat_silence(room_id, uid, False)
+
     async def _silence_chat(self, room_id, uid, name, args, message):
         if not self._is_owner(uid):
             _audit_admin_operation("global_silence", room_id, False)
@@ -2115,12 +2246,17 @@ class StellaBot:
             update_voice_room_event(event)
             return
         if event_type == "interaction":
-            # Buttons can trigger replies or voice actions too; honor the same
-            # shared global mute as ordinary messages.
+            # Buttons can trigger replies or voice actions too; honor global
+            # and room-specific mute states.
             if await self._global_chat_silenced():
                 stop_speech = getattr(self.voice, "stop_all_speech", None)
                 if callable(stop_speech):
                     await stop_speech()
+                return
+            if await self._room_chat_silenced(room_id):
+                stop_speech = getattr(self.voice, "stop_room_speech", None)
+                if callable(stop_speech):
+                    await stop_speech(room_id)
                 return
             interaction_event = dict(event)
             interaction_fields = (
@@ -2327,9 +2463,16 @@ class StellaBot:
             else command_content
         )
         prefix = next((item for item in prefixes if item and request_text.startswith(item)), None)
+        room_control_command = self._room_control_command(request_text, prefix)
+        room_control_requested = (
+            self._is_room_silence_request(request_text)
+            or self._is_room_resume_request(request_text)
+            or room_control_command in {"silenciarsala", "hablarsala", "despertarsala"}
+        )
         owner_control_request = self._is_owner(uid) and (
             self._is_silence_request(request_text)
             or self._is_resume_request(request_text)
+            or room_control_requested
         )
         addressed = (
             direct_call is not None
@@ -2372,6 +2515,17 @@ class StellaBot:
             addressed=addressed, replied=replied, command=bool(prefix),
         )
 
+        # Room controls are deterministic and owner-only; never delegate them to the AI.
+        if room_control_requested:
+            if not self._is_owner(uid):
+                _audit_admin_operation("room_silence", room_id, False)
+                return
+            if room_control_command == "silenciarsala" or self._is_room_silence_request(request_text):
+                await self._silence_room_chat(room_id, uid, name, "", message)
+            else:
+                await self._resume_room_chat(room_id, uid, name, "", message)
+            return
+
         # Global silence suppresses chat replies, automatic replies and voice reading.
         # Only the configured owner can use the explicit wake-up command while muted.
         if await self._global_chat_silenced():
@@ -2386,6 +2540,16 @@ class StellaBot:
                 if restore_command in {"hablarchat", "despertar"} or (
                     not prefix and self._is_resume_request(request_text)
                 ):
+                    await self._resume_chat(room_id, uid, name, "", message)
+            return
+
+        # A room mute suppresses all bot activity in this room until the owner
+        # explicitly reactivates it. Global controls remain available to the owner.
+        if await self._room_chat_silenced(room_id):
+            if self._is_owner(uid):
+                if room_control_command == "silenciarchat" or self._is_silence_request(request_text):
+                    await self._silence_chat(room_id, uid, name, "", message)
+                elif room_control_command in {"hablarchat", "despertar"} or self._is_resume_request(request_text):
                     await self._resume_chat(room_id, uid, name, "", message)
             return
 
@@ -2930,6 +3094,8 @@ class StellaBot:
             "perfilbot": self._bot_profile, "avatarbot": self._bot_avatar,
             "silenciarchat": self._silence_chat,
             "hablarchat": self._resume_chat, "despertar": self._resume_chat,
+            "silenciarsala": self._silence_room_chat,
+            "hablarsala": self._resume_room_chat, "despertarsala": self._resume_room_chat,
             "mencionar": self._mention_users, "mention": self._mention_users,
             "volumen": self._music_volume, "subirvolumen": self._music_volume_up,
             "bajarvolumen": self._music_volume_down, "silencio": self._music_mute,
