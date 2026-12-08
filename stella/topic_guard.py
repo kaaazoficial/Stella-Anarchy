@@ -39,6 +39,13 @@ _SERIOUS_CONTEXT = re.compile(
     r"seriamente|no es broma|no es una broma|fuera de broma|"
     r"sin bromas|lo digo en serio|hablo en serio|seriamente hablando)\b"
 )
+# Quoted reports, criticism, and educational discussion are not endorsements.
+_META_DISCUSSION_CONTEXT = re.compile(
+    r"\b(?:la frase|esa frase|la expresion|esa expresion|el comentario|ese comentario|"
+    r"la cita|el ejemplo|ejemplo de|mencionar|menciono|citar|cite|decir|dijo|escribir|"
+    r"escribio|analizar|explicar|explico|condenar|condeno|rechazar|rechazo|"
+    r"denunciar|denuncio|reportar|reporte|me dijeron|me amenazaron|me escribio)\b"
+)
 _DENIED_SERIOUS_CONTEXT = re.compile(
     r"\bno (?:estoy |estaba |estuve )?(?:hablando|hablaba|diciendo|hablo) en serio\b"
 )
@@ -93,6 +100,8 @@ def inspect_sensitive_message(value: str) -> TopicSignal | None:
     """
     text = _normalize(value)
     if not text:
+        return None
+    if _META_DISCUSSION_CONTEXT.search(text):
         return None
 
     joking = bool(_CLEAR_JOKE_CONTEXT.search(text))
