@@ -1578,6 +1578,9 @@ class StellaBot:
         # Anarchy exposes no private bot-DM endpoint in this integration.
         if message.get("_stella_admin_silent"):
             return
+        # Also suppress responses already in flight when the owner muted this room.
+        if await self._room_chat_silenced(room_id):
+            return
         reply_id = message.get("messageId") or message.get("id")
         # Keep chat replies link-free; source names and attribution remain in the text.
         safe_text = re.sub(r"(?:https?://|www\.)[^\s<>]+", "[enlace omitido]", str(text), flags=re.IGNORECASE)
