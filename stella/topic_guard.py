@@ -79,9 +79,9 @@ _VIOLENT_THREAT = re.compile(
     r"\b(?:te voy a|voy a|pienso|planeo|quiero|deberia|deberias|deberian|"
     r"hay que|tienes que|tenes que)\s+"
     r"(?:matar(?:te|lo|la|los|las)?|asesinar(?:te|lo|la|los|las)?|"
-    r"apuñalar(?:te|lo|la|los|las)?|disparar(?:te|le|les)?|"
+    r"apunalar(?:te|lo|la|los|las)?|disparar(?:te|le|les)?|"
     r"reventar(?:te|le|les)?|acuchillar(?:te|lo|la|los|las)?|"
-    r"hacer(?:te|le|les)\s+daño)\b"
+    r"hacer(?:te|le|les)\s+dano)\b"
 )
 
 
