@@ -8,9 +8,9 @@ from stella.topic_guard import inspect_sensitive_message
 
 
 WARNING = (
-    "Advertencia: este tipo de temas está prohibido aquí. "
-    "Detengan la conversación de inmediato o un miembro del staff "
-    "procederá a sancionarlos."
+    "Advertencia: este mensaje infringe las normas de convivencia. "
+    "No continúen con amenazas, ataques discriminatorios ni solicitudes "
+    "de contenido sexual explícito."
 )
 
 
