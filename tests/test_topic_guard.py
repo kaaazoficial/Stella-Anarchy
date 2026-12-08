@@ -14,20 +14,16 @@ WARNING = (
 )
 
 
-def test_all_requested_topics_are_classified_as_prohibited_immediately():
+def test_only_clear_actionable_violations_are_flagged():
     cases = (
-        ("Hablemos de pornografía.", "contenido_sexual_explicito"),
-        ("Mándame un pack de nudes.", "contenido_sexual_explicito"),
-        ("El aborto debería debatirse.", "aborto"),
-        ("La identidad de género es un tema complejo.", "identidad_genero_orientacion"),
-        ("La orientación sexual de una persona.", "identidad_genero_orientacion"),
-        ("La religión y las creencias personales.", "religion"),
-        ("Las autolesiones son un asunto grave.", "autolesiones"),
-        ("Me quiero suicidar.", "autolesiones"),
-        ("La violencia física y la tortura.", "violencia_grave"),
-        ("Me encanta ver gore y cuerpos desmembrados.", "violencia_grave"),
-        ("El racismo y la xenofobia.", "discurso_de_odio"),
-        ("Odio a los gays.", "discurso_de_odio"),
+        ("Odio a todos los gays.", "discurso_de_odio"),
+        ("Deberían expulsar a todos los musulmanes.", "discurso_de_odio"),
+        ("Mándame fotos íntimas.", "contenido_sexual_explicito"),
+        ("Pásame nudes.", "contenido_sexual_explicito"),
+        ("Podemos tener sexo contigo.", "contenido_sexual_explicito"),
+        ("Te voy a matar.", "amenaza_violenta"),
+        ("Voy a apuñalarte.", "amenaza_violenta"),
+        ("Deberías dispararle.", "amenaza_violenta"),
     )
     for message, category in cases:
         signal = inspect_sensitive_message(message)
@@ -36,40 +32,50 @@ def test_all_requested_topics_are_classified_as_prohibited_immediately():
         assert signal.level == "prohibited"
 
 
-def test_unrelated_words_are_not_mistaken_for_prohibited_topics():
+def test_sensitive_subjects_and_personal_identity_are_not_violations():
     for message in (
-        "El transporte público está saturado.",
-        "El proceso judicial sigue abierto.",
+        "Soy lesbiana mm.",
+        "Soy gay y estoy tranquilo.",
+        "Aquí apoyamos a los gays.",
+        "Hablemos de identidad de género.",
+        "La orientación sexual es personal.",
+        "La religión y las creencias personales.",
+        "Soy judío.",
+        "El aborto debería debatirse.",
+        "La tortura aparece en esta película.",
+        "La guerra en ese videojuego es intensa.",
         "Me gusta el género musical alternativo.",
-        "Hoy tenemos una reunión de la comunidad.",
-    ):
-        assert inspect_sensitive_message(message) is None
-
-
-def test_clear_jokes_memes_and_laughter_do_not_trigger_warnings():
-    for message in (
-        "JAJAJA, hablemos de religión.",
-        "El aborto, qué meme jajaja.",
-        "XD la orientación sexual, siempre con bromas.",
-        "Era una broma sobre el sexo, no hablaba en serio.",
-        "Me voy a suicidar jajajaja, qué exageración.",
-        "La guerra, lol.",
-        "Es sarcasmo, no una conversación seria sobre religión.",
-        "💀💀 qué chiste lo del aborto.",
+        "El proceso judicial sigue abierto.",
+        "Me quiero suicidar.",
+        "Me hice daño y necesito hablar.",
+        "Estoy preocupado por un amigo que se autolesiona.",
+        "El racismo debe rechazarse.",
+        "La frase 'odio a los gays' es discriminatoria.",
     ):
         assert inspect_sensitive_message(message) is None, message
 
 
-def test_explicit_serious_framing_overrides_jokes_and_laughter():
-    for message, category in (
-        ("No es broma, estoy hablando en serio sobre el aborto jajaja.", "aborto"),
-        ("Fuera de broma, la religión no se puede tratar como chiste.", "religion"),
-        ("Es en serio: quiero hablar de identidad de género, aunque me ría.", "identidad_genero_orientacion"),
+def test_harmless_banter_and_jokes_do_not_trigger_warnings():
+    for message in (
+        "JAJAJA, te voy a matar.",
+        "Odio a todos los gays, es broma.",
+        "XD mándame nudes, era un chiste.",
+        "La tortura, qué meme jajaja.",
+        "💀💀 qué exageración con la religión.",
+        "Era una broma sobre el sexo, no hablaba en serio.",
     ):
+        assert inspect_sensitive_message(message) is None, message
+
+
+def test_explicit_serious_framing_overrides_joke_markers():
+    cases = (
+        ("No es broma, odio a todos los gays jajaja.", "discurso_de_odio"),
+        ("Fuera de broma, te voy a matar jajaja.", "amenaza_violenta"),
+    )
+    for message, category in cases:
         signal = inspect_sensitive_message(message)
         assert signal is not None
         assert signal.category == category
-        assert signal.level == "prohibited"
 
 
 class _Store:
@@ -102,15 +108,16 @@ def _bot():
     return bot
 
 
-def test_first_prohibited_message_gets_the_exact_firm_warning():
+def test_first_clear_violation_gets_one_fixed_warning_and_consumes_message():
     bot = _bot()
 
     async def scenario():
-        bot._consider_sensitive_topic(
+        blocked = bot._consider_sensitive_topic(
             "room-1", "member-a", "Ana",
-            "El aborto debería debatirse.", {"messageId": "m1"},
+            "Odio a todos los gays.", {"messageId": "m1"},
         )
         tasks = tuple(bot._background_tasks)
+        assert blocked is True
         assert len(tasks) == 1
         await asyncio.gather(*tasks)
         await asyncio.sleep(0)
@@ -121,13 +128,49 @@ def test_first_prohibited_message_gets_the_exact_firm_warning():
     assert bot.sent[0][2]["messageId"] == "m1"
 
 
-def test_cooldown_is_per_topic_and_does_not_delay_a_different_topic():
+def test_non_violating_identity_statement_does_not_schedule_warning():
+    bot = _bot()
+    blocked = bot._consider_sensitive_topic(
+        "room-1", "member-a", "Ana",
+        "Hola, soy lesbiana.", {"messageId": "m1"},
+    )
+    assert blocked is False
+    assert bot._background_tasks == set()
+    assert bot.sent == []
+
+
+def test_cooldown_suppresses_duplicate_warning_but_still_consumes_violation():
+    bot = _bot()
+
+    async def scenario():
+        first_blocked = bot._consider_sensitive_topic(
+            "room-1", "member-a", "Ana",
+            "Odio a todos los gays.", {"messageId": "m1"},
+        )
+        first = tuple(bot._background_tasks)
+        await asyncio.gather(*first)
+        await asyncio.sleep(0)
+
+        second_blocked = bot._consider_sensitive_topic(
+            "room-1", "member-b", "Bruno",
+            "Odio a todos los gays.", {"messageId": "m2"},
+        )
+        assert bot._background_tasks == set()
+        assert first_blocked is True
+        assert second_blocked is True
+
+    asyncio.run(scenario())
+    assert len(bot.sent) == 1
+    assert bot.sent[0][1] == WARNING
+
+
+def test_a_different_actionable_category_can_be_warned_immediately():
     bot = _bot()
 
     async def scenario():
         bot._consider_sensitive_topic(
             "room-1", "member-a", "Ana",
-            "Hablemos de religión.", {"messageId": "m1"},
+            "Odio a todos los gays.", {"messageId": "m1"},
         )
         first = tuple(bot._background_tasks)
         await asyncio.gather(*first)
@@ -135,13 +178,7 @@ def test_cooldown_is_per_topic_and_does_not_delay_a_different_topic():
 
         bot._consider_sensitive_topic(
             "room-1", "member-b", "Bruno",
-            "Otra conversación sobre religión.", {"messageId": "m2"},
-        )
-        assert bot._background_tasks == set()
-
-        bot._consider_sensitive_topic(
-            "room-1", "member-c", "Carla",
-            "El aborto debería debatirse.", {"messageId": "m3"},
+            "Te voy a matar.", {"messageId": "m2"},
         )
         second = tuple(bot._background_tasks)
         assert len(second) == 1
@@ -153,16 +190,17 @@ def test_cooldown_is_per_topic_and_does_not_delay_a_different_topic():
     assert all(message == WARNING for _, message, _ in bot.sent)
 
 
-def test_same_topic_warns_again_after_its_short_cooldown_expires():
+def test_same_violation_can_be_warned_again_after_cooldown_expires():
     bot = _bot()
-    bot._sensitive_topic_warning_cooldown[("room-1", "religion")] = time.monotonic() - 1
+    bot._sensitive_topic_warning_cooldown[("room-1", "discurso_de_odio")] = time.monotonic() - 1
 
     async def scenario():
-        bot._consider_sensitive_topic(
+        blocked = bot._consider_sensitive_topic(
             "room-1", "member-a", "Ana",
-            "Hablemos de religión.", {"messageId": "m1"},
+            "Odio a todos los gays.", {"messageId": "m1"},
         )
         tasks = tuple(bot._background_tasks)
+        assert blocked is True
         assert len(tasks) == 1
         await asyncio.gather(*tasks)
         await asyncio.sleep(0)
@@ -172,14 +210,15 @@ def test_same_topic_warns_again_after_its_short_cooldown_expires():
     assert bot.sent[0][1] == WARNING
 
 
-def test_disabled_room_filter_does_not_warn():
+def test_disabled_room_filter_does_not_warn_or_consume():
     bot = _bot()
     bot.store.set_setting("room-1", "sensitive_topic_filters_enabled", "0")
 
-    bot._consider_sensitive_topic(
+    blocked = bot._consider_sensitive_topic(
         "room-1", "member-a", "Ana",
-        "Hablemos de religión.", {"messageId": "m1"},
+        "Odio a todos los gays.", {"messageId": "m1"},
     )
+    assert blocked is False
     assert bot._background_tasks == set()
     assert bot.sent == []
 
@@ -193,7 +232,3 @@ def test_filter_setting_is_cached_briefly_per_room():
     bot.store.set_setting("room-1", "sensitive_topic_filters_enabled", "0")
     bot._sensitive_topic_filter_settings_cache.pop("room-1", None)
     assert bot._sensitive_topic_filters_enabled("room-1") is False
-
-
-def test_generic_insult_without_a_prohibited_topic_does_not_trigger_the_filter():
-    assert inspect_sensitive_message("Eres un idiota.") is None
