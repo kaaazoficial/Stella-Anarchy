@@ -112,6 +112,7 @@ def test_room_silence_commands_recognize_natural_activation_and_resume_phrases()
     )
     resume_phrases = (
         "Stella, habla en esta sala",
+        "Stella, habla en la sala",
         "habla en este chat",
         "vuelve a hablar en esta sala",
         "ya puedes hablar en este chat",
