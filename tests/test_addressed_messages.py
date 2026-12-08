@@ -2780,6 +2780,8 @@ def test_owner_can_silence_and_resume_only_the_current_room_with_natural_phrases
     assert b.shared_state.values["room_chat_silence:room-1"] == "1"
     assert b.shared_state.values.get("room_chat_silence:room-2") is None
     assert speech_stops == ["room-1"]
+    asyncio.run(b._reply("room-1", "No debería publicarse una respuesta pendiente.", {}))
+    assert b.platform.sent == []
 
     asyncio.run(b.handle_event({
         "type": "message",
