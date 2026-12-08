@@ -18,6 +18,7 @@ def test_only_clear_actionable_violations_are_flagged():
     cases = (
         ("Odio a todos los gays.", "discurso_de_odio"),
         ("Deberían expulsar a todos los musulmanes.", "discurso_de_odio"),
+        ("Los gays son inferiores.", "discurso_de_odio"),
         ("Mándame fotos íntimas.", "contenido_sexual_explicito"),
         ("Pásame nudes.", "contenido_sexual_explicito"),
         ("Podemos tener sexo contigo.", "contenido_sexual_explicito"),
