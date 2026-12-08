@@ -96,6 +96,7 @@ def build_admin_commands_help_text(prefix: str = "!") -> str:
         f"▸ {p}eliminarmensajes — Elimina mensajes propios de Stella cuando la API lo permite.",
         f"▸ {p}mencionar — Responde al mensaje de una persona para destacar su nombre.",
         f"▸ {p}silenciarchat · {p}hablarchat — Control global de conversación (solo propietario).",
+        f"▸ {p}silenciarsala · {p}hablarsala — Silencia o reactiva a Stella únicamente en esta sala (solo propietario).",
         f"▸ {p}regalarpuntos <cantidad> (responde al mensaje) — Entrega puntos a un miembro (solo propietario).",
         f"▸ {p}darmepuntos <cantidad> — Añade puntos a tu propia cuenta (solo propietario).",
         f"▸ {p}quitarpuntos <cantidad>|todo (responde al mensaje) — Retira puntos a un miembro.",
