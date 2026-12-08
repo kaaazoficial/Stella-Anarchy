@@ -2681,7 +2681,7 @@ def test_inbound_reply_author_cache_uses_the_same_uid_parser_as_commands(author_
 
 
 
-def test_unaddressed_prohibited_topic_gets_an_immediate_room_warning_without_ai_activation():
+def test_unaddressed_clear_hate_statement_gets_one_room_warning_without_ai_activation():
     b = bot()
     scheduled = []
     b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
@@ -2692,7 +2692,7 @@ def test_unaddressed_prohibited_topic_gets_an_immediate_room_warning_without_ai_
             "threadId": "room-sensitive",
             "message": {
                 "messageId": "sensitive-first-message",
-                "content": "El aborto es un tema que se está discutiendo.",
+                "content": "Odio a todos los gays.",
                 "author": {"uid": "member-a", "nickname": "Ana"},
             },
         })
@@ -2703,9 +2703,9 @@ def test_unaddressed_prohibited_topic_gets_an_immediate_room_warning_without_ai_
     asyncio.run(scenario())
     assert len(b.platform.sent) == 1
     assert b.platform.sent[0][1] == (
-        "[C] Advertencia: este tipo de temas está prohibido aquí. "
-        "Detengan la conversación de inmediato o un miembro del staff "
-        "procederá a sancionarlos."
+        "[C] Advertencia: este mensaje infringe las normas de convivencia. "
+        "No continúen con amenazas, ataques discriminatorios ni solicitudes "
+        "de contenido sexual explícito."
     )
     assert b.platform.sent[0][2] == "sensitive-first-message"
 
@@ -2737,13 +2737,13 @@ def test_topic_filter_control_command_is_room_scoped_and_admin_only():
 
 
 
-def test_sensitive_topic_filter_warns_on_the_first_plain_message_with_prefix():
+def test_sensitive_topic_filter_warns_on_a_clear_threat_in_a_prefixed_plain_message():
     b = bot()
     scheduled = []
     b._schedule_background = lambda coroutine, label: scheduled.append((coroutine, label))
 
     async def scenario():
-        await b.handle_event(_message("-El aborto debería debatirse aquí.-"))
+        await b.handle_event(_message("-Te voy a matar.-"))
         assert len(scheduled) == 1
         assert scheduled[0][1] == "topic-filter-warning"
         await scheduled[0][0]
@@ -2751,7 +2751,7 @@ def test_sensitive_topic_filter_warns_on_the_first_plain_message_with_prefix():
     asyncio.run(scenario())
     assert len(b.platform.sent) == 1
     assert b.platform.sent[0][1] == (
-        "[C] Advertencia: este tipo de temas está prohibido aquí. "
-        "Detengan la conversación de inmediato o un miembro del staff "
-        "procederá a sancionarlos."
+        "[C] Advertencia: este mensaje infringe las normas de convivencia. "
+        "No continúen con amenazas, ataques discriminatorios ni solicitudes "
+        "de contenido sexual explícito."
     )

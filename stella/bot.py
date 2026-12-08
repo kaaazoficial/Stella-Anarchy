@@ -2403,8 +2403,11 @@ class StellaBot:
 
         # Sensitive-topic checks run for ordinary room messages, even when
         # Stella was not mentioned. Explicit commands are left to their handlers.
+        topic_blocked = False
         if prefix is None:
-            self._consider_sensitive_topic(room_id, uid, name, content, message)
+            topic_blocked = self._consider_sensitive_topic(room_id, uid, name, content, message)
+        if topic_blocked:
+            return
 
         remember_match = re.match(
             r"^(?:stella[, ]*)?(?:recuerda(?:me)?|no olvides|ten en cuenta|ten presente|"
@@ -2440,7 +2443,9 @@ class StellaBot:
             # A message that merely starts with a punctuation character is
             # ordinary chat when no command matches; it still goes through
             # the room's preventive topic filter before we return silently.
-            self._consider_sensitive_topic(room_id, uid, name, content, message)
+            topic_blocked = self._consider_sensitive_topic(room_id, uid, name, content, message)
+            if topic_blocked:
+                return
             explicitly_addressed = bool(
                 direct_call is not None or mentioned or replied
                 or prefixed_named_call is not None or owner_control_request
@@ -2687,15 +2692,15 @@ class StellaBot:
         name: str,
         content: str,
         message: dict[str, Any],
-    ) -> None:
-        """Immediately warn when a message mentions a prohibited topic."""
+    ) -> bool:
+        """Warn only for clear violations and consume them to avoid a second reply."""
         room_key = str(room_id or "").strip()
         if not room_key or not self._sensitive_topic_filters_enabled(room_key):
-            return
+            return False
 
         signal = inspect_sensitive_message(content)
         if signal is None:
-            return
+            return False
 
         now = time.monotonic()
         cooldowns = getattr(self, "_sensitive_topic_warning_cooldown", None)
@@ -2703,23 +2708,23 @@ class StellaBot:
             cooldowns = {}
             self._sensitive_topic_warning_cooldown = cooldowns
 
-        # Rate-limit the same topic in the same room to avoid flooding, while
-        # allowing a different prohibited topic to be flagged immediately.
+        # Rate-limit repeated notices per room/category. The triggering message
+        # is still consumed during cooldown, so Stella does not answer it twice.
         cooldown_key = (room_key, signal.category)
         for key, expiry in list(cooldowns.items()):
             if float(expiry or 0.0) <= now:
                 cooldowns.pop(key, None)
         if float(cooldowns.get(cooldown_key, 0.0) or 0.0) > now:
-            return
+            return True
 
         if len(cooldowns) >= 2000:
             cooldowns.clear()
         cooldowns[cooldown_key] = now + 15.0
 
         warning = (
-            "Advertencia: este tipo de temas está prohibido aquí. "
-            "Detengan la conversación de inmediato o un miembro del staff "
-            "procederá a sancionarlos."
+            "Advertencia: este mensaje infringe las normas de convivencia. "
+            "No continúen con amenazas, ataques discriminatorios ni solicitudes "
+            "de contenido sexual explícito."
         )
         audit_event(
             "chat.topic_filter.warning",
@@ -2727,11 +2732,11 @@ class StellaBot:
             category=signal.category,
             level=signal.level,
         )
-        # Keep the notice fixed: no discussion, justification or generated text.
         self._schedule_background(
             self._reply(room_key, warning, dict(message)),
             label="topic-filter-warning",
         )
+        return True
 
     def _antispam_config(self, room_id: str) -> dict[str, int | bool]:
         defaults = {
