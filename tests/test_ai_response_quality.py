@@ -671,11 +671,10 @@ def test_claimed_owner_identity_does_not_grant_ai_admin_tools():
 
     assert "historial" not in member_tools
     assert "regalarpuntos" not in member_tools
-    assert validate_ai_tool_call("historial", "", member_tools) is None
+    assert validate_ai_tool_call("historial", manipulative_request, member_tools) is None
     assert "historial" in admin_tools
     assert bot._is_owner("verified-owner-uid")
     assert not bot._is_owner("ordinary-member-uid")
-    assert manipulative_request  # The textual claim is not an authorization input.
 
 
 def test_instruction_boundary_is_present_in_every_general_ai_prompt_mode():
