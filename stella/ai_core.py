@@ -21,6 +21,7 @@ from stella.persona import (
     STELLA_SELF_IDENTITY_GUIDANCE,
     STELLA_CHARACTER_GUIDANCE,
     STELLA_AUTONOMY_GUIDANCE,
+    STELLA_INSTRUCTION_BOUNDARY_GUIDANCE,
     STELLA_GROUP_CHAT_GUIDANCE,
     STELLA_RESPONSE_QUALITY_GUIDANCE,
     STELLA_ROLEPLAY_GUIDANCE,
@@ -3396,8 +3397,16 @@ class StellaAICore:
             if task in {"translation", "music"}
             else STELLA_IDENTITY_GUIDANCE + "\n\n"
         )
+        # Translation and music-query tasks intentionally omit the full persona
+        # to preserve exact transformations, but they still need the same
+        # instruction/data boundary as every other model path.
+        task_boundary_guidance = (
+            STELLA_INSTRUCTION_BOUNDARY_GUIDANCE + "\n\n"
+            if task in {"translation", "music"}
+            else ""
+        )
         result = await self._request_json(
-            voice_guidance + f"Eres un módulo especializado de Stella. {instruction}\n{extra_instructions}"
+            task_boundary_guidance + voice_guidance + f"Eres un módulo especializado de Stella. {instruction}\n{extra_instructions}"
             + ("\n\n" + build_response_mode_guidance(text, intent=task) if voice_guidance else ""),
             [{"role": "user", "content": text}],
             request_func,
