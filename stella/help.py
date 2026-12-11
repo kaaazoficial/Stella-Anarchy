@@ -14,7 +14,7 @@ def _sections(p: str):
         ("1. AYUDA E INTELIGENCIA ARTIFICIAL", [
             f"▸ {p}ayuda [categoría] · {p}menu — Guía por secciones.",
             f"▸ {p}asistente <consulta> · {p}ia <consulta> — Conversación e instrucciones.",
-            f"▸ {p}ia ayuda|preguntar <consulta>|estado|olvidar.",
+            f"▸ {p}ia ayuda|preguntar <consulta>|estado|olvidar · {p}ia probar [principal|gemini|cloudflare|groq|zai|respaldo] (ADMIN).",
             f"▸ Memoria automática: guarda contexto útil sin comandos · {p}memoria recuerdos|borrar <ID>|desactivar.",
             f"▸ {p}investigar <tema> — general, comparar, verificar, cronologia o informe.",
             f"▸ {p}analizartexto <modo> <texto> · {p}analizar <texto o enlaces> · {p}ortografia <texto>.",

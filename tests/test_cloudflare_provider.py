@@ -151,3 +151,68 @@ def test_cloudflare_is_attempted_immediately_after_gemini_fails(monkeypatch):
     assert result["answer"] == "Respuesta desde Cloudflare"
     assert core._last_provider_summary["name"] == "Cloudflare Workers AI"
     assert core.metrics["ai_provider_failovers"] == 1
+
+
+def test_direct_provider_probe_supports_every_configured_provider(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "gemini-test")
+    monkeypatch.setenv("CLOUDFLARE_AI_GATEWAY_TOKEN", "cloudflare-test")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-test")
+    monkeypatch.setenv("ZAI_API_KEY", "zai-test")
+    monkeypatch.delenv("STELLA_AI_PRIMARY_PROVIDER", raising=False)
+
+    cases = [
+        ("gemini", "Google Gemini"),
+        ("cloudflare", "Cloudflare Workers AI"),
+        ("groq", "Groq"),
+        ("zai", "Z.AI"),
+    ]
+    for requested, expected_name in cases:
+        core = StellaAICore()
+        attempted = []
+
+        async def fake_provider_request(*args, **kwargs):
+            attempted.append(core._active_provider_config()["name"])
+            return {"kind": "answer", "answer": "OK", "command": "", "args": ""}
+
+        core._request_json_with_provider = fake_provider_request
+        answer = asyncio.run(core.test_provider_connection(requested, object()))
+
+        assert answer == "OK"
+        assert attempted == [expected_name]
+        assert core.last_provider_name == expected_name
+
+
+def test_fallback_probe_uses_the_immediate_configured_fallback(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "gemini-test")
+    monkeypatch.setenv("CLOUDFLARE_AI_GATEWAY_TOKEN", "cloudflare-test")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-test")
+    monkeypatch.setenv("ZAI_API_KEY", "zai-test")
+    monkeypatch.delenv("STELLA_AI_PRIMARY_PROVIDER", raising=False)
+
+    core = StellaAICore()
+    attempted = []
+
+    async def fake_provider_request(*args, **kwargs):
+        attempted.append(core._active_provider_config()["name"])
+        return {"kind": "answer", "answer": "OK", "command": "", "args": ""}
+
+    core._request_json_with_provider = fake_provider_request
+
+    answer = asyncio.run(core.test_provider_connection("respaldo", object()))
+
+    assert answer == "OK"
+    assert attempted == ["Cloudflare Workers AI"]
+
+
+def test_direct_provider_probe_rejects_unknown_provider():
+    core = StellaAICore()
+
+    async def scenario():
+        try:
+            await core.test_provider_connection("not-a-provider", object())
+        except ValueError as exc:
+            assert "cloudflare" in str(exc).casefold()
+        else:
+            raise AssertionError("An unknown provider must not silently test another provider.")
+
+    asyncio.run(scenario())

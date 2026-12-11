@@ -6109,9 +6109,40 @@ class StellaBot:
             await self._reply(room_id, "Este control de IA requiere un UID autorizado en ADMIN_UIDS.", message)
             return
         if action == "probar":
-            answer = await self.ai.ask("Responde únicamente OK.", system="Prueba de conectividad. Responde únicamente OK.")
-            ok = bool(answer) and not answer.casefold().startswith(("no pude", "no hay proveedor"))
-            await self._reply(room_id, ("Prueba de IA superada. " if ok else "La prueba de IA falló. ") + self.ai.status(), message)
+            provider = query.strip() or "primary"
+            try:
+                answer = await self.ai_core.test_provider_connection(
+                    provider,
+                    self.services.ai_request,
+                    rate_key=uid,
+                )
+            except ValueError:
+                await self._reply(
+                    room_id,
+                    "Uso: !ia probar [principal|gemini|cloudflare|groq|zai|respaldo].",
+                    message,
+                )
+                return
+            except Exception as exc:
+                log.warning(
+                    "Direct AI provider probe failed for %s (%s).",
+                    provider[:32],
+                    type(exc).__name__,
+                )
+                await self._reply(
+                    room_id,
+                    "La prueba directa del proveedor falló. No se intentó otro proveedor.\n"
+                    + self.ai_core.status(),
+                    message,
+                )
+                return
+            await self._reply(
+                room_id,
+                f"Prueba directa superada: {self.ai_core.last_provider_name} · "
+                f"{self.ai_core.last_model}. Respuesta: {answer[:80]}\n"
+                + self.ai_core.status(),
+                message,
+            )
             return
         task_map = {
             "guardian": ("guardian", query or "Realiza una revisión preventiva del estado de seguridad.", ""),
