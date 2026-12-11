@@ -5952,8 +5952,8 @@ class StellaBot:
 
     async def _voice_command(self, room_id, uid, name, args, message):
         command = str(message.get("_stella_command") or "").casefold().strip()
-        if command == "voz" and args.casefold().strip() in {"participantes", "hablando", "estado"}:
-            mode = "hablando" if args.casefold().strip() == "hablando" else "participantes"
+        if command == "voz" and args.casefold().strip() in {"participantes", "hablando"}:
+            mode = args.casefold().strip()
             await self._reply(room_id, format_voice_state(room_id, mode), message)
             return
         if command == "reproducir":
