@@ -3431,16 +3431,24 @@ class StellaAICore:
     ) -> str:
         """Probe exactly one provider; a failed primary test must never hide behind fallback."""
         requested = str(provider or "primary").strip().casefold()
-        if requested in {"primary", "principal", "gemini", "google", "google-gemini"}:
-            config = (
-                self._gemini_provider_config()
-                if requested in {"gemini", "google", "google-gemini"}
-                else self._primary_provider_config()
-            )
-        elif requested in {"groq", "fallback", "secondary", "secundario"}:
+        if requested in {"primary", "principal"}:
+            config = self._primary_provider_config()
+        elif requested in {"gemini", "google", "google-gemini"}:
+            config = self._gemini_provider_config()
+        elif requested in {"cloudflare", "workers-ai", "workers ai", "cf"}:
+            config = self._cloudflare_provider_config()
+        elif requested == "groq":
             config = self._groq_provider_config()
+        elif requested in {"zai", "z.ai"}:
+            config = self._zai_provider_config()
+        elif requested in {"fallback", "secondary", "secundario", "respaldo"}:
+            config = self._fallback_provider_config()
+            if config is None:
+                raise RuntimeError("IA_SIN_RESPALDO_CONFIGURADO")
         else:
-            raise ValueError("Proveedor no válido. Usa primary, gemini o groq.")
+            raise ValueError(
+                "Proveedor no válido. Usa principal, gemini, cloudflare, groq, zai o respaldo."
+            )
 
         if not config["key"] or not config["url"] or not config["model"]:
             raise RuntimeError(f"IA_{config['name'].upper().replace(' ', '_')}_NO_CONFIGURADA")
