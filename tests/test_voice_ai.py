@@ -1079,3 +1079,71 @@ async def test_disabling_room_reading_cancels_active_tts_and_releases_music_gate
     assert queue.empty()
     assert speech_done.is_set()
     assert not tts_active.is_set()
+
+
+
+@pytest.mark.asyncio
+async def test_voice_status_command_reports_livekit_connection_state():
+    from stella.bot import StellaBot
+
+    class FakeVoice:
+        def __init__(self):
+            self.calls = []
+
+        async def handle_command(self, room_id, command, args):
+            self.calls.append((room_id, command, args))
+            return True, "Conexión: connected · pista publicada · cola TTS: 0"
+
+    bot = object.__new__(StellaBot)
+    bot.voice = FakeVoice()
+    replies = []
+
+    async def reply(room_id, content, message):
+        replies.append((room_id, content, message))
+
+    bot._reply = reply
+    message = {"_stella_command": "voz"}
+
+    await bot._voice_command("room-1", "user-1", "Test", "estado", message)
+
+    assert bot.voice.calls == [("room-1", "voz", "estado")]
+    assert replies[0][1].startswith("Conexión: connected")
+
+
+@pytest.mark.asyncio
+async def test_voice_participant_modes_do_not_call_livekit_status_handler(monkeypatch):
+    from stella import bot as bot_module
+    from stella.bot import StellaBot
+
+    monkeypatch.setattr(
+        bot_module,
+        "format_voice_state",
+        lambda room_id, mode: f"participantes:{room_id}:{mode}",
+    )
+
+    class FakeVoice:
+        def __init__(self):
+            self.calls = []
+
+        async def handle_command(self, room_id, command, args):
+            self.calls.append((room_id, command, args))
+            return True, "estado de conexión"
+
+    bot = object.__new__(StellaBot)
+    bot.voice = FakeVoice()
+    replies = []
+
+    async def reply(room_id, content, message):
+        replies.append(content)
+
+    bot._reply = reply
+    message = {"_stella_command": "voz"}
+
+    await bot._voice_command("room-1", "user-1", "Test", "participantes", message)
+    await bot._voice_command("room-1", "user-1", "Test", "hablando", message)
+
+    assert replies == [
+        "participantes:room-1:participantes",
+        "participantes:room-1:hablando",
+    ]
+    assert bot.voice.calls == []
