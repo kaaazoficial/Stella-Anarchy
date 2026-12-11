@@ -2755,3 +2755,106 @@ def test_sensitive_topic_filter_warns_on_a_clear_threat_in_a_prefixed_plain_mess
         "No continúen con amenazas, ataques discriminatorios ni solicitudes "
         "de contenido sexual explícito."
     )
+
+
+def test_owner_can_silence_and_resume_only_the_current_room_with_natural_phrases():
+    b = bot()
+    ai_calls = []
+    speech_stops = []
+
+    async def stop_room_speech(room_id):
+        speech_stops.append(room_id)
+
+    b.voice.stop_room_speech = stop_room_speech
+    b._schedule_ai_assist = lambda *args: ai_calls.append(args)
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "content": "Stella, ya no hables en esta sala",
+            "author": {"uid": "owner", "nickname": "Sinner"},
+        },
+    }))
+
+    assert b.shared_state.values["room_chat_silence:room-1"] == "1"
+    assert b.shared_state.values.get("room_chat_silence:room-2") is None
+    assert speech_stops == ["room-1"]
+    asyncio.run(b._reply("room-1", "No debería publicarse una respuesta pendiente.", {}))
+    assert b.platform.sent == []
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "content": "Stella, hola",
+            "author": {"uid": "member", "nickname": "Miembro"},
+        },
+    }))
+    assert ai_calls == []
+    assert b.platform.sent == []
+
+    # The mute must not affect any other Anarchy room.
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-2",
+        "message": {
+            "content": "Stella, hola",
+            "author": {"uid": "member", "nickname": "Miembro"},
+        },
+    }))
+    assert len(b.platform.sent) == 1
+    assert b.platform.sent[0][0] == "room-2"
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "content": "Stella, habla en esta sala",
+            "author": {"uid": "owner", "nickname": "Sinner"},
+        },
+    }))
+    assert b.shared_state.values["room_chat_silence:room-1"] == "0"
+
+
+def test_non_owner_cannot_change_room_silence_with_natural_or_prefixed_controls():
+    b = bot()
+
+    for content in ("Stella, ya no hables en esta sala", "!silenciarsala"):
+        asyncio.run(b.handle_event({
+            "type": "message",
+            "threadId": "room-1",
+            "message": {
+                "content": content,
+                "author": {"uid": "member", "nickname": "Miembro"},
+            },
+        }))
+
+    assert b.shared_state.values.get("room_chat_silence:room-1") is None
+    assert b.platform.sent == []
+
+
+def test_owner_room_silence_commands_work_with_prefixes_and_do_not_change_global_state():
+    b = bot()
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "content": "/silenciarsala",
+            "author": {"uid": "owner", "nickname": "Sinner"},
+        },
+    }))
+    assert b.shared_state.values["room_chat_silence:room-1"] == "1"
+
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "room-1",
+        "message": {
+            "content": "!hablarsala",
+            "author": {"uid": "owner", "nickname": "Sinner"},
+        },
+    }))
+    assert b.shared_state.values["room_chat_silence:room-1"] == "0"
+    assert b.shared_state.values.get("chat_silence", "0") == "0"
+

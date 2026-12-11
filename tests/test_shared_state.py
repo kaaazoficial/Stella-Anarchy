@@ -98,3 +98,28 @@ def test_global_silence_commands_recognize_natural_activation_and_resume_phrases
 
     assert all(StellaBot._is_silence_request(phrase) for phrase in activation_phrases)
     assert all(StellaBot._is_resume_request(phrase) for phrase in resume_phrases)
+
+
+def test_room_silence_commands_recognize_natural_activation_and_resume_phrases():
+    from stella.bot import StellaBot
+
+    activation_phrases = (
+        "Stella, ya no hables en este chat",
+        "Stella, ya no hables en esta sala",
+        "no hables en este chat",
+        "no respondas en esta sala",
+        "silencia esta sala",
+    )
+    resume_phrases = (
+        "Stella, habla en esta sala",
+        "Stella, habla en la sala",
+        "habla en este chat",
+        "vuelve a hablar en esta sala",
+        "ya puedes hablar en este chat",
+        "reactiva esta sala",
+    )
+
+    assert all(StellaBot._is_room_silence_request(phrase) for phrase in activation_phrases)
+    assert all(StellaBot._is_room_resume_request(phrase) for phrase in resume_phrases)
+    assert StellaBot._is_room_silence_request("Stella, ya no hables en este chat/sala")
+

@@ -1817,6 +1817,39 @@ class MusicVoice:
             if state.get("speech_task") is task:
                 state["speech_task"] = None
 
+    async def stop_room_speech(self, room_id: str) -> None:
+        """Stop queued/current TTS in one room without changing its reading preference."""
+        thread_id = str(room_id or "").strip()
+        state = self.rooms.get(thread_id)
+        if not isinstance(state, dict):
+            return
+        queue = state.get("speech_queue")
+        if queue is not None:
+            while not queue.empty():
+                try:
+                    queue.get_nowait()
+                    queue.task_done()
+                except asyncio.QueueEmpty:
+                    break
+        task = state.get("speech_task")
+        current = asyncio.current_task()
+        if task is not None and task is not current and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                log.exception("Could not stop room TTS worker during room silence")
+        if state.get("speech_task") is task:
+            state["speech_task"] = None
+        active = state.get("tts_active")
+        if active is not None:
+            active.clear()
+        speech_done = state.get("speech_done")
+        if speech_done is not None:
+            speech_done.set()
+
     async def enable_reading(self, room_id: str, enabled: bool) -> tuple[bool, str]:
         if enabled:
             ok, message = await self.ensure_room(room_id)

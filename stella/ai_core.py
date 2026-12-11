@@ -151,6 +151,7 @@ AI_ADMIN_COMMANDS = frozenset({
     "respuestas", "respuesta", "advertir", "advertencias",
     "quitaradvertencia", "antispam", "perfilbot", "avatarbot",
     "eliminarmensajes", "historial", "regalarpuntos", "darpuntos", "filtros",
+    "silenciarsala", "hablarsala", "despertarsala",
 })
 
 # Backwards-compatible public allowlist. Privileged tools are added only for
@@ -186,6 +187,9 @@ AI_COMMAND_CATALOG = {
     "nexus": "sin argumentos: alias del panel administrativo (solo administradores).",
     "regalarpuntos": "@usuario cantidad: entrega puntos virtuales (solo propietario).",
     "darpuntos": "@usuario cantidad: alias de regalarpuntos (solo propietario).",
+    "silenciarsala": "sin argumentos: silencia a Stella solo en la sala actual (solo propietario).",
+    "hablarsala": "sin argumentos: reactiva a Stella solo en la sala actual (solo propietario).",
+    "despertarsala": "alias de hablarsala (solo propietario).",
     "paneladmin": "sin argumentos: alias del panel administrativo (solo administradores).",
     "sistema": "sin argumentos: estado del sistema (solo administradores).",
     "diagnostico": "sin argumentos: diagnóstico operativo (solo administradores).",
@@ -1011,7 +1015,10 @@ def validate_ai_tool_call(
     if name not in allowed or len(args) > 400:
         return None
 
-    if name in {"dj"}:
+    if name in {"silenciarsala", "hablarsala", "despertarsala"}:
+        if args:
+            return None
+    elif name in {"dj"}:
         parts = args.split(maxsplit=1)
         sub = parts[0].casefold() if parts else ""
         accepted = {
