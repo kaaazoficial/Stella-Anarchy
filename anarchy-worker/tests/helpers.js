@@ -4,7 +4,7 @@ export function makeWebhookRequest(event, secret = "test-secret", overrides = {}
   const body = JSON.stringify(event);
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
-  const headers = { "Content-Type": "application/json", "X-Anarchy-Timestamp": timestamp, "X-Anarchy-Signature": `sha256=${signature}`, ...overrides };
+  const headers = { "Content-Type": "application/json", "X-Anarchy-Bot-Timestamp": timestamp, "X-Anarchy-Bot-Signature": `v1=${signature}`, ...overrides };
   return new Request("https://worker.example/webhook", { method: "POST", headers, body });
 }
 

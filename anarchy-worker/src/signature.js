@@ -1,7 +1,7 @@
 const encoder = new TextEncoder();
 
 function decodeSignature(value) {
-  const cleaned = String(value ?? "").trim().replace(/^sha256=/i, "");
+  const cleaned = String(value ?? "").trim().replace(/^(?:v1|sha256)=/i, "");
   if (!cleaned) return null;
   if (/^[0-9a-f]+$/i.test(cleaned) && cleaned.length % 2 === 0) {
     const bytes = new Uint8Array(cleaned.length / 2);
@@ -20,13 +20,13 @@ function decodeSignature(value) {
 export async function verifyWebhook(request, rawBody, env, now = Date.now()) {
   const secret = env.ANARCHY_WEBHOOK_SECRET;
   if (!secret) return false;
-  const signature = request.headers.get(env.ANARCHY_SIGNATURE_HEADER || "X-Anarchy-Signature");
+  const signature = request.headers.get(env.ANARCHY_SIGNATURE_HEADER || "X-Anarchy-Bot-Signature");
   if (!signature) return false;
   const format = String(env.ANARCHY_SIGNATURE_FORMAT || "timestamp-dot-body").toLowerCase();
   const bodyBytes = rawBody instanceof Uint8Array ? rawBody : encoder.encode(String(rawBody));
   let signedBytes = bodyBytes;
   if (format === "timestamp-dot-body") {
-    const timestamp = request.headers.get(env.ANARCHY_TIMESTAMP_HEADER || "X-Anarchy-Timestamp");
+    const timestamp = request.headers.get(env.ANARCHY_TIMESTAMP_HEADER || "X-Anarchy-Bot-Timestamp");
     if (!timestamp || !/^\d+$/.test(timestamp)) return false;
     const seconds = Number(timestamp);
     if (!Number.isSafeInteger(seconds) || Math.abs(now / 1000 - seconds) > 300) return false;

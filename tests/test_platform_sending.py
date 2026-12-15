@@ -8,15 +8,18 @@ def _client_with_responses(responses):
     client._message_send_lock = asyncio.Lock()
     client._last_message_send_at = 0.0
     client._message_min_interval = 1.0
-    client._message_max_attempts = 4
+    client._message_max_attempts = 3
     client._message_backoff_until = 0.0
     calls = []
+    idempotency_keys = []
 
-    async def request(method, path, *, json_body=None):
+    async def request(method, path, *, json_body=None, idempotency_key=None):
         calls.append((method, path, json_body))
+        idempotency_keys.append(idempotency_key)
         return responses.pop(0)
 
     client.request = request
+    client._test_idempotency_keys = idempotency_keys
     client._remember_sent_message = lambda *args: None
     return client, calls
 
@@ -53,17 +56,105 @@ def test_send_message_stops_after_bounded_rate_limit_retries(monkeypatch):
         monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
         client, calls = _client_with_responses([
             {"ok": False, "status": 429, "retry_after": None, "data": {}}
-            for _ in range(4)
+            for _ in range(3)
         ])
         result = await client.send_message("room", "page 6")
 
         assert result is False
-        assert len(calls) == 4
-        assert len(sleeps) >= 3
-        assert 2.0 in sleeps and 4.0 in sleeps and 8.0 in sleeps
+        assert len(calls) == 3
+        assert len(sleeps) >= 2
+        assert 2.0 in sleeps and 4.0 in sleeps
 
     asyncio.run(scenario())
 
+
+
+
+
+def test_send_message_retries_transient_server_failure_with_same_idempotency_key(monkeypatch):
+    async def scenario():
+        sleeps = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {
+                "ok": False, "status": 500, "error_code": "internal",
+                "anarchy_status_code": 500, "data": {},
+            },
+            {"ok": True, "status": 200, "data": {"message": {"messageId": "90211"}}},
+        ])
+
+        result = await client.send_message("48213", "Respuesta de prueba")
+
+        assert result is True
+        assert len(calls) == 2
+        assert calls[0][1] == "/threads/48213/messages"
+        assert calls[0][2] == calls[1][2]
+        keys = client._test_idempotency_keys
+        assert len(keys) == 2
+        assert keys[0] == keys[1]
+        assert isinstance(keys[0], str) and len(keys[0]) == 48
+        assert sleeps and 0 < sleeps[0] <= 1
+
+    asyncio.run(scenario())
+
+
+def test_send_message_retries_transport_failure_with_same_idempotency_key(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": False, "status": 502, "error_code": "transport_error", "data": {}},
+            {"ok": True, "status": 200, "data": {}},
+        ])
+
+        result = await client.send_message("48213", "Respuesta de prueba")
+
+        assert result is True
+        assert len(calls) == 2
+        assert client._test_idempotency_keys[0] == client._test_idempotency_keys[1]
+
+    asyncio.run(scenario())
+
+
+def test_send_message_does_not_retry_non_rate_limited_client_errors(monkeypatch):
+    async def scenario():
+        client, calls = _client_with_responses([
+            {"ok": False, "status": 400, "error_code": "invalid_request", "data": {}},
+            {"ok": True, "status": 200, "data": {}},
+        ])
+
+        result = await client.send_message("48213", "Respuesta de prueba")
+
+        assert result is False
+        assert len(calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_anarchy_error_envelope_preserves_safe_status_code_and_field():
+    from stella.platform import _extract_error_metadata
+
+    metadata = _extract_error_metadata(
+        {
+            "anarchy:statuscode": 3212,
+            "anarchy:error": "invalid_content",
+            "anarchy:field": "content",
+            "anarchy:message": "Private response text is intentionally not logged",
+        },
+        {},
+    )
+
+    assert metadata == {
+        "error_code": "invalid_content",
+        "error_fields": ["content"],
+        "anarchy_status_code": 3212,
+    }
 
 
 def test_send_message_includes_valid_anarchy_buttons_and_returns_message_id(monkeypatch):
@@ -103,7 +194,7 @@ def test_edit_message_removes_buttons_using_documented_patch_route():
         client = object.__new__(AnarchyClient)
         calls = []
 
-        async def request(method, path, *, json_body=None):
+        async def request(method, path, *, json_body=None, idempotency_key=None):
             calls.append((method, path, json_body))
             return {"ok": True, "status": 200, "data": {}}
 
@@ -162,10 +253,10 @@ def test_rate_limit_cooldown_is_shared_with_following_messages(monkeypatch):
         monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
         client, calls = _client_with_responses([
             {"ok": False, "status": 429, "retry_after": "2", "data": {}}
-            for _ in range(4)
+            for _ in range(3)
         ])
         assert await client.send_message("room", "first") is False
-        assert len(calls) == 4
+        assert len(calls) == 3
         cooldown = client._message_backoff_until
         assert cooldown > 0
         # A second send must respect the server cooldown even after the first
@@ -174,7 +265,7 @@ def test_rate_limit_cooldown_is_shared_with_following_messages(monkeypatch):
         assert await client.send_message("room", "second") is True
         assert any(delay >= 1.9 for delay in sleeps)
 
-    async def async_success(method, path, *, json_body=None):
+    async def async_success(method, path, *, json_body=None, idempotency_key=None):
         return {"ok": True, "status": 200, "data": {}}
 
     asyncio.run(scenario())
@@ -200,7 +291,7 @@ def test_send_message_uses_only_documented_anarchy_body_fields(monkeypatch):
             "replyMessageId": "90210",
             "buttons": [{"id": "ok", "label": "OK"}],
         }
-        assert calls[0][1] == "/rooms/room/messages"
+        assert calls[0][1] == "/threads/room/messages"
 
     asyncio.run(scenario())
 
@@ -211,7 +302,7 @@ def test_get_message_uses_documented_anarchy_read_route(monkeypatch):
         client = AnarchyClient("https://api.anarchyapps.org/bot-api/v1", "test-token")
         calls = []
 
-        async def fake_request(method, path, *, json_body=None):
+        async def fake_request(method, path, *, json_body=None, idempotency_key=None):
             calls.append((method, path, json_body))
             return {
                 "ok": True,
@@ -242,7 +333,7 @@ def test_get_message_accepts_sender_user_and_member_author_envelopes():
         for field in ("sender", "user", "member"):
             client = AnarchyClient("https://api.anarchyapps.org/bot-api/v1", "test-token")
 
-            async def fake_request(method, path, *, json_body=None):
+            async def fake_request(method, path, *, json_body=None, idempotency_key=None):
                 return {
                     "ok": True,
                     "status": 200,
@@ -266,7 +357,7 @@ def test_get_message_unwraps_data_envelope_with_sender_metadata():
     async def scenario():
         client = AnarchyClient("https://api.anarchyapps.org/bot-api/v1", "test-token")
 
-        async def fake_request(method, path, *, json_body=None):
+        async def fake_request(method, path, *, json_body=None, idempotency_key=None):
             return {
                 "ok": True,
                 "status": 200,
@@ -553,9 +644,9 @@ def test_send_message_retries_invalid_reply_reference_without_reply_link(monkeyp
 
         assert result is True
         assert calls == [
-            ("POST", "/rooms/room/messages",
+            ("POST", "/threads/room/messages",
              {"content": "Mismo contenido", "replyMessageId": "90210"}),
-            ("POST", "/rooms/room/messages", {"content": "Mismo contenido"}),
+            ("POST", "/threads/room/messages", {"content": "Mismo contenido"}),
         ]
 
     asyncio.run(scenario())
@@ -592,7 +683,7 @@ def test_get_message_result_distinguishes_http_error_from_missing_author():
             {"ok": True, "status": 200, "data": {"message": {"account": {"uid": "account-author-uid"}}}},
         ]
 
-        async def fake_request(method, path, *, json_body=None):
+        async def fake_request(method, path, *, json_body=None, idempotency_key=None):
             return responses.pop(0)
 
         client.request = fake_request
@@ -708,7 +799,7 @@ def test_reply_lookup_diagnostics_correlate_read_request_without_private_ids(cap
             },
         ]
 
-        async def fake_request(method, path, *, json_body=None):
+        async def fake_request(method, path, *, json_body=None, idempotency_key=None):
             calls.append((method, path))
             return responses.pop(0)
 
@@ -764,12 +855,12 @@ def test_reply_lookup_diagnostics_correlate_read_request_without_private_ids(cap
 
 def test_client_rejects_unsafe_message_route_templates():
     for path in (
-        "https://api.example.test/rooms/{thread_id}/messages",
-        "//other-host/rooms/{thread_id}/messages",
-        "/rooms/messages",
-        "/rooms/{thread_id}/{extra}/messages",
-        "/rooms/{thread_id}/messages?redirect=1",
-        "/rooms/{thread_id}\n/messages",
+        "https://api.example.test/threads/{thread_id}/messages",
+        "//other-host/threads/{thread_id}/messages",
+        "/threads/messages",
+        "/threads/{thread_id}/{extra}/messages",
+        "/threads/{thread_id}/messages?redirect=1",
+        "/threads/{thread_id}\n/messages",
     ):
         try:
             AnarchyClient("https://api.example.test", "token", path)
@@ -788,12 +879,12 @@ def test_send_message_uses_configured_route_and_encodes_room_id(monkeypatch):
         client, calls = _client_with_responses([
             {"ok": True, "status": 200, "data": {}},
         ])
-        client.send_message_path = "/rooms/{thread_id}/messages"
+        client.send_message_path = "/threads/{thread_id}/messages"
 
         result = await client.send_message("room/with space", "Hola")
 
         assert result is True
-        assert calls[0][1] == "/rooms/room%2Fwith%20space/messages"
+        assert calls[0][1] == "/threads/room%2Fwith%20space/messages"
 
     asyncio.run(scenario())
 
@@ -810,7 +901,7 @@ def test_send_message_audit_uses_the_configured_endpoint_template(monkeypatch, c
         client, _calls = _client_with_responses([
             {"ok": True, "status": 200, "data": {}},
         ])
-        client.send_message_path = "/rooms/{thread_id}/messages"
+        client.send_message_path = "/threads/{thread_id}/messages"
         await client.send_message("room-1", "hola")
 
     with caplog.at_level(logging.INFO, logger="stella.audit"):
@@ -823,4 +914,4 @@ def test_send_message_audit_uses_the_configured_endpoint_template(monkeypatch, c
         and '"event":"chat.message.send_attempt"' in record.message
     ]
     assert len(records) == 1
-    assert records[0]["endpoint_template"] == "/rooms/{thread_id}/messages"
+    assert records[0]["endpoint_template"] == "/threads/{thread_id}/messages"
