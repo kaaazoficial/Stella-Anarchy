@@ -762,6 +762,23 @@ def test_reply_lookup_diagnostics_correlate_read_request_without_private_ids(cap
         assert private_value not in rendered
 
 
+def test_client_rejects_unsafe_message_route_templates():
+    for path in (
+        "https://api.example.test/rooms/{thread_id}/messages",
+        "//other-host/rooms/{thread_id}/messages",
+        "/rooms/messages",
+        "/rooms/{thread_id}/{extra}/messages",
+        "/rooms/{thread_id}/messages?redirect=1",
+        "/rooms/{thread_id}/messages\\n",
+    ):
+        try:
+            AnarchyClient("https://api.example.test", "token", path)
+        except ValueError:
+            continue
+        raise AssertionError(f"Unsafe message route was accepted: {path!r}")
+
+
+
 def test_send_message_uses_configured_route_and_encodes_room_id(monkeypatch):
     async def scenario():
         async def fake_sleep(_delay):
