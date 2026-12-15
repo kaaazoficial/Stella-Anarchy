@@ -7,8 +7,8 @@ ANARCHY_BOT_TOKEN="replace-with-bot-token"
 ANARCHY_BOT_ID="replace-with-bot-id"
 
 # Set only if Anarchy's webhook specification uses different header names or signing bytes.
-ANARCHY_SIGNATURE_HEADER="X-Anarchy-Signature"
-ANARCHY_TIMESTAMP_HEADER="X-Anarchy-Timestamp"
+ANARCHY_SIGNATURE_HEADER="X-Anarchy-Bot-Signature"
+ANARCHY_TIMESTAMP_HEADER="X-Anarchy-Bot-Timestamp"
 ANARCHY_SIGNATURE_FORMAT="timestamp-dot-body"
 
 ANARCHY_REPLY_MODE="direct"
