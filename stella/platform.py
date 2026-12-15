@@ -9,6 +9,7 @@ from email.utils import parsedate_to_datetime
 import re
 import time
 import unicodedata
+import uuid
 from collections import defaultdict, deque
 from typing import Any
 from urllib.parse import quote
@@ -23,7 +24,7 @@ log = logging.getLogger("stella.platform")
 
 # Keep a safety margin below Anarchy's 2,000-character message ceiling.
 MAX_MESSAGE_CHARS = 1900
-DEFAULT_SEND_MESSAGE_PATH = "/rooms/{thread_id}/messages"
+DEFAULT_SEND_MESSAGE_PATH = "/threads/{thread_id}/messages"
 
 _SAFE_API_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 _SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,80}$")
@@ -143,6 +144,10 @@ def _audit_send_attempt(
         outcome="accepted" if result.get("ok") else "rejected",
         http_status=result.get("status") if isinstance(result.get("status"), int) else None,
         api_code=api_code or None,
+        anarchy_status_code=(
+            result.get("anarchy_status_code")
+            if isinstance(result.get("anarchy_status_code"), int) else None
+        ),
         error_fields=error_fields,
         request_id=request_id or None,
         response_keys=_safe_response_keys(result.get("data")),
@@ -225,6 +230,9 @@ def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
         metadata["error_code"] = code
     if fields:
         metadata["error_fields"] = sorted(fields)[:8]
+    raw_status_code = data.get("anarchy:statuscode")
+    if isinstance(raw_status_code, int) and not isinstance(raw_status_code, bool):
+        metadata["anarchy_status_code"] = raw_status_code
     if request_id:
         metadata["request_id"] = request_id
     if rate_limit_rule:
@@ -298,7 +306,8 @@ class AnarchyClient:
         self._message_min_interval = 1.05
         self._message_thread_min_interval = 2.05
         self._message_last_sent_by_thread: dict[str, float] = {}
-        self._message_max_attempts = 4
+        # Anarchy documents at most three total attempts for transient send failures.
+        self._message_max_attempts = 3
         self._message_backoff_until = 0.0
         # IDs only; message text and conversation content are never retained.
         self._sent_message_ids: dict[str, deque[tuple[float, str]]] = defaultdict(deque)
@@ -704,8 +713,14 @@ class AnarchyClient:
         message_path = route_template.replace(
             "{thread_id}", quote(room_id, safe="")
         )
+        # One stable key per logical message block, reused on every retry.
+        # A caller-provided key also makes webhook redeliveries idempotent.
+        idempotency_root = str(idempotency_key or uuid.uuid4().hex)
 
         async def send_chunk(index: int, chunk: str) -> tuple[bool, str | None]:
+            chunk_idempotency_key = hashlib.sha256(
+                f"{idempotency_root}:{index + 1}".encode("utf-8", "replace")
+            ).hexdigest()[:48]
             chunk_reply_id = reply_id if index == 0 else None
             body: dict[str, Any] = {"content": chunk}
             if chunk_reply_id is not None:
@@ -753,11 +768,10 @@ class AnarchyClient:
                         key: stamp for key, stamp in room_sends.items()
                         if stamp >= cutoff
                     }
-                request_kwargs: dict[str, Any] = {"json_body": body}
-                if idempotency_key:
-                    request_kwargs["idempotency_key"] = hashlib.sha256(
-                        f"{idempotency_key}:{index + 1}".encode("utf-8", "replace")
-                    ).hexdigest()[:48]
+                request_kwargs: dict[str, Any] = {
+                    "json_body": body,
+                    "idempotency_key": chunk_idempotency_key,
+                }
                 result = await self.request(
                     "POST", message_path,
                     **request_kwargs,
@@ -789,11 +803,12 @@ class AnarchyClient:
                 ):
                     fallback_body = dict(body)
                     fallback_body.pop("replyMessageId", None)
-                    fallback_kwargs: dict[str, Any] = {"json_body": fallback_body}
-                    if idempotency_key:
-                        fallback_kwargs["idempotency_key"] = hashlib.sha256(
-                            f"{idempotency_key}:{index + 1}:without-reply-reference".encode("utf-8", "replace")
-                        ).hexdigest()[:48]
+                    fallback_kwargs: dict[str, Any] = {
+                        "json_body": fallback_body,
+                        "idempotency_key": hashlib.sha256(
+                            f"{idempotency_root}:{index + 1}:without-reply-reference".encode("utf-8", "replace")
+                        ).hexdigest()[:48],
+                    }
                     log.warning(
                         "Anarchy rejected a reply-linked message as invalid_content; "
                         "retrying the same content without replyMessageId."
@@ -881,17 +896,25 @@ class AnarchyClient:
                         )
                     return True, message_id
 
-                if int(result.get("status") or 0) != 429:
+                status = int(result.get("status") or 0)
+                error_code = str(result.get("error_code") or "").casefold()
+                retryable_failure = (
+                    status == 429
+                    or status in {500, 502, 503, 504}
+                    or error_code == "transport_error"
+                )
+                if not retryable_failure:
                     log.error(
                         "Anarchy rejected message block %s/%s (HTTP %s); "
-                        "api_code=%s api_fields=%s request_id=%s rate_limit_rule=%s. "
+                        "api_code=%s anarchy_statuscode=%s api_fields=%s "
+                        "request_id=%s rate_limit_rule=%s. "
                         "reply_ref=%s buttons=%s content_chars=%s. "
-                        "Remaining blocks were not sent; non-429 POSTs are not "
-                        "retried unless an idempotency key was supplied by the caller.",
+                        "The remaining blocks were not sent.",
                         index + 1,
                         len(chunks),
-                        result.get("status"),
-                        result.get("error_code", "-"),
+                        status,
+                        error_code or "-",
+                        result.get("anarchy_status_code", "-"),
                         ",".join(result.get("error_fields") or []) or "-",
                         result.get("request_id", "-"),
                         result.get("rate_limit_rule", "-"),
@@ -903,15 +926,22 @@ class AnarchyClient:
 
                 if attempt + 1 >= self._message_max_attempts:
                     log.error(
-                        "Anarchy rejected message block %s/%s after %s attempts "
-                        "(HTTP 429); remaining blocks were not sent.",
+                        "Anarchy could not accept message block %s/%s after %s "
+                        "attempts (HTTP %s, api_code=%s, anarchy_statuscode=%s); "
+                        "remaining blocks were not sent.",
                         index + 1,
                         len(chunks),
                         self._message_max_attempts,
+                        status,
+                        error_code or "-",
+                        result.get("anarchy_status_code", "-"),
                     )
                     return False, None
 
-                fallback = 2.0 * (2 ** attempt)
+                fallback = (
+                    2.0 * (2 ** attempt)
+                    if status == 429 else 0.5 * (2 ** attempt)
+                )
                 retry_delay = self._retry_after_seconds(
                     result.get("retry_after"), fallback
                 )
@@ -919,15 +949,29 @@ class AnarchyClient:
                     self._message_backoff_until,
                     time.monotonic() + retry_delay,
                 )
-                log.warning(
-                    "Anarchy message rate limit reached; retrying block %s/%s "
-                    "in %.2f seconds (attempt %s/%s).",
-                    index + 1,
-                    len(chunks),
-                    retry_delay,
-                    attempt + 1,
-                    self._message_max_attempts,
-                )
+                if status == 429:
+                    log.warning(
+                        "Anarchy message rate limit reached; retrying block %s/%s "
+                        "in %.2f seconds (attempt %s/%s).",
+                        index + 1,
+                        len(chunks),
+                        retry_delay,
+                        attempt + 1,
+                        self._message_max_attempts,
+                    )
+                else:
+                    log.warning(
+                        "Anarchy message delivery had a transient failure "
+                        "(HTTP %s, api_code=%s); retrying block %s/%s in %.2f "
+                        "seconds (attempt %s/%s) with the same idempotency key.",
+                        status,
+                        error_code or "-",
+                        index + 1,
+                        len(chunks),
+                        retry_delay,
+                        attempt + 1,
+                        self._message_max_attempts,
+                    )
                 await asyncio.sleep(retry_delay)
 
             return False, None
