@@ -794,7 +794,8 @@ class AnarchyClient:
                 # Anarchy can reject an otherwise valid message when its reply
                 # reference is stale or unsupported. A 400 is a definitive
                 # rejection, so retry the same content once without the optional
-                # reply link. Never retry ambiguous timeouts or server failures.
+                # reply link. Transient network/5xx failures are retried below with
+                # the same idempotency key, so uncertain outcomes cannot duplicate messages.
                 if (
                     not result.get("ok")
                     and int(result.get("status") or 0) == 400
@@ -900,7 +901,7 @@ class AnarchyClient:
                 error_code = str(result.get("error_code") or "").casefold()
                 retryable_failure = (
                     status == 429
-                    or status in {500, 502, 503, 504}
+                    or 500 <= status < 600
                     or error_code == "transport_error"
                 )
                 if not retryable_failure:
