@@ -62,7 +62,7 @@ log = logging.getLogger("stella")
 
 settings = Settings.from_env()
 store = Store(settings.database_path)
-platform = AnarchyClient(settings.api_base, settings.bot_token)
+platform = AnarchyClient(settings.api_base, settings.bot_token, settings.send_message_path)
 bot = StellaBot(settings, store, platform)
 
 MAX_WEBHOOK_BODY_BYTES = 1024 * 1024

@@ -66,6 +66,10 @@ class StellaSettings(BaseSettings):
     webhook_secret: str = Field(default="", validation_alias="ANARCHY_WEBHOOK_SECRET")
     community_bot_token: str = Field(default="", validation_alias="ANARCHY_COMMUNITY_BOT_TOKEN")
     api_base: str = Field(default="https://api.anarchyapps.org/bot-api/v1", validation_alias="ANARCHY_API_BASE")
+    send_message_path: str = Field(
+        default="/rooms/{thread_id}/messages",
+        validation_alias="ANARCHY_SEND_MESSAGE_PATH",
+    )
     version: str = Field(default="1.0.0", validation_alias="STELLA_VERSION")
 
     @property
@@ -83,6 +87,28 @@ class StellaSettings(BaseSettings):
         if len(prefix) > 3 or any(character.isspace() for character in prefix):
             raise ValueError("COMMAND_PREFIX debe tener 1-3 caracteres sin espacios.")
         return prefix
+
+    @field_validator("send_message_path", mode="before")
+    @classmethod
+    def normalize_send_message_path(cls, value: object) -> str:
+        path = str(value or "").strip() or "/rooms/{thread_id}/messages"
+        remainder = path.replace("{thread_id}", "")
+        if (
+            not path.startswith("/")
+            or path.startswith("//")
+            or path.count("{thread_id}") != 1
+            or "{" in remainder
+            or "}" in remainder
+            or "://" in path
+            or "?" in path
+            or "#" in path
+            or any(char in path for char in ("\r", "\n"))
+        ):
+            raise ValueError(
+                "ANARCHY_SEND_MESSAGE_PATH debe ser una ruta absoluta del API "
+                "e incluir exactamente un marcador {thread_id}."
+            )
+        return path
 
     @field_validator("tts_voice", mode="before")
     @classmethod

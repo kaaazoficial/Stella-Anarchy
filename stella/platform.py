@@ -23,6 +23,7 @@ log = logging.getLogger("stella.platform")
 
 # Keep a safety margin below Anarchy's 2,000-character message ceiling.
 MAX_MESSAGE_CHARS = 1900
+DEFAULT_SEND_MESSAGE_PATH = "/rooms/{thread_id}/messages"
 
 _SAFE_API_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 _SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,80}$")
@@ -89,6 +90,7 @@ def _audit_send_attempt(
     *,
     token: Any,
     room_id: str,
+    endpoint_template: str,
     body: dict[str, Any],
     result: dict[str, Any],
     attempt_number: int,
@@ -117,7 +119,7 @@ def _audit_send_attempt(
 
     audit_event(
         "chat.message.send_attempt",
-        endpoint_template="/threads/{thread_id}/messages",
+        endpoint_template=endpoint_template,
         thread_fingerprint=_diagnostic_fingerprint(room_id, token),
         payload_fingerprint=_diagnostic_fingerprint(canonical_body, token),
         payload_keys=sorted(str(key) for key in body.keys()),
@@ -265,9 +267,29 @@ def split_message_content(content: str, max_chars: int = MAX_MESSAGE_CHARS) -> l
 class AnarchyClient:
     """Small client for the documented Anarchy bot API."""
 
-    def __init__(self, api_base: str, token: str) -> None:
+    def __init__(
+        self,
+        api_base: str,
+        token: str,
+        send_message_path: str = DEFAULT_SEND_MESSAGE_PATH,
+    ) -> None:
         self.api_base = api_base.rstrip("/")
         self.token = token
+        route_template = str(send_message_path or DEFAULT_SEND_MESSAGE_PATH).strip()
+        remainder = route_template.replace("{thread_id}", "")
+        if (
+            not route_template.startswith("/")
+            or route_template.startswith("//")
+            or route_template.count("{thread_id}") != 1
+            or "{" in remainder
+            or "}" in remainder
+            or "://" in route_template
+            or "?" in route_template
+            or "#" in route_template
+            or any(char in route_template for char in ("\r", "\n"))
+        ):
+            raise ValueError("send_message_path must be an absolute API route with one {thread_id} placeholder")
+        self.send_message_path = route_template
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(15.0))
         # Anarchy limits message creation per bot. Serialize sends and keep
         # enough distance between requests so multi-page replies are delivered.
@@ -678,6 +700,11 @@ class AnarchyClient:
         else:
             normalized_buttons = None
 
+        route_template = getattr(self, "send_message_path", DEFAULT_SEND_MESSAGE_PATH)
+        message_path = route_template.replace(
+            "{thread_id}", quote(room_id, safe="")
+        )
+
         async def send_chunk(index: int, chunk: str) -> tuple[bool, str | None]:
             chunk_reply_id = reply_id if index == 0 else None
             body: dict[str, Any] = {"content": chunk}
@@ -732,12 +759,13 @@ class AnarchyClient:
                         f"{idempotency_key}:{index + 1}".encode("utf-8", "replace")
                     ).hexdigest()[:48]
                 result = await self.request(
-                    "POST", f"/threads/{quote(room_id, safe='')}/messages",
+                    "POST", message_path,
                     **request_kwargs,
                 )
                 _audit_send_attempt(
                     token=getattr(self, "token", ""),
                     room_id=room_id,
+                    endpoint_template=route_template,
                     body=body,
                     result=result,
                     attempt_number=attempt + 1,
@@ -771,12 +799,13 @@ class AnarchyClient:
                         "retrying the same content without replyMessageId."
                     )
                     fallback_result = await self.request(
-                        "POST", f"/threads/{quote(room_id, safe='')}/messages",
+                        "POST", message_path,
                         **fallback_kwargs,
                     )
                     _audit_send_attempt(
                         token=getattr(self, "token", ""),
                         room_id=room_id,
+                        endpoint_template=route_template,
                         body=fallback_body,
                         result=fallback_result,
                         attempt_number=attempt + 1,
