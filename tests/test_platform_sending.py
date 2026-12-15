@@ -200,6 +200,7 @@ def test_send_message_uses_only_documented_anarchy_body_fields(monkeypatch):
             "replyMessageId": "90210",
             "buttons": [{"id": "ok", "label": "OK"}],
         }
+        assert calls[0][1] == "/rooms/room/messages"
 
     asyncio.run(scenario())
 
@@ -552,9 +553,9 @@ def test_send_message_retries_invalid_reply_reference_without_reply_link(monkeyp
 
         assert result is True
         assert calls == [
-            ("POST", "/threads/room/messages",
+            ("POST", "/rooms/room/messages",
              {"content": "Mismo contenido", "replyMessageId": "90210"}),
-            ("POST", "/threads/room/messages", {"content": "Mismo contenido"}),
+            ("POST", "/rooms/room/messages", {"content": "Mismo contenido"}),
         ]
 
     asyncio.run(scenario())
@@ -759,3 +760,50 @@ def test_reply_lookup_diagnostics_correlate_read_request_without_private_ids(cap
         "private-test-token",
     ):
         assert private_value not in rendered
+
+
+def test_send_message_uses_configured_route_and_encodes_room_id(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": True, "status": 200, "data": {}},
+        ])
+        client.send_message_path = "/rooms/{thread_id}/messages"
+
+        result = await client.send_message("room/with space", "Hola")
+
+        assert result is True
+        assert calls[0][1] == "/rooms/room%2Fwith%20space/messages"
+
+    asyncio.run(scenario())
+
+
+def test_send_message_audit_uses_the_configured_endpoint_template(monkeypatch, caplog):
+    import json
+    import logging
+
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, _calls = _client_with_responses([
+            {"ok": True, "status": 200, "data": {}},
+        ])
+        client.send_message_path = "/rooms/{thread_id}/messages"
+        await client.send_message("room-1", "hola")
+
+    with caplog.at_level(logging.INFO, logger="stella.audit"):
+        asyncio.run(scenario())
+
+    records = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "stella.audit"
+        and '"event":"chat.message.send_attempt"' in record.message
+    ]
+    assert len(records) == 1
+    assert records[0]["endpoint_template"] == "/rooms/{thread_id}/messages"
