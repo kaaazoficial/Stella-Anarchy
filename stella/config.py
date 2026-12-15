@@ -102,8 +102,7 @@ class StellaSettings(BaseSettings):
             or "://" in path
             or "?" in path
             or "#" in path
-            or "\\r" in path
-            or "\\n" in path
+            or any(char in path for char in ("\r", "\n"))
         ):
             raise ValueError(
                 "ANARCHY_SEND_MESSAGE_PATH debe ser una ruta absoluta del API "
