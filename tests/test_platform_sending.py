@@ -142,6 +142,32 @@ def test_send_message_retries_five_transient_server_failures_with_one_idempotenc
     asyncio.run(scenario())
 
 
+
+def test_send_message_applies_global_cooldown_after_exhausted_server_errors(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {
+                "ok": False,
+                "status": 500,
+                "error_code": "internal",
+                "anarchy_status_code": 500,
+                "data": {},
+            }
+            for _ in range(5)
+        ])
+
+        assert await client.send_message("48213", "No perder la respuesta") is False
+        assert len(calls) == 5
+        assert len(set(client._test_idempotency_keys)) == 1
+        assert client._message_backoff_until > __import__("time").monotonic()
+
+    asyncio.run(scenario())
+
+
 def test_send_message_keeps_rate_limit_retry_budget_at_three(monkeypatch):
     async def scenario():
         async def fake_sleep(_delay):
