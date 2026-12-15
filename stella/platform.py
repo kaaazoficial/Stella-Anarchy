@@ -29,6 +29,8 @@ DEFAULT_SEND_MESSAGE_PATH = "/threads/{thread_id}/messages"
 _SAFE_API_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 _SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,80}$")
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
+_SAFE_API_TIMESTAMP = re.compile(r"^[0-9T:Z.+-]{10,40}$")
+_SAFE_API_DURATION = re.compile(r"^[0-9]{1,12}(?:\.[0-9]{1,6})?$")
 
 
 def _diagnostic_fingerprint(value: Any, secret: Any) -> str | None:
@@ -114,6 +116,12 @@ def _audit_send_attempt(
     request_id = str(result.get("request_id") or "").strip()
     if not _SAFE_REQUEST_ID.fullmatch(request_id):
         request_id = ""
+    anarchy_timestamp = str(result.get("anarchy_timestamp") or "").strip()
+    if not _SAFE_API_TIMESTAMP.fullmatch(anarchy_timestamp):
+        anarchy_timestamp = ""
+    anarchy_duration = str(result.get("anarchy_duration") or "").strip()
+    if not _SAFE_API_DURATION.fullmatch(anarchy_duration):
+        anarchy_duration = ""
     api_code = str(result.get("error_code") or "").strip()
     if not _SAFE_API_CODE.fullmatch(api_code):
         api_code = ""
@@ -150,6 +158,8 @@ def _audit_send_attempt(
         ),
         error_fields=error_fields,
         request_id=request_id or None,
+        anarchy_timestamp=anarchy_timestamp or None,
+        anarchy_duration=anarchy_duration or None,
         response_keys=_safe_response_keys(result.get("data")),
     )
 
@@ -233,6 +243,15 @@ def _extract_error_metadata(data: Any, headers: Any) -> dict[str, Any]:
     raw_status_code = data.get("anarchy:statuscode")
     if isinstance(raw_status_code, int) and not isinstance(raw_status_code, bool):
         metadata["anarchy_status_code"] = raw_status_code
+
+    # These provider-generated fields are safe, useful correlation data. Keep
+    # them strictly typed/validated; never log the free-form anarchy:message.
+    raw_timestamp = str(data.get("anarchy:timestamp") or "").strip()
+    if _SAFE_API_TIMESTAMP.fullmatch(raw_timestamp):
+        metadata["anarchy_timestamp"] = raw_timestamp
+    raw_duration = str(data.get("anarchy:duration") or "").strip()
+    if _SAFE_API_DURATION.fullmatch(raw_duration):
+        metadata["anarchy_duration"] = raw_duration
     if request_id:
         metadata["request_id"] = request_id
     if rate_limit_rule:
@@ -306,8 +325,12 @@ class AnarchyClient:
         self._message_min_interval = 1.05
         self._message_thread_min_interval = 2.05
         self._message_last_sent_by_thread: dict[str, float] = {}
-        # Anarchy documents at most three total attempts for transient send failures.
-        self._message_max_attempts = 3
+        # 5xx/transport errors can be short-lived server incidents. Retry for
+        # longer with exponential backoff; keep 429 to three attempts and obey
+        # Retry-After so we do not amplify rate limiting.
+        self._message_max_attempts = 5
+        self._message_rate_limit_attempts = 3
+        self._message_failure_cooldown = 10.0
         self._message_backoff_until = 0.0
         # IDs only; message text and conversation content are never retained.
         self._sent_message_ids: dict[str, deque[tuple[float, str]]] = defaultdict(deque)
@@ -925,23 +948,42 @@ class AnarchyClient:
                     )
                     return False, None
 
-                if attempt + 1 >= self._message_max_attempts:
+                max_attempts = (
+                    int(getattr(self, "_message_rate_limit_attempts", 3))
+                    if status == 429
+                    else int(getattr(self, "_message_max_attempts", 5))
+                )
+                if attempt + 1 >= max_attempts:
+                    if status >= 500 or error_code == "transport_error":
+                        # Back off subsequent messages too; a transient outage
+                        # should not turn each incoming event into another burst.
+                        failure_cooldown = max(
+                            1.0, float(getattr(self, "_message_failure_cooldown", 10.0))
+                        )
+                        self._message_backoff_until = max(
+                            float(getattr(self, "_message_backoff_until", 0.0)),
+                            time.monotonic() + failure_cooldown,
+                        )
                     log.error(
                         "Anarchy could not accept message block %s/%s after %s "
-                        "attempts (HTTP %s, api_code=%s, anarchy_statuscode=%s); "
+                        "attempts (HTTP %s, api_code=%s, anarchy_statuscode=%s, "
+                        "request_id=%s, anarchy_timestamp=%s, anarchy_duration=%s); "
                         "remaining blocks were not sent.",
                         index + 1,
                         len(chunks),
-                        self._message_max_attempts,
+                        max_attempts,
                         status,
                         error_code or "-",
                         result.get("anarchy_status_code", "-"),
+                        result.get("request_id", "-"),
+                        result.get("anarchy_timestamp", "-"),
+                        result.get("anarchy_duration", "-"),
                     )
                     return False, None
 
                 fallback = (
                     2.0 * (2 ** attempt)
-                    if status == 429 else 0.5 * (2 ** attempt)
+                    if status == 429 else 1.0 * (2 ** attempt)
                 )
                 retry_delay = self._retry_after_seconds(
                     result.get("retry_after"), fallback
