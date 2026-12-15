@@ -769,7 +769,7 @@ def test_client_rejects_unsafe_message_route_templates():
         "/rooms/messages",
         "/rooms/{thread_id}/{extra}/messages",
         "/rooms/{thread_id}/messages?redirect=1",
-        "/rooms/{thread_id}/messages\\n",
+        "/rooms/{thread_id}/messages\n",
     ):
         try:
             AnarchyClient("https://api.example.test", "token", path)
