@@ -286,8 +286,7 @@ class AnarchyClient:
             or "://" in route_template
             or "?" in route_template
             or "#" in route_template
-            or "\\r" in route_template
-            or "\\n" in route_template
+            or any(char in route_template for char in ("\r", "\n"))
         ):
             raise ValueError("send_message_path must be an absolute API route with one {thread_id} placeholder")
         self.send_message_path = route_template
