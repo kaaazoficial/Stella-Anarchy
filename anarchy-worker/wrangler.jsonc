@@ -13,6 +13,5 @@
     "ANARCHY_TIMESTAMP_HEADER": "X-Anarchy-Timestamp",
     "ANARCHY_SIGNATURE_FORMAT": "timestamp-dot-body",
     "ANARCHY_AUTH_SCHEME": "Bot",
-    "ANARCHY_SEND_MESSAGE_PATH": "/rooms/{thread_id}/messages"
   }
 }
