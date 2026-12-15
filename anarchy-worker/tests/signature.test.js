@@ -5,7 +5,7 @@ import { verifyWebhook } from "../src/signature.js";
 
 function signedRequest(body, secret, timestamp = String(Math.floor(Date.now() / 1000))) {
   const signature = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
-  return new Request("https://worker.example/webhook", { method: "POST", headers: { "X-Anarchy-Timestamp": timestamp, "X-Anarchy-Signature": signature }, body });
+  return new Request("https://worker.example/webhook", { method: "POST", headers: { "X-Anarchy-Bot-Timestamp": timestamp, "X-Anarchy-Bot-Signature": `v1=${signature}` }, body });
 }
 
 test("accepts a valid timestamped HMAC-SHA256 signature", async () => {
@@ -27,6 +27,6 @@ test("rejects a stale timestamp", async () => {
 test("supports raw-body signatures when explicitly configured", async () => {
   const body = '{"type":"ping"}';
   const signature = createHmac("sha256", "secret").update(body).digest("hex");
-  const request = new Request("https://worker.example/webhook", { method: "POST", headers: { "X-Anarchy-Signature": signature }, body });
+  const request = new Request("https://worker.example/webhook", { method: "POST", headers: { "X-Anarchy-Bot-Signature": `v1=${signature}` }, body });
   assert.equal(await verifyWebhook(request, body, { ANARCHY_WEBHOOK_SECRET: "secret", ANARCHY_SIGNATURE_FORMAT: "body" }), true);
 });
