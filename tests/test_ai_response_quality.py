@@ -278,7 +278,8 @@ def test_playful_response_uses_ai_provider_router_and_recent_context(monkeypatch
     assert len(request_calls) == 1
     instructions, messages, actual_request_func, kwargs = request_calls[0]
     assert actual_request_func is request_func
-    assert "al menos una grosería" in instructions
+    assert "no estás obligada a devolver insultos ni groserías" in instructions
+    assert "al menos una grosería" not in instructions
     assert "no uses insultos discriminatorios" in instructions.casefold()
     assert "no atribuyas género" in instructions.casefold()
     assert any("Tu último chiste fue malísimo." in item["content"] for item in messages)
