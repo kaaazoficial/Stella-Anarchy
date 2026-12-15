@@ -8,7 +8,11 @@ def _client_with_responses(responses):
     client._message_send_lock = asyncio.Lock()
     client._last_message_send_at = 0.0
     client._message_min_interval = 1.0
-    client._message_max_attempts = 3
+    client._message_max_attempts = 5
+    client._message_rate_limit_attempts = 3
+    client._message_failure_cooldown = 10.0
+    client._message_thread_min_interval = 2.05
+    client._message_last_sent_by_thread = {}
     client._message_backoff_until = 0.0
     calls = []
     idempotency_keys = []
@@ -102,6 +106,85 @@ def test_send_message_retries_transient_server_failure_with_same_idempotency_key
     asyncio.run(scenario())
 
 
+
+def test_send_message_retries_five_transient_server_failures_with_one_idempotency_key(monkeypatch):
+    async def scenario():
+        sleeps = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        failures = [
+            {
+                "ok": False,
+                "status": 500,
+                "error_code": "internal",
+                "anarchy_status_code": 500,
+                "anarchy_timestamp": "2026-12-15T22:44:15.929Z",
+                "anarchy_duration": "4",
+                "data": {},
+            }
+            for _ in range(4)
+        ]
+        client, calls = _client_with_responses(
+            failures + [{"ok": True, "status": 200, "data": {}}]
+        )
+
+        assert await client.send_message("48213", "Respuesta recuperada") is True
+        assert len(calls) == 5
+        assert len(client._test_idempotency_keys) == 5
+        assert len(set(client._test_idempotency_keys)) == 1
+        assert all(call[2] == {"content": "Respuesta recuperada"} for call in calls)
+        assert any(delay >= 4.0 for delay in sleeps)
+        assert any(delay >= 8.0 for delay in sleeps)
+
+    asyncio.run(scenario())
+
+
+
+def test_send_message_applies_global_cooldown_after_exhausted_server_errors(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {
+                "ok": False,
+                "status": 500,
+                "error_code": "internal",
+                "anarchy_status_code": 500,
+                "data": {},
+            }
+            for _ in range(5)
+        ])
+
+        assert await client.send_message("48213", "No perder la respuesta") is False
+        assert len(calls) == 5
+        assert len(set(client._test_idempotency_keys)) == 1
+        assert client._message_backoff_until > __import__("time").monotonic()
+
+    asyncio.run(scenario())
+
+
+def test_send_message_keeps_rate_limit_retry_budget_at_three(monkeypatch):
+    async def scenario():
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        client, calls = _client_with_responses([
+            {"ok": False, "status": 429, "retry_after": None, "data": {}}
+            for _ in range(5)
+        ])
+
+        assert await client.send_message("48213", "Rate limited") is False
+        assert len(calls) == 3
+
+    asyncio.run(scenario())
+
+
 def test_send_message_retries_transport_failure_with_same_idempotency_key(monkeypatch):
     async def scenario():
         async def fake_sleep(_delay):
@@ -154,6 +237,29 @@ def test_anarchy_error_envelope_preserves_safe_status_code_and_field():
         "error_code": "invalid_content",
         "error_fields": ["content"],
         "anarchy_status_code": 3212,
+    }
+
+
+
+def test_anarchy_error_metadata_preserves_provider_timestamp_and_duration():
+    from stella.platform import _extract_error_metadata
+
+    metadata = _extract_error_metadata(
+        {
+            "anarchy:statuscode": 500,
+            "anarchy:error": "internal",
+            "anarchy:timestamp": "2026-12-15T22:44:15.929Z",
+            "anarchy:duration": "4",
+            "anarchy:message": "Free-form provider text is never persisted",
+        },
+        {},
+    )
+
+    assert metadata == {
+        "error_code": "internal",
+        "anarchy_status_code": 500,
+        "anarchy_timestamp": "2026-12-15T22:44:15.929Z",
+        "anarchy_duration": "4",
     }
 
 
