@@ -18,5 +18,5 @@ selectolax>=1.0.2,<2.0.0
 trafilatura>=2.4.0,<3.0.0
 pyspellchecker>=0.9.1,<1.0.0
 rapidfuzz>=3.14.7,<4.0.0
-prometheus-client>=0.26.0,<1.0.0
+prometheus-client>=0.27.0,<1.0.0
 Pillow>=13.0.0,<14.0.0
