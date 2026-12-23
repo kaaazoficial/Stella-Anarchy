@@ -1130,7 +1130,7 @@ class StellaAICore:
     # Routine chat should not spend the old fixed 8 seconds on every unavailable
     # provider. Longer, complex answers receive a larger budget automatically.
     provider_default_request_timeout = {
-        "Cloudflare Workers AI": 4.0,
+        "Cloudflare Workers AI": 10.0,  # allow normal Workers AI generation latency
         "Google Gemini": 4.5,
         "Groq": 5.5,
         "Z.AI": 5.5,

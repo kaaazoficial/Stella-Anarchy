@@ -97,6 +97,8 @@ def test_cloudflare_gateway_uses_bearer_secret_and_chat_completion_shape(monkeyp
     assert captured["json"]["messages"][0]["content"].startswith("Instrucciones de Stella")
     assert "objeto JSON válido" in captured["json"]["messages"][0]["content"]
     assert captured["json"]["max_completion_tokens"] == 256
+    # The former 4 s client timeout cut off valid Workers AI generations.
+    assert captured["timeout"] == 10.0
     assert captured["json"]["response_format"] == {"type": "json_object"}
     # The system prompt plus 23 history turns fit the gateway's 24-message cap.
     assert len(captured["json"]["messages"]) == 24
@@ -216,3 +218,11 @@ def test_direct_provider_probe_rejects_unknown_provider():
             raise AssertionError("An unknown provider must not silently test another provider.")
 
     asyncio.run(scenario())
+
+
+
+def test_cloudflare_timeout_scales_for_longer_generations():
+    assert StellaAICore._request_timeout_seconds("Cloudflare Workers AI", 256) == 10.0
+    assert StellaAICore._request_timeout_seconds("Cloudflare Workers AI", 1200) == 12.0
+    # Other providers retain their existing latency budgets.
+    assert StellaAICore._request_timeout_seconds("Google Gemini", 256) == 4.5
