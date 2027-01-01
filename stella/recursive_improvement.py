@@ -118,10 +118,16 @@ def _default_state() -> dict[str, Any]:
 class RecursiveImprovement:
     """Aggregate feedback, propose bounded improvements, and require owner approval."""
 
-    def __init__(self, store: Any | None = None) -> None:
+    def __init__(self, store: Any | None = None, *, restore: bool = True) -> None:
         self.store = store
         self._feedback_cooldowns: OrderedDict[str, float] = OrderedDict()
         self._last_persist = 0.0
+        self.state = _default_state()
+        if restore:
+            self._restore()
+
+    def restore(self) -> None:
+        """Load durable state after the host has initialized the local store."""
         self.state = _default_state()
         self._restore()
 
