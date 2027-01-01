@@ -165,3 +165,16 @@ def test_state_survives_restart_without_raw_feedback_or_private_identity():
     assert "private-account-uid" not in raw
     assert "another-account-uid" not in raw
     assert "mensaje original" not in raw
+
+def test_restore_can_be_deferred_until_local_store_initialization():
+    store = FakeStore()
+    original = RecursiveImprovement(store)
+    original.submit_feedback("incorrecta", "member-a", now=100.0)
+    original.submit_feedback("incorrecta", "member-b", now=100.0)
+
+    restored = RecursiveImprovement(store, restore=False)
+    assert restored.latest_proposals(1) == []
+
+    restored.restore()
+    assert restored.latest_proposals(1)[0]["rule_id"] == "verify_accuracy"
+
