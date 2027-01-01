@@ -26,6 +26,7 @@ from stella.storage import Store
 from stella.economy_memory import QdrantEconomyMemory
 from stella.metrics import render_prometheus_metrics
 from stella.storage_manager import verify_sqlite_database
+from stella.self_improvement import RecursiveImprovementMonitor
 
 class _LocalTimeFormatter(logging.Formatter):
     """Format Render log timestamps in the configured local timezone."""
@@ -146,6 +147,61 @@ async def _economy_restore_loop(economy_memory: QdrantEconomyMemory) -> None:
             )
 
 
+async def _recursive_improvement_loop() -> None:
+    """Continuously evaluate aggregate health and log bounded improvement findings."""
+    enabled = os.getenv("STELLA_SELF_IMPROVEMENT_ENABLED", "true").strip().casefold()
+    if enabled not in {"1", "true", "yes", "on"}:
+        log.info("Recursive improvement monitor is disabled by configuration.")
+        return
+    try:
+        interval = int(os.getenv("STELLA_SELF_IMPROVEMENT_INTERVAL_SECONDS", "900"))
+    except (TypeError, ValueError, OverflowError):
+        interval = 900
+    interval = max(300, min(3600, interval))
+    monitor = RecursiveImprovementMonitor(max_findings=20)
+    log.info("Recursive improvement monitor started; interval=%s seconds.", interval)
+    while True:
+        try:
+            economy = getattr(store, "economy_memory", None)
+            vector = getattr(bot, "vector_memory", None)
+            archive = getattr(bot, "room_archive", None)
+
+            def component_ready(component: Any, *, fallback: bool = False) -> bool:
+                if component is None:
+                    return fallback
+                ready = getattr(component, "ready", None)
+                if isinstance(ready, bool):
+                    return ready
+                status = str(getattr(component, "status", "") or "").casefold()
+                if not status:
+                    return fallback
+                return not any(word in status for word in ("desconect", "unavailable", "error", "fallido"))
+
+            components = {
+                "economy_storage_ready": component_ready(economy),
+                "vector_memory_ready": component_ready(vector, fallback=False),
+                "room_archive_ready": component_ready(archive, fallback=False),
+                "room_archive_write_failures": getattr(archive, "write_failures", 0),
+            }
+            findings = monitor.evaluate(METRICS, components)
+            for finding in findings:
+                log.info(
+                    "Recursive improvement cycle=%s state=%s severity=%s key=%s consecutive=%s summary=%s recommendation=%s",
+                    monitor.cycle,
+                    finding["state"],
+                    finding["severity"],
+                    finding["key"],
+                    finding["consecutive_cycles"],
+                    finding["summary"],
+                    finding["recommendation"],
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Recursive improvement cycle failed (%s).", type(exc).__name__)
+        await asyncio.sleep(interval)
+
+
 def _webhook_shutdown_drain_timeout_seconds() -> float:
     """Return a safe, bounded grace period for accepted webhook work."""
     try:
@@ -226,6 +282,10 @@ async def lifespan(_: FastAPI):
         _economy_restore_loop(economy_memory),
         name="stella-economy-recovery",
     )
+    self_improvement_task = asyncio.create_task(
+        _recursive_improvement_loop(),
+        name="stella-recursive-improvement",
+    )
     archive = getattr(bot, "room_archive", None)
     start_archive_worker = getattr(archive, "start_worker", None)
     if callable(start_archive_worker):
@@ -238,10 +298,12 @@ async def lifespan(_: FastAPI):
     finally:
         maintenance_task.cancel()
         economy_recovery_task.cancel()
+        self_improvement_task.cancel()
         try:
             await asyncio.gather(
                 maintenance_task,
                 economy_recovery_task,
+                self_improvement_task,
                 return_exceptions=True,
             )
             # Do not discard events that already received a 2xx webhook ACK.
