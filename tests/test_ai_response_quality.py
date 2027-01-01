@@ -741,3 +741,18 @@ def test_ai_probe_command_uses_the_active_ai_core_client_not_legacy_client():
     assert bot.ai_core.calls == [("cloudflare", bot.services.ai_request, "admin-1")]
     assert replies[0].startswith("Prueba directa superada: Cloudflare Workers AI")
     assert "Core provider status" in replies[0]
+
+def test_recursive_improvement_guidance_is_bounded_and_complementary():
+    from stella.ai_core import StellaAICore
+
+    core = StellaAICore()
+    assert core._append_recursive_improvement_guidance("base", "") == "base"
+
+    result = core._append_recursive_improvement_guidance("base", "Pauta aprobada")
+    assert "base" in result
+    assert "Pauta aprobada" in result
+    assert "nunca anulan la seguridad" in result
+
+    long_result = core._append_recursive_improvement_guidance("base", "x" * 5000)
+    assert len(long_result) < 1200
+
