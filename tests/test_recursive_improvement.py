@@ -99,11 +99,13 @@ def test_pausing_stops_feedback_learning_and_hides_active_rules():
 
 def test_active_guidance_is_bounded_to_two_allowlisted_rules():
     engine = RecursiveImprovement(FakeStore())
+    results = []
     for kind, offset in (("incorrecta", 0), ("incompleta", 100), ("larga", 200)):
         engine.submit_feedback(kind, f"account-{offset}-a", now=100.0 + offset)
         engine.submit_feedback(kind, f"account-{offset}-b", now=100.0 + offset)
         candidate = engine.latest_proposals(1)[0]
-        assert engine.approve(candidate["id"]) == "approved"
+        results.append(engine.approve(candidate["id"]))
+    assert results == ["approved", "approved", "limit"]
     assert len(engine.state["active_rule_ids"]) == 2
 
 
