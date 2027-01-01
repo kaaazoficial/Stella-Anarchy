@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import httpx
 
 from stella.room_archive import RoomArchive, _safe_text
@@ -127,13 +128,19 @@ def _archive(monkeypatch):
     return archive, fake
 
 
+
+def _event_time(base: datetime | None = None, offset_seconds: float = 0.0) -> str:
+    reference = base or datetime.now(timezone.utc)
+    return (reference + timedelta(seconds=offset_seconds)).isoformat().replace("+00:00", "Z")
+
+
 def test_archive_persists_complete_event_and_snapshot_without_expiry(monkeypatch):
     async def scenario():
         archive, fake = _archive(monkeypatch)
         saved = await archive.record_event(
             "room-191",
             "chat.message.in",
-            event_time="2026-11-26T18:00:00Z",
+            event_time=_event_time(),
             source_event_id="event-001",
             actor_uid="member-uid",
             actor_name="Miembro",
@@ -180,7 +187,7 @@ def test_archive_persists_complete_event_and_snapshot_without_expiry(monkeypatch
 def test_incoming_webhook_echo_and_outgoing_send_share_one_message_record(monkeypatch):
     async def scenario():
         archive, fake = _archive(monkeypatch)
-        when = "2026-11-26T18:00:00Z"
+        when = _event_time()
         first = await archive.record_event(
             "room-191", "chat.message.out", event_time=when,
             message_id="message-55", content="Respuesta de Stella",
@@ -204,19 +211,20 @@ def test_incoming_webhook_echo_and_outgoing_send_share_one_message_record(monkey
 def test_archive_is_scoped_and_read_in_chronological_order(monkeypatch):
     async def scenario():
         archive, fake = _archive(monkeypatch)
+        base = datetime.now(timezone.utc)
         await archive.record_event(
             "room-1", "chat.message.in",
-            event_time="2026-11-26T10:00:00Z",
+            event_time=_event_time(base, 0),
             source_event_id="a", content="Primero",
         )
         await archive.record_event(
             "room-1", "chat.message.edited",
-            event_time="2026-11-26T10:01:00Z",
+            event_time=_event_time(base, 60),
             source_event_id="b", content="Primero editado",
         )
         await archive.record_event(
             "room-2", "chat.message.in",
-            event_time="2026-11-26T09:00:00Z",
+            event_time=_event_time(base, -60),
             source_event_id="c", content="Otra sala",
         )
 
@@ -301,20 +309,21 @@ def test_archive_redacts_credentials_but_keeps_ordinary_conversation():
 def test_archive_search_filters_by_content_user_and_timestamp(monkeypatch):
     async def scenario():
         archive, fake = _archive(monkeypatch)
+        base = datetime.now(timezone.utc)
         await archive.record_event(
             "room-1", "chat.message.in",
-            event_time="2026-11-26T10:00:00Z",
+            event_time=_event_time(base, 60),
             actor_uid="uid-a", actor_name="Aurora",
             message_id="m-1", content="La comunidad necesita reglas claras",
         )
         await archive.record_event(
             "room-1", "chat.message.in",
-            event_time="2026-11-26T11:00:00Z",
+            event_time=_event_time(base, 120),
             actor_uid="uid-b", actor_name="Bruma",
             message_id="m-2", content="Hablemos de música",
         )
-        start = 1795680000000
-        end = 1795687200000
+        start = int(base.timestamp() * 1000)
+        end = int((base + timedelta(hours=1)).timestamp() * 1000)
         found = await archive.search_room_events(
             "room-1", "reglas", actor_name="Aurora",
             start_ms=start, end_ms=end, limit=10,
@@ -350,10 +359,11 @@ def test_archive_retention_deletes_expired_points(monkeypatch, tmp_path):
 
     async def scenario():
         archive, _fake = _archive(monkeypatch)
+        base = datetime.now(timezone.utc)
         for index in range(4):
             await archive.record_event(
                 "room-1", "chat.message.in",
-                event_time=f"2026-11-26T10:0{index}:00Z",
+                event_time=_event_time(base, index * 60),
                 source_event_id=f"event-{index}",
                 message_id=f"message-{index}", content=f"Mensaje {index}",
             )
@@ -372,19 +382,20 @@ def test_archive_retention_deletes_expired_points(monkeypatch, tmp_path):
 def test_recent_room_context_and_integrity_report(monkeypatch):
     async def scenario():
         archive, _fake = _archive(monkeypatch)
+        base = datetime.now(timezone.utc)
         await archive.record_event(
             "room-1", "chat.message.in",
-            event_time="2026-11-26T10:00:00Z",
+            event_time=_event_time(base, 0),
             message_id="message-1", content="Hola",
         )
         await archive.record_event(
             "room-1", "room.join",
-            event_time="2026-11-26T10:01:00Z",
+            event_time=_event_time(base, 60),
             source_event_id="join-1", content=None,
         )
         await archive.record_event(
             "room-1", "chat.message.edited",
-            event_time="2026-11-26T10:02:00Z",
+            event_time=_event_time(base, 120),
             source_event_id="edit-1", message_id="message-1",
             content="Hola, actualización",
         )
