@@ -20,11 +20,11 @@ def snapshot():
 def ask(prompt):
     key=os.getenv("GEMINI_API_KEY","").strip()
     if not key: raise RuntimeError("Falta el secreto GEMINI_API_KEY en GitHub Actions.")
-    url=f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent?key={key}"
+    url=f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
     payload={"contents":[{"role":"user","parts":[{"text":prompt}]}],
       "generationConfig":{"temperature":0.15,"responseMimeType":"application/json","maxOutputTokens":12000}}
     req=urllib.request.Request(url,data=json.dumps(payload).encode(),
-      headers={"Content-Type":"application/json"},method="POST")
+      headers={"Content-Type":"application/json","x-goog-api-key":key},method="POST")
     try:
         with urllib.request.urlopen(req,timeout=90) as response: data=json.loads(response.read())
     except urllib.error.HTTPError as exc:
