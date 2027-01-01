@@ -100,7 +100,7 @@ def _default_state() -> dict[str, Any]:
         "enabled": True,
         "metrics": {
             "turns": 0, "successes": 0, "provider_failures": 0,
-            "empty_responses": 0, "fallback_responses": 0,
+            "empty_responses": 0, "fallback_responses": 0, "actions": 0,
             "latency_ms_total": 0,
         },
         "feedback_totals": {kind: 0 for kind in FEEDBACK_TYPES},
@@ -255,8 +255,10 @@ class RecursiveImprovement:
         self.state["window"]["turns"] = min(
             1_000_000_000, self.state["window"]["turns"] + 1
         )
-        if outcome_key in {"success", "action"}:
+        if outcome_key == "success":
             metrics["successes"] = min(1_000_000_000, metrics["successes"] + 1)
+        elif outcome_key == "action":
+            metrics["actions"] = min(1_000_000_000, metrics["actions"] + 1)
         elif outcome_key == "provider_unavailable":
             metrics["provider_failures"] = min(
                 1_000_000_000, metrics["provider_failures"] + 1
@@ -473,7 +475,7 @@ class RecursiveImprovement:
         lines = [
             "✦ AUTO-MEJORA RECURSIVA",
             f"Estado: {'activa' if self.enabled else 'pausada'}",
-            f"Turnos observados: {metrics['turns']} · respuestas correctas/enviadas: {metrics['successes']}",
+            f"Turnos observados: {metrics['turns']} · respuestas enviadas: {metrics['successes']} · acciones solicitadas: {metrics['actions']}",
             f"Fallos de proveedor: {metrics['provider_failures']} · respuestas vacías: {metrics['empty_responses']} · contingencias: {metrics['fallback_responses']}",
             f"Feedback: " + ", ".join(
                 f"{kind} {self.state['feedback_totals'][kind]}"
