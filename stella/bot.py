@@ -695,7 +695,7 @@ class StellaBot:
         self.vector_memory = VectorMemory()
         self.ai_memory = QdrantConversationMemory()
         self.consciousness = StellaConsciousness()
-        self.recursive_improvement = RecursiveImprovement(store)
+        self.recursive_improvement = RecursiveImprovement(store, restore=False)
         self._global_chat_silence_cache: tuple[float, bool] | None = None
         self._room_chat_silence_cache: OrderedDict[str, tuple[float, bool]] = OrderedDict()
         community_token = settings.community_bot_token or settings.bot_token
