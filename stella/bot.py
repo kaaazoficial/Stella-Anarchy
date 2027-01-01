@@ -16,6 +16,7 @@ from typing import Any
 
 from stella.ai import StellaAI
 from stella.consciousness import StellaConsciousness
+from stella.recursive_improvement import RecursiveImprovement
 from stella.conversation_context import select_conversation_events
 from stella.vector_memory import VectorMemory
 from stella.room_archive import RoomArchive
@@ -215,6 +216,7 @@ def archive_event_type(event_type: str) -> str:
     return _ARCHIVE_EVENT_TYPES.get(normalized, f"anarchy.{normalized or 'unknown'}")
 
 _PRIVATE_ADMIN_COMMANDS = AI_ADMIN_COMMANDS | frozenset({
+    "automejora",
     "admin", "centro", "nexus", "paneladmin",
     "estado", "status", "sistema", "diagnostico",
     "fuentes", "saludfuentes", "metricas", "rendimiento",
@@ -693,6 +695,7 @@ class StellaBot:
         self.vector_memory = VectorMemory()
         self.ai_memory = QdrantConversationMemory()
         self.consciousness = StellaConsciousness()
+        self.recursive_improvement = RecursiveImprovement(store, restore=False)
         self._global_chat_silence_cache: tuple[float, bool] | None = None
         self._room_chat_silence_cache: OrderedDict[str, tuple[float, bool]] = OrderedDict()
         community_token = settings.community_bot_token or settings.bot_token
@@ -1173,8 +1176,14 @@ class StellaBot:
         message: dict[str, Any], playful_kind: str | None = None,
     ) -> None:
         session_key = str(room_id) + ":" + str(uid)
+        turn_started = time.monotonic()
         original_request = str(prompt or "").strip()
         if playful_kind:
+            improvement = getattr(self, "recursive_improvement", None)
+            if hasattr(self.ai_core, "recursive_improvement_guidance"):
+                self.ai_core.recursive_improvement_guidance = (
+                    improvement.guidance() if improvement is not None else ""
+                )
             consciousness = getattr(self, "consciousness", None)
             _, prompt = await asyncio.gather(
                 self._load_ai_context(room_id, uid, session_key),
@@ -1204,11 +1213,18 @@ class StellaBot:
                     "AI playful response failed; using the emergency local fallback."
                 )
                 answer = ""
+            used_fallback = not bool(answer)
             if not answer:
                 answer = build_stella_comeback(playful_kind, original_request)
                 self.ai_core._append_history(session_key, "user", original_request[:1500])
                 self.ai_core._append_history(session_key, "assistant", answer[:700])
             await self._reply(room_id, answer[:700], message)
+            if improvement is not None:
+                improvement.record_turn(
+                    "fallback" if used_fallback else "success",
+                    duration_ms=(time.monotonic() - turn_started) * 1000,
+                    mode="playful",
+                )
             self._schedule_background(self._save_ai_memory(room_id, uid, session_key), label="memory-save")
             return
 
@@ -1241,6 +1257,11 @@ class StellaBot:
         consciousness = getattr(self, "consciousness", None)
         if consciousness is not None:
             reference_sections.append(consciousness.context(room_id))
+        improvement = getattr(self, "recursive_improvement", None)
+        if hasattr(self.ai_core, "recursive_improvement_guidance"):
+            self.ai_core.recursive_improvement_guidance = (
+                improvement.guidance() if improvement is not None else ""
+            )
         if reference_sections:
             prompt += (
                 REFERENCE_CONTEXT_MARKER
@@ -1258,8 +1279,19 @@ class StellaBot:
         kind = result.get("kind")
         if kind == "silent":
             log.info("[AI] Turno omitido: proveedores no disponibles; no se publica una respuesta de contingencia.")
+            if improvement is not None:
+                improvement.record_turn(
+                    "provider_unavailable",
+                    duration_ms=(time.monotonic() - turn_started) * 1000,
+                    mode="conversation",
+                )
             return
         if kind == "command":
+            if improvement is not None:
+                improvement.record_turn(
+                    "action", duration_ms=(time.monotonic() - turn_started) * 1000,
+                    mode="action",
+                )
             invocation = " ".join(part for part in (str(result.get("command") or ""), str(result.get("args") or "")) if part)
             await self._command(room_id, uid, name, invocation, message)
             if invocation:
@@ -1267,6 +1299,11 @@ class StellaBot:
             await self._save_ai_memory(room_id, uid, session_key)
             return
         if kind == "plan":
+            if improvement is not None:
+                improvement.record_turn(
+                    "action", duration_ms=(time.monotonic() - turn_started) * 1000,
+                    mode="plan",
+                )
             executed = []
             for step in result.get("steps", [])[:3]:
                 if isinstance(step, str):
@@ -1285,6 +1322,12 @@ class StellaBot:
         answer = str(result.get("answer") or "").strip()
         if answer:
             await self._reply(room_id, answer, message)
+        if improvement is not None:
+            improvement.record_turn(
+                "success" if answer else "empty_response",
+                duration_ms=(time.monotonic() - turn_started) * 1000,
+                mode="conversation",
+            )
         self._schedule_background(self._save_ai_memory(room_id, uid, session_key), label="memory-save")
 
     @staticmethod
@@ -3084,6 +3127,8 @@ class StellaBot:
             "historial": self._room_history_command,
             "presencia": self._stella_presence, "proactiva": self._stella_presence,
             "consciencia": self._consciousness_status,
+            "automejora": self._recursive_improvement,
+            "feedback": self._recursive_feedback,
             "investigar": self._research, "investigate": self._research,
             "analizar": self._inspect,
             "analizartexto": self._analyze_text, "analizatexto": self._analyze_text,
@@ -5545,6 +5590,108 @@ class StellaBot:
             await self._reply(room_id, "Mi estado interno no está disponible en este momento.", message)
             return
         await self._reply(room_id, consciousness.status(room_id), message)
+
+    async def _recursive_feedback(self, room_id, uid, name, args, message):
+        """Collect a closed-category quality rating without storing any message text."""
+        engine = getattr(self, "recursive_improvement", None)
+        if engine is None:
+            await self._reply(room_id, "El sistema de valoración no está disponible.", message)
+            return
+        parts = str(args or "").strip().casefold().split()
+        if len(parts) != 1:
+            await self._reply(
+                room_id,
+                "Uso: !feedback correcta|incorrecta|incompleta|larga|corta|tono|repetitiva.",
+                message,
+            )
+            return
+        result = engine.submit_feedback(parts[0], str(uid or ""))
+        replies = {
+            "accepted": "Gracias. Tu valoración quedó registrada y ayudará a evaluar futuras mejoras.",
+            "cooldown": "Ya registraste una valoración hace poco. Puedes volver a valorar después de 90 segundos.",
+            "paused": "La recogida de valoraciones está pausada en este momento.",
+            "invalid": "Categoría no válida. Usa: correcta, incorrecta, incompleta, larga, corta, tono o repetitiva.",
+        }
+        await self._reply(room_id, replies.get(result, "No pude registrar esa valoración."), message)
+
+    async def _recursive_improvement(self, room_id, uid, name, args, message):
+        """Owner-only control plane for proposals generated by the local analyzer."""
+        if not self._is_owner(str(uid or "")):
+            _audit_admin_operation("recursive_improvement", room_id, False)
+            return
+        _audit_admin_operation("recursive_improvement", room_id, True)
+        engine = getattr(self, "recursive_improvement", None)
+        if engine is None:
+            await self._reply(room_id, "El motor de mejora recursiva no está disponible.", message)
+            return
+
+        parts = str(args or "").strip().split(maxsplit=1)
+        action = parts[0].casefold() if parts else "estado"
+        argument = parts[1].strip() if len(parts) > 1 else ""
+
+        if action in {"", "estado", "status"}:
+            response = engine.status()
+        elif action in {"analizar", "evaluar"}:
+            proposal = engine.analyze()
+            response = (
+                f"✦ PROPUESTA {proposal['id']} · {proposal['title']}\n"
+                f"Motivo: {proposal['rationale']}\n"
+                f"Evidencia agregada: "
+                + ", ".join(
+                    f"{key} {value}" for key, value in proposal["evidence"].items() if value
+                )
+                + f"\nRevisión: !automejora aprobar {proposal['id']} | "
+                  f"!automejora rechazar {proposal['id']}"
+                if proposal else
+                "No hay evidencia suficiente para proponer una mejora nueva. "
+                "El análisis solo utiliza métricas y valoraciones agregadas."
+            )
+        elif action in {"propuestas", "historial"}:
+            items = engine.latest_proposals(8)
+            response = (
+                "✦ HISTORIAL DE MEJORAS\n"
+                + "\n".join(
+                    f"{item['id']} · {item['title']} · {item['status']}"
+                    for item in reversed(items)
+                )
+                if items else "Todavía no hay propuestas de mejora."
+            )
+        elif action in {"aprobar", "rechazar", "revertir"}:
+            if not argument or len(argument.split()) != 1:
+                response = f"Uso: !automejora {action} RI-0001."
+            elif action == "aprobar":
+                result = engine.approve(argument)
+                response = {
+                    "approved": f"Mejora {argument.upper()} aprobada y activada. Puedes retirarla con !automejora revertir {argument.upper()}.",
+                    "limit": "Ya hay dos mejoras activas. Revierte una antes de activar otra.",
+                    "not_found": "No encontré una propuesta pendiente con ese ID.",
+                }.get(result, "No pude aprobar la propuesta.")
+            elif action == "rechazar":
+                result = engine.reject(argument)
+                response = (
+                    f"Propuesta {argument.upper()} rechazada."
+                    if result == "rejected"
+                    else "No encontré una propuesta pendiente con ese ID."
+                )
+            else:
+                result = engine.rollback(argument)
+                response = (
+                    f"Mejora {argument.upper()} revertida. La pauta dejará de aplicarse."
+                    if result == "reverted"
+                    else "No encontré una mejora activa con ese ID."
+                )
+        elif action in {"pausar", "pausa"} and not argument:
+            engine.pause()
+            response = "Auto-mejora pausada. No recogerá feedback ni aplicará pautas aprobadas."
+        elif action in {"reanudar", "activar"} and not argument:
+            engine.resume()
+            response = "Auto-mejora reanudada. Seguirá observando métricas y valoraciones cerradas."
+        else:
+            response = (
+                "Uso: !automejora estado|analizar|propuestas|aprobar ID|rechazar ID|"
+                "revertir ID|pausar|reanudar."
+            )
+        await self._reply(room_id, response, message)
 
     async def _status(self, room_id, uid, name, args, message):
         if not self._is_admin(uid):

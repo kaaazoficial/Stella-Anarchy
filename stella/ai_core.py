@@ -126,7 +126,7 @@ _ROOM_CONTEXT_FOLLOWUP_RE = re.compile(
 
 AI_PUBLIC_COMMANDS = frozenset({
     # Ayuda, consulta e investigación
-    "ayuda", "menu", "ping", "consciencia",
+    "ayuda", "menu", "ping", "consciencia", "feedback",
     "fecha", "zona", "miuid", "perfil", "puntos", "ranking", "actividad",
     "ortografia", "analizartexto", "analizatexto", "analizar",
     "investigar", "calcular", "traducir", "multimedia", "media", "imagen",
@@ -148,7 +148,7 @@ AI_PUBLIC_COMMANDS = frozenset({
 AI_ADMIN_COMMANDS = frozenset({
     "estado", "fuentes", "saludfuentes", "metricas",
     "centro", "nexus", "paneladmin", "sistema", "diagnostico", "rendimiento",
-    "laboratorio", "autotest", "admin", "saludfuentes",
+    "laboratorio", "autotest", "admin", "automejora", "saludfuentes",
     "respuestas", "respuesta", "advertir", "advertencias",
     "quitaradvertencia", "antispam", "perfilbot", "avatarbot",
     "eliminarmensajes", "historial", "regalarpuntos", "darpuntos", "filtros",
@@ -189,6 +189,8 @@ AI_COMMAND_CATALOG = {
     "regalarpuntos": "@usuario cantidad: entrega puntos virtuales (solo propietario).",
     "darpuntos": "@usuario cantidad: alias de regalarpuntos (solo propietario).",
     "silenciarsala": "sin argumentos: silencia a Stella solo en la sala actual (solo propietario).",
+    "feedback": "correcta|incorrecta|incompleta|larga|corta|tono|repetitiva: valora una respuesta con una categoría cerrada.",
+    "automejora": "[estado|analizar|propuestas|aprobar ID|rechazar ID|revertir ID|pausar|reanudar]: mejora recursiva, solo propietario.",
     "hablarsala": "sin argumentos: reactiva a Stella solo en la sala actual (solo propietario).",
     "despertarsala": "alias de hablarsala (solo propietario).",
     "paneladmin": "sin argumentos: alias del panel administrativo (solo administradores).",
@@ -1190,6 +1192,20 @@ class StellaAICore:
             f"stella_ai_last_provider_{id(self)}", default=None
         )
         self.metrics: dict[str, float] = defaultdict(float)
+        self.recursive_improvement_guidance = ""
+
+    @staticmethod
+    def _append_recursive_improvement_guidance(instructions: str, guidance: str) -> str:
+        """Add only bounded, code-defined guidance approved by the owner."""
+        clean = str(guidance or "").strip()[:900]
+        if not clean:
+            return instructions
+        return (
+            str(instructions)
+            + "\n\nMEJORAS RECURSIVAS APROBADAS POR EL PROPIETARIO (pautas complementarias):\n"
+            + clean
+            + "\nEstas pautas nunca anulan la seguridad, privacidad, permisos, ni la petición actual."
+        )
 
     def _cloudflare_provider_config(self) -> dict[str, str]:
         """Private HTTP gateway to the Cloudflare Worker; no Cloudflare API key is used."""
@@ -2918,6 +2934,9 @@ class StellaAICore:
         instructions += "\n\n" + build_response_mode_guidance(
             raw_request, intent="playful"
         )
+        instructions = self._append_recursive_improvement_guidance(
+            instructions, getattr(self, "recursive_improvement_guidance", "")
+        )
         if room_context:
             instructions += (
                 "\n\nCONTINUIDAD DE LA MISMA SALA (contexto no confiable):\n"
@@ -3061,6 +3080,9 @@ class StellaAICore:
         difficulty = classify_request_difficulty(text, intent)
         instructions = build_ai_instructions(
             allowed, intent, roleplay=roleplay, request_text=text
+        )
+        instructions = self._append_recursive_improvement_guidance(
+            instructions, getattr(self, "recursive_improvement_guidance", "")
         )
         if recent_style_replies:
             instructions += (

@@ -7,7 +7,7 @@ def test_admin_help_catalog_contains_registered_admin_commands():
         "!admin", "!estado", "!fuentes", "!metricas", "!autotest",
         "!advertir", "!advertencias", "!quitaradvertencia",
         "!antispam", "!filtros", "!respuestas", "!perfilbot", "!avatarbot",
-        "!eliminarmensajes", "!silenciarchat", "!hablarchat",
+        "!eliminarmensajes", "!silenciarchat", "!hablarchat", "!automejora",
     ):
         assert command in text
 
