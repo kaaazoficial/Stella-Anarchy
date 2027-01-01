@@ -14,6 +14,7 @@ def _sections(p: str):
         ("1. AYUDA E INTELIGENCIA ARTIFICIAL", [
             f"▸ {p}ayuda [categoría] · {p}menu — Guía por secciones.",
             f"▸ {p}asistente <consulta> · {p}ia <consulta> — Conversación e instrucciones.",
+            f"▸ {p}feedback <categoría> — Valora una respuesta con una categoría cerrada.",
             f"▸ {p}ia ayuda|preguntar <consulta>|estado|olvidar · {p}ia probar [principal|gemini|cloudflare|groq|zai|respaldo] (ADMIN).",
             f"▸ Memoria automática: guarda contexto útil sin comandos · {p}memoria recuerdos|borrar <ID>|desactivar.",
             f"▸ {p}investigar <tema> — general, comparar, verificar, cronologia o informe.",
@@ -97,6 +98,7 @@ def build_admin_commands_help_text(prefix: str = "!") -> str:
         f"▸ {p}mencionar — Responde al mensaje de una persona para destacar su nombre.",
         f"▸ {p}silenciarchat · {p}hablarchat — Control global de conversación (solo propietario).",
         f"▸ {p}silenciarsala · {p}hablarsala — Silencia o reactiva a Stella únicamente en esta sala (solo propietario).",
+        f"▸ {p}automejora estado|analizar|propuestas|aprobar ID|rechazar ID|revertir ID|pausar|reanudar — Mejora recursiva (solo propietario).",
         f"▸ {p}regalarpuntos <cantidad> (responde al mensaje) — Entrega puntos a un miembro (solo propietario).",
         f"▸ {p}darmepuntos <cantidad> — Añade puntos a tu propia cuenta (solo propietario).",
         f"▸ {p}quitarpuntos <cantidad>|todo (responde al mensaje) — Retira puntos a un miembro.",
