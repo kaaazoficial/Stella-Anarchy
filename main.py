@@ -199,6 +199,10 @@ async def _drain_pending_webhook_dispatches(
 async def lifespan(_: FastAPI):
     store.initialize()
     store.cleanup_expired()
+    improvement = getattr(bot, "recursive_improvement", None)
+    restore_improvement = getattr(improvement, "restore", None)
+    if callable(restore_improvement):
+        restore_improvement()
     economy_memory = QdrantEconomyMemory()
     # Attach the store before connecting so economy writes fail closed while the
     # remote ledger is unavailable instead of silently committing unreplicated balances.
