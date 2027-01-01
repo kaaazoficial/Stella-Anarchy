@@ -153,12 +153,12 @@ class RecursiveImprovement:
                     (window.get("feedback") or {}).get(kind, 0)
                 )
             self.state["window"]["turns"] = _safe_count(window.get("turns", 0))
-            self.state["active_rule_ids"] = [
+            requested_active_rules = [
                 rule_id for rule_id in saved.get("active_rule_ids", [])
                 if rule_id in IMPROVEMENT_RULES
             ][:MAX_ACTIVE_RULES]
-            self.state["next_sequence"] = max(1, _safe_count(saved.get("next_sequence", 1)))
             proposals = []
+            seen_proposal_ids: set[str] = set()
             for item in saved.get("proposals", [])[-MAX_PROPOSALS:]:
                 if not isinstance(item, dict):
                     continue
@@ -168,9 +168,11 @@ class RecursiveImprovement:
                 if (
                     rule_id not in IMPROVEMENT_RULES
                     or not re.fullmatch(r"RI-\d{4,9}", proposal_id)
+                    or proposal_id in seen_proposal_ids
                     or status not in {"pending", "approved", "rejected", "reverted"}
                 ):
                     continue
+                seen_proposal_ids.add(proposal_id)
                 safe_item = {
                     "id": proposal_id,
                     "rule_id": rule_id,
@@ -189,6 +191,21 @@ class RecursiveImprovement:
                     safe_item["resolved_at"] = str(item.get("resolved_at"))[:40]
                 proposals.append(safe_item)
             self.state["proposals"] = proposals
+            approved_rules = {
+                item["rule_id"] for item in proposals if item["status"] == "approved"
+            }
+            self.state["active_rule_ids"] = [
+                rule_id for rule_id in requested_active_rules if rule_id in approved_rules
+            ][:MAX_ACTIVE_RULES]
+            largest_sequence = max(
+                (int(item["id"].split("-", 1)[1]) for item in proposals),
+                default=0,
+            )
+            self.state["next_sequence"] = max(
+                1,
+                _safe_count(saved.get("next_sequence", 1)),
+                largest_sequence + 1,
+            )
             self.state["updated_at"] = str(saved.get("updated_at") or _utc_now())[:40]
         except Exception as exc:
             log.warning("Recursive-improvement state restore failed (%s).", type(exc).__name__)
@@ -302,7 +319,9 @@ class RecursiveImprovement:
         counts = self.state["window"]["feedback"]
         candidates = [
             (count, kind) for kind, count in counts.items()
-            if kind != "correcta" and count >= 2
+            if kind != "correcta"
+            and count >= 2
+            and _FEEDBACK_TO_RULE.get(kind) not in self.state["active_rule_ids"]
         ]
         if not candidates:
             return None
@@ -334,9 +353,20 @@ class RecursiveImprovement:
             "status": "pending",
             "created_at": _utc_now(),
         }
-        self.state["proposals"] = (
-            self.state["proposals"] + [proposal]
-        )[-MAX_PROPOSALS:]
+        existing = self.state["proposals"]
+        protected_ids = {
+            item["id"] for item in existing
+            if item["status"] == "pending"
+            or (item["status"] == "approved" and item["rule_id"] in self.state["active_rule_ids"])
+        }
+        protected = [item for item in existing if item["id"] in protected_ids]
+        history = [item for item in existing if item["id"] not in protected_ids]
+        history_slots = max(0, MAX_PROPOSALS - len(protected) - 1)
+        retained = history[-history_slots:] if history_slots else []
+        self.state["proposals"] = sorted(
+            retained + protected + [proposal],
+            key=lambda item: int(item["id"].split("-", 1)[1]),
+        )
         self.state["window"]["feedback"] = {kind: 0 for kind in FEEDBACK_TYPES}
         self.state["window"]["turns"] = 0
         log.info("Recursive-improvement proposal created: id=%s rule=%s", proposal["id"], rule_id)
