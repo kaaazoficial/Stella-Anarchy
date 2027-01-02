@@ -155,13 +155,12 @@ def test_native_media_sender_enforces_anarchy_hourly_upload_limit():
     assert calls == []
 
 
-def test_gif_command_needs_no_external_api_key(monkeypatch):
+def test_gif_command_uses_keyless_commons_search(monkeypatch):
     media = {
         "bytes": b"GIF89a-animation",
         "content_type": "image/gif",
         "attribution": "Licencia: CC0 1.0 · Fuente: https://commons.wikimedia.org/wiki/File:Dog.gif",
     }
-    monkeypatch.delenv("TENOR_API_KEY", raising=False)
     bot, images, texts, replies = _bot(monkeypatch, media)
 
     asyncio.run(bot._gif_search(
