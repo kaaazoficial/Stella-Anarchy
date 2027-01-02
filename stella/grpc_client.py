@@ -6,6 +6,8 @@ REST remains available for media uploads and API routes that have no RPC equival
 from __future__ import annotations
 
 import asyncio
+import http.client
+import ipaddress
 import json
 import logging
 import os
@@ -193,6 +195,113 @@ def _numeric_id(value: str, label: str) -> int:
     return number
 
 
+def _lookup_a_records_over_doh(hostname: str) -> tuple[list[str], str]:
+    """Resolve an A record over authenticated DNS-over-HTTPS when host DNS fails.
+
+    The DNS resolver is reached by its documented anycast IP, so this path does
+    not depend on the container's broken hostname resolver. TLS still verifies
+    the resolver's hostname; the resulting gRPC connection separately verifies
+    Anarchy's original hostname.
+    """
+    query = urllib.parse.urlencode({"name": hostname, "type": "A"})
+    resolvers = (
+        ("1.1.1.1", "cloudflare-dns.com"),
+        ("8.8.8.8", "dns.google"),
+    )
+    failures: list[str] = []
+
+    for resolver_ip, resolver_host in resolvers:
+        class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+            def connect(self) -> None:
+                raw_socket = socket.create_connection((resolver_ip, self.port), self.timeout)
+                self.sock = self._context.wrap_socket(
+                    raw_socket, server_hostname=resolver_host
+                )
+
+        connection = _PinnedHTTPSConnection(
+            resolver_host, timeout=3.0, context=ssl.create_default_context()
+        )
+        try:
+            connection.request(
+                "GET",
+                f"/dns-query?{query}",
+                headers={"Accept": "application/dns-json"},
+            )
+            response = connection.getresponse()
+            body = response.read(32 * 1024)
+            if response.status != 200:
+                raise RuntimeError(f"DoH HTTP {response.status}")
+            payload = json.loads(body)
+            status = payload.get("Status")
+            if status != 0:
+                failures.append(f"{resolver_host}: DNS status {status}")
+                continue
+
+            addresses: list[str] = []
+            for answer in payload.get("Answer") or []:
+                if answer.get("type") != 1:
+                    continue
+                try:
+                    address = str(ipaddress.IPv4Address(str(answer.get("data", "")).strip()))
+                except ipaddress.AddressValueError:
+                    continue
+                if address not in addresses:
+                    addresses.append(address)
+            if addresses:
+                return addresses, resolver_host
+            failures.append(f"{resolver_host}: no A records")
+        except Exception as exc:
+            failures.append(f"{resolver_host}: {type(exc).__name__}: {str(exc)[:120]}")
+        finally:
+            connection.close()
+
+    raise RuntimeError(
+        f"DNS-over-HTTPS could not resolve {hostname}: " + "; ".join(failures)
+    )
+
+
+async def _resolve_grpc_channel_target(
+    target: str,
+) -> tuple[str, tuple[tuple[str, Any], ...], str]:
+    """Prefer system DNS; use verified DoH and TLS authority override as fallback."""
+    hostname, separator, raw_port = target.rpartition(":")
+    if not separator:
+        hostname, raw_port = target, "443"
+    port = int(raw_port)
+    if not hostname or not 1 <= port <= 65535:
+        raise ValueError("ANARCHY_GRPC_TARGET must be host:port")
+
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM),
+            timeout=3.0,
+        )
+        if infos:
+            return target, _KEEPALIVE_OPTIONS, "system"
+    except (OSError, TimeoutError) as exc:
+        log.warning(
+            "Anarchy gRPC system DNS failed for host=%s (%s); trying verified DNS-over-HTTPS.",
+            hostname, type(exc).__name__,
+        )
+
+    addresses, resolver = await asyncio.wait_for(
+        asyncio.to_thread(_lookup_a_records_over_doh, hostname),
+        timeout=8.0,
+    )
+    address = addresses[0]
+    channel_target = f"ipv4:{address}:{port}"
+    tls_options = (
+        ("grpc.ssl_target_name_override", hostname),
+        ("grpc.default_authority", hostname),
+    )
+    log.warning(
+        "Anarchy gRPC DNS fallback resolved host=%s via=%s address=%s; TLS authority remains %s.",
+        hostname, resolver, address, hostname,
+    )
+    return channel_target, _KEEPALIVE_OPTIONS + tls_options, f"doh:{resolver}"
+
+
 class GrpcAnarchyClient(AnarchyClient):
     """AnarchyClient using gRPC for documented RPCs and REST for the remaining API."""
 
@@ -293,13 +402,21 @@ class GrpcAnarchyClient(AnarchyClient):
             if self._grpc_disabled:
                 raise RuntimeError("gRPC transport is disabled after initialization failure")
 
-            stage = "channel_create"
+            stage = "dns_resolution"
             try:
+                channel_target, channel_options, dns_source = await _resolve_grpc_channel_target(
+                    self.grpc_target
+                )
+                stage = "channel_create"
                 channel = grpc.aio.secure_channel(
-                    self.grpc_target, grpc.ssl_channel_credentials(),
-                    options=_KEEPALIVE_OPTIONS,
+                    channel_target, grpc.ssl_channel_credentials(),
+                    options=channel_options,
                 )
                 self._grpc_channel = channel
+                log.info(
+                    "Anarchy gRPC channel target prepared: endpoint=%s dns_source=%s",
+                    self.grpc_target, dns_source,
+                )
                 stage = "channel_ready"
                 await asyncio.wait_for(channel.channel_ready(), timeout=12.0)
 
