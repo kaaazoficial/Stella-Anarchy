@@ -318,6 +318,53 @@ def test_image_search_uses_openverse_when_commons_has_no_match(monkeypatch):
     )]
 
 
+
+def test_openverse_fallback_tries_translated_spanish_search_terms(monkeypatch):
+    image_bytes = _image_bytes("PNG")
+    identifier = "4bc43a04-ef46-4544-a0c1-63c63f56e276"
+    payload = {
+        "results": [{
+            "id": identifier,
+            "title": "Cat picture",
+            "creator": "Test Artist",
+            "license": "cc0",
+            "license_version": "1.0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "foreign_landing_url": "https://example.org/cat",
+            "mature": False,
+        }]
+    }
+
+    class OpenverseClient:
+        def __init__(self):
+            self.queries = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, url, *, params):
+            if url == media_search.COMMONS_API:
+                return _SearchResponse({"query": {"pages": []}})
+            self.queries.append(params["q"])
+            return _SearchResponse(payload if params["q"] == "cat" else {"results": []})
+
+        def stream(self, method, url, *, headers):
+            return _StreamResponse(image_bytes, "image/png")
+
+    client = OpenverseClient()
+    monkeypatch.setattr(media_search.httpx, "AsyncClient", lambda **_kwargs: client)
+
+    result = asyncio.run(media_search.fetch_open_media("gato", kind="image"))
+
+    assert result is not None
+    assert result["provider"] == "Openverse"
+    assert result["query"] == "cat"
+    assert client.queries == ["gato", "cat"]
+
+
 def test_openverse_fallback_rejects_non_commercial_and_uncredited_licenses(monkeypatch):
     payload = {
         "results": [
