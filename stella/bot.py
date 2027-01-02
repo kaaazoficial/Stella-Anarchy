@@ -5593,9 +5593,13 @@ class StellaBot:
                     )
                     if image_sent:
                         try:
+                            attribution = str(media.get("attribution") or "").strip()
+                            companion_text = rendered
+                            if attribution:
+                                companion_text += "\n\n" + attribution
                             await platform_sender(
                                 str(room_id),
-                                format_stella_text(rendered),
+                                format_stella_text(companion_text),
                                 reply_id=reply_id,
                                 idempotency_key="social-text-" + digest,
                             )
