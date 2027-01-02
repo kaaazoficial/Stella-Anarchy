@@ -1078,9 +1078,15 @@ class AnarchyClient:
         if not room_id:
             return False
         text = normalize_message_text(str(content or "")) if content is not None else ""
-        if len(text) > MAX_MESSAGE_CHARS or not (text.strip() or image or embed):
+        if len(text) > 2000 or not (text.strip() or image or embed):
             return False
-        if image and (not isinstance(image, str) or not image.startswith("https://")):
+        if image and (
+            not isinstance(image, str)
+            or not image.startswith("https://")
+            or text.strip()
+            or embed is not None
+            or buttons is not None
+        ):
             return False
         if embed is not None and not isinstance(embed, dict):
             return False
