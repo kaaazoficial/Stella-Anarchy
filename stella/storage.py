@@ -5,6 +5,7 @@ import json
 import sys
 import time
 import unicodedata
+import re
 import uuid
 from datetime import date
 from pathlib import Path
@@ -263,6 +264,16 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_economy_transaction_users_uid
                     ON economy_transaction_users(uid,operation_id);
+                CREATE TABLE IF NOT EXISTS economy_sync_outbox (
+                    point_id TEXT PRIMARY KEY,
+                    record_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_attempt_at REAL NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_economy_sync_outbox_retry
+                    ON economy_sync_outbox(next_attempt_at,created_at);
                 """
             )
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
@@ -576,7 +587,7 @@ class Store:
                          wager_ids: tuple[int, ...] | list[int] = (),
                          event: dict[str, Any] | None = None,
                          operation_id: str | None = None) -> None:
-        """Persist the local ledger and mirror exact records to Qdrant before commit."""
+        """Queue exact Qdrant records atomically with the local economy transaction."""
         prepared_event = (
             self._store_economy_transaction(db, event, operation_id=operation_id)
             if event is not None else None
@@ -595,10 +606,95 @@ class Store:
             ).fetchone()
             if row:
                 operation = dict(row)
-        memory.persist(
+        records = memory.prepare_records(
             db, user_ids=user_ids, wager_ids=wager_ids,
             event=prepared_event, operation=operation,
         )
+        now = time.time()
+        for record in records:
+            point_id = str(record.get("id") or "").strip()
+            if not point_id:
+                continue
+            record_json = json.dumps(
+                record, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+            )
+            db.execute(
+                """INSERT INTO economy_sync_outbox(
+                       point_id,record_json,created_at,attempts,next_attempt_at,last_error
+                   ) VALUES(?,?,?,0,0,'')
+                   ON CONFLICT(point_id) DO UPDATE SET
+                       record_json=excluded.record_json,
+                       created_at=excluded.created_at,
+                       attempts=0,
+                       next_attempt_at=0,
+                       last_error=''""",
+                (point_id, record_json, now),
+            )
+
+    def pending_economy_sync(self, *, limit: int = 100, force: bool = False) -> list[dict[str, Any]]:
+        """Return queued Qdrant records, ordered oldest first."""
+        amount = max(1, min(1000, int(limit)))
+        now = time.time()
+        with self._session(self.connect()) as db:
+            if force:
+                rows = db.execute(
+                    "SELECT point_id,record_json,attempts,next_attempt_at FROM economy_sync_outbox "
+                    "ORDER BY created_at,point_id LIMIT ?",
+                    (amount,),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT point_id,record_json,attempts,next_attempt_at FROM economy_sync_outbox "
+                    "WHERE next_attempt_at<=? ORDER BY created_at,point_id LIMIT ?",
+                    (now, amount),
+                ).fetchall()
+            return [dict(row) for row in rows]
+
+    def complete_economy_sync(self, records: list[dict[str, Any]]) -> int:
+        """Acknowledge only the exact outbox versions that were accepted by Qdrant."""
+        if not records:
+            return 0
+        with self._session(self.connect()) as db:
+            before = db.total_changes
+            db.executemany(
+                "DELETE FROM economy_sync_outbox WHERE point_id=? AND record_json=?",
+                [
+                    (str(row.get("point_id") or ""), str(row.get("record_json") or ""))
+                    for row in records
+                ],
+            )
+            return db.total_changes - before
+
+    def retry_economy_sync(self, point_id: str, error: str) -> None:
+        """Schedule bounded exponential retry without persisting exception text or secrets."""
+        key = str(point_id or "").strip()
+        if not key:
+            return
+        safe_error = re.sub(r"[^A-Za-z0-9_.-]", "", str(error or "Error"))[:80] or "Error"
+        now = time.time()
+        with self._session(self.connect()) as db:
+            row = db.execute(
+                "SELECT attempts FROM economy_sync_outbox WHERE point_id=?", (key,)
+            ).fetchone()
+            if row is None:
+                return
+            attempts = max(0, int(row["attempts"])) + 1
+            delay = min(3600, 5 * (2 ** min(attempts - 1, 9)))
+            db.execute(
+                "UPDATE economy_sync_outbox SET attempts=?,next_attempt_at=?,last_error=? WHERE point_id=?",
+                (attempts, now + delay, safe_error, key),
+            )
+
+    def economy_sync_stats(self) -> dict[str, int]:
+        with self._session(self.connect()) as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS pending,COALESCE(MAX(attempts),0) AS max_attempts "
+                "FROM economy_sync_outbox"
+            ).fetchone()
+            return {
+                "pending": int(row["pending"] or 0),
+                "max_attempts": int(row["max_attempts"] or 0),
+            }
 
     def remove_points(self, uid: str, amount: int | None = None) -> tuple[str, int]:
         """Remove a positive amount (or clear one account) and mirror it to Qdrant."""

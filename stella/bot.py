@@ -120,17 +120,18 @@ ROOM_CHAT_SILENCE_CACHE_MAX_ENTRIES = 1000
 # Keep the RP action "!regalar @usuario" outside this set; only
 # "!regalar puntos ..." is normalized to "regalarpuntos" below.
 ECONOMY_COMMANDS = frozenset({
-    "puntos", "saldo", "ranking", "top", "banco", "movimientos", "economia",
-    "regalarpuntos", "darpuntos", "darmepuntos", "quitarpuntos", "quitarbanco",
-    "ruleta", "apostar", "aceptarapuesta", "rechazarapuesta", "misapuestas",
-    "diario", "daily", "trabajar", "pagar", "transferir", "regalo", "muro",
-    "tienda", "titulo", "titulopersonalizado",
+    "puntos", "saldo", "cartera", "ranking", "top", "banco", "movimientos",
+    "historialpuntos", "economia", "regalarpuntos", "darpuntos", "darmepuntos",
+    "quitarpuntos", "quitarbanco", "ruleta", "apostar", "aceptarapuesta",
+    "rechazarapuesta", "misapuestas", "diario", "daily", "recompensadiaria",
+    "trabajar", "trabajo", "pagar", "transferir", "regalo", "muro", "tienda",
+    "titulo", "titulopersonalizado", "estadoeconomia",
 })
 
 
 def economy_command_blocked(room_id: Any, command: str) -> bool:
-    """Return whether an economy command must be disabled in room 191."""
-    return str(room_id or "").strip() == "191" and str(command or "").casefold() in ECONOMY_COMMANDS
+    """Compatibility helper: the points economy is enabled in every room."""
+    return False
 
 
 # Central catalogue for public interactions. Aliases always share a canonical response set.
@@ -3202,12 +3203,6 @@ class StellaBot:
                 args = remainder.strip()
         message["_stella_command"] = command
 
-        # Restrict the complete economy command family to every room except 191.
-        # This runs before reply-target resolution or any balance/store operation.
-        if economy_command_blocked(room_id, command):
-            await self._reply(room_id, "La economía está desactivada en esta sala.", message)
-            return True
-
         routes = {
             "ayuda": self._help_command, "help": self._help_command, "comandos": self._help_command, "menu": self._help_command,
             "amistad": self._affinity, "daily": self._daily, "calc": self._calculate,
@@ -3246,15 +3241,18 @@ class StellaBot:
             "perfil": self._profile, "bio": self._bio, "miestado": self._my_status,
             "tienda": self._shop, "titulo": self._custom_title, "titulopersonalizado": self._custom_title,
             "auditarconomia": self._economy_audit,
-            "puntos": self._points, "saldo": self._points, "ranking": self._ranking, "banco": self._bank,
-            "movimientos": self._movements, "economia": self._economy_admin,
+            "puntos": self._points, "saldo": self._points, "cartera": self._points,
+            "ranking": self._ranking, "banco": self._bank,
+            "movimientos": self._movements, "historialpuntos": self._movements,
+            "economia": self._economy_admin, "estadoeconomia": self._economy_storage_status,
             "regalarpuntos": self._give_points, "darpuntos": self._give_points,
             "darmepuntos": self._give_self_points, "quitarpuntos": self._remove_points,
             "quitarbanco": self._remove_bank_points,
             "ruleta": self._roulette, "apostar": self._bet_challenge,
             "aceptarapuesta": self._accept_bet, "rechazarapuesta": self._reject_bet,
             "misapuestas": self._bet_history,
-            "diario": self._daily, "trabajar": self._work, "pagar": self._pay,
+            "diario": self._daily, "recompensadiaria": self._daily,
+            "trabajar": self._work, "trabajo": self._work, "pagar": self._pay,
             "regalo": self._gift, "muro": self._wall, "afinidad": self._affinity,
             "duelo": self._duel,
             "playlist": self._playlist,
@@ -4462,6 +4460,42 @@ class StellaBot:
                 value = f"{abs(int(row['bank_delta'])):,}".replace(",", ".")
                 changes.append(f"Banco {'+' if int(row['bank_delta']) > 0 else '-'}{value}")
             lines.append(f"• {stamp} · {row['summary']} · {' / '.join(changes) or 'Sin variación visible'}")
+        await self._reply(room_id, "\n".join(lines), message)
+
+    async def _economy_storage_status(self, room_id, uid, name, args, message):
+        """Show the Qdrant endpoint and pending economy sync state to the owner only."""
+        authorized = self._is_owner(uid)
+        _audit_admin_operation("economy_storage_status", room_id, authorized)
+        if not authorized:
+            await self._reply(room_id, "Este diagnóstico está reservado al propietario de Stella.", message)
+            return
+        memory = getattr(self.store, "economy_memory", None)
+        diagnostics = getattr(memory, "diagnostics", {}) if memory is not None else {}
+        try:
+            outbox = await asyncio.to_thread(self.store.economy_sync_stats)
+        except Exception as exc:
+            outbox = {"pending": -1, "max_attempts": -1}
+            log.warning("Economy outbox status query failed (%s).", type(exc).__name__)
+        host = str(diagnostics.get("endpoint_host") or "no configurado")
+        scheme = str(diagnostics.get("endpoint_scheme") or "")
+        collection = str(diagnostics.get("collection") or "no configurada")
+        ready = bool(diagnostics.get("ready"))
+        last_error = str(diagnostics.get("last_error") or "")
+        if not ready:
+            connection_state = "pendiente / sin conexión"
+        elif last_error:
+            connection_state = f"reintentando sincronización ({last_error})"
+        else:
+            connection_state = "activo"
+        lines = [
+            "🔧 SINCRONIZACIÓN DE ECONOMÍA",
+            f"Qdrant: {connection_state}",
+            f"Endpoint: {scheme}://{host}" if scheme else f"Host: {host}",
+            f"Colección: {collection}",
+            f"Registros pendientes: {outbox['pending']}",
+            f"Máximo de reintentos: {outbox['max_attempts']}",
+            f"Último error: {last_error or 'ninguno'}",
+        ]
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _economy_admin(self, room_id, uid, name, args, message):

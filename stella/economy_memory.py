@@ -16,7 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -74,7 +74,10 @@ class QdrantEconomyMemory:
         if not self.configured:
             return "Qdrant de economía sin configurar"
         if not self.ready:
-            return "Qdrant de economía pendiente de restauración"
+            detail = f" ({self.last_error})" if self.last_error else ""
+            return f"Qdrant de economía pendiente de restauración{detail}"
+        if self.last_error:
+            return f"Qdrant conectado previamente; sincronización en reintento ({self.last_error})"
         semantic = (
             "Gemini Embedding indexado"
             if self.gemini_key and self.semantic_ready
@@ -84,6 +87,14 @@ class QdrantEconomyMemory:
 
     @property
     def diagnostics(self) -> dict[str, Any]:
+        endpoint_scheme = endpoint_host = ""
+        if self.url:
+            try:
+                endpoint = urlsplit(self.url)
+                endpoint_scheme = endpoint.scheme
+                endpoint_host = endpoint.hostname or ""
+            except ValueError:
+                pass
         return {
             "configured": self.configured,
             "ready": self.ready,
@@ -93,6 +104,8 @@ class QdrantEconomyMemory:
             "embedding_model": self.embedding_model,
             "embedding_dimensions": self.embedding_dimensions,
             "restore_mode": self.last_restore_mode,
+            "endpoint_scheme": endpoint_scheme,
+            "endpoint_host": endpoint_host,
             "last_error": self.last_error[:160],
         }
 
@@ -280,7 +293,7 @@ class QdrantEconomyMemory:
             operation_id,
         )
 
-    def persist(
+    def prepare_records(
         self,
         db,
         *,
@@ -288,10 +301,8 @@ class QdrantEconomyMemory:
         wager_ids: list[int] | tuple[int, ...] = (),
         event: dict[str, Any] | None = None,
         operation: dict[str, Any] | None = None,
-    ) -> None:
-        """Persist an exact snapshot and append the matching immutable transaction record."""
-        if not self.ready:
-            raise RuntimeError("Qdrant economy persistence has not completed startup restore")
+    ) -> list[dict[str, Any]]:
+        """Build deterministic Qdrant records without performing network I/O."""
         records: dict[str, dict[str, Any]] = {}
         for uid in dict.fromkeys(str(value) for value in user_ids if str(value)):
             record = self._user_record(db, uid)
@@ -301,20 +312,74 @@ class QdrantEconomyMemory:
             record = self._wager_record(db, wager_id)
             if record:
                 records[record["id"]] = record
-        transaction_record = None
         if event is not None:
-            transaction_record, _ = self._transaction_record(event)
-            records[transaction_record["id"]] = transaction_record
+            record, _ = self._transaction_record(event)
+            records[record["id"]] = record
         if operation is not None:
             record = self._operation_record(operation)
             records[record["id"]] = record
+        return list(records.values())
 
-        self._upsert(list(records.values()))
-        if transaction_record is not None and self.gemini_key:
-            # Embedding is auxiliary: never block a confirmed ledger write on Gemini latency.
-            self._semantic_executor.submit(
-                self._index_semantic_event, transaction_record["payload"]
+    def persist(
+        self,
+        db,
+        *,
+        user_ids: list[str] | tuple[str, ...] = (),
+        wager_ids: list[int] | tuple[int, ...] = (),
+        event: dict[str, Any] | None = None,
+        operation: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist records directly; normal economy mutations use SQLite's retry outbox."""
+        if not self.ready:
+            raise RuntimeError("Qdrant economy persistence has not completed startup restore")
+        records = self.prepare_records(
+            db, user_ids=user_ids, wager_ids=wager_ids, event=event, operation=operation
+        )
+        self._upsert(records)
+        if event is not None and self.gemini_key:
+            transaction_record = next(
+                (
+                    record for record in records
+                    if record.get("payload", {}).get("kind") == "transaction"
+                ),
+                None,
             )
+            if transaction_record is not None:
+                # Embedding is auxiliary: never block a confirmed ledger write on Gemini latency.
+                self._semantic_executor.submit(
+                    self._index_semantic_event, transaction_record["payload"]
+                )
+
+    def sync_outbox(self, store, *, limit: int = 100, force: bool = False) -> int:
+        """Retry queued exact economy records; acknowledge only after Qdrant accepts them."""
+        pending = store.pending_economy_sync(limit=limit, force=force)
+        if not pending:
+            return 0
+        try:
+            if not self.configured:
+                raise RuntimeError("Qdrant economy persistence is not configured")
+            records = [json.loads(str(row["record_json"])) for row in pending]
+            if any(not isinstance(record, dict) or not record.get("id") for record in records):
+                raise ValueError("Invalid economy outbox record")
+            self._ensure_collection()
+            self._upsert(records)
+        except Exception as exc:
+            self.last_error = type(exc).__name__
+            for row in pending:
+                try:
+                    store.retry_economy_sync(str(row["point_id"]), self.last_error)
+                except Exception:
+                    log.exception("Could not schedule an economy outbox retry.")
+            raise
+
+        store.complete_economy_sync(pending)
+        self.last_error = ""
+        if self.gemini_key:
+            for record in records:
+                payload = record.get("payload")
+                if isinstance(payload, dict) and payload.get("kind") == "transaction":
+                    self._semantic_executor.submit(self._index_semantic_event, payload)
+        return len(records)
 
     def _scroll_all(self) -> list[dict[str, Any]]:
         points: list[dict[str, Any]] = []
@@ -405,6 +470,9 @@ class QdrantEconomyMemory:
     def _restore_to_sqlite(self, store, points: list[dict[str, Any]]) -> dict[str, int]:
         users = wagers = operations = claims = transactions = 0
         with store._session(store.connect()) as db:
+            # Serialize restore against local economic writes. This makes the
+            # pending-outbox check authoritative for every restored snapshot.
+            db.execute("BEGIN IMMEDIATE")
             for point in points:
                 payload = point.get("payload")
                 if not isinstance(payload, dict) or payload.get("schema") != 1:
@@ -413,6 +481,14 @@ class QdrantEconomyMemory:
                 if kind == "user":
                     uid = str(payload.get("uid") or "").strip()
                     if not uid:
+                        continue
+                    # A local snapshot queued for Qdrant is newer than the remote
+                    # copy; never overwrite it while recovering from an outage.
+                    pending_snapshot = db.execute(
+                        "SELECT 1 FROM economy_sync_outbox WHERE point_id=?",
+                        (self._point_id(f"user:{uid}"),),
+                    ).fetchone()
+                    if pending_snapshot:
                         continue
                     exact = str(payload.get("points_text") or "0")
                     bank_exact = str(payload.get("bank_points_text") or "0")
@@ -473,6 +549,16 @@ class QdrantEconomyMemory:
                 elif kind == "wager":
                     wager_id = int(payload.get("id") or 0)
                     if wager_id <= 0:
+                        continue
+                    wager_point_key = (
+                        f"wager:{payload.get('room_id') or ''}:{wager_id}:"
+                        f"{payload.get('challenger_uid') or ''}:{payload.get('created_at')}"
+                    )
+                    pending_wager = db.execute(
+                        "SELECT 1 FROM economy_sync_outbox WHERE point_id=?",
+                        (self._point_id(wager_point_key),),
+                    ).fetchone()
+                    if pending_wager:
                         continue
                     db.execute(
                         """INSERT INTO point_wagers(
