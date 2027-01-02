@@ -6,9 +6,14 @@ import asyncio
 import os
 import time
 import uuid
+from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+
+class QdrantTemporarilyUnavailable(RuntimeError):
+    """Raised while a recent Qdrant transport failure is in its retry cooldown."""
 
 
 class QdrantSharedState:
@@ -33,6 +38,9 @@ class QdrantSharedState:
         self._owns_client = client is None
         self._collection_lock = asyncio.Lock()
         self._collection_ready = False
+        self._consecutive_failures = 0
+        self._retry_after = 0.0
+        self._value_cache: dict[str, str | None] = {}
 
     @property
     def configured(self) -> bool:
@@ -41,6 +49,19 @@ class QdrantSharedState:
     def _headers(self) -> dict[str, str]:
         return {"api-key": self.api_key, "Content-Type": "application/json"}
 
+    def _circuit_open(self) -> bool:
+        return time.monotonic() < self._retry_after
+
+    def _record_failure(self) -> None:
+        self._consecutive_failures = min(self._consecutive_failures + 1, 5)
+        delay = min(60.0, 5.0 * (2 ** (self._consecutive_failures - 1)))
+        self._retry_after = time.monotonic() + delay
+        self._collection_ready = False
+
+    def _record_success(self) -> None:
+        self._consecutive_failures = 0
+        self._retry_after = 0.0
+
     async def _http(self) -> httpx.AsyncClient:
         if not self.configured:
             raise RuntimeError("Qdrant is not configured for shared global settings")
@@ -48,9 +69,34 @@ class QdrantSharedState:
             self.client = httpx.AsyncClient(
                 timeout=httpx.Timeout(12, connect=4),
                 follow_redirects=False,
+                trust_env=False,
             )
             self._owns_client = True
         return self.client
+
+    async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        if self._circuit_open():
+            raise QdrantTemporarilyUnavailable(
+                "Qdrant connection is in retry cooldown after a transport failure"
+            )
+        client = await self._http()
+        try:
+            response = await client.request(method, url, **kwargs)
+        except httpx.TransportError:
+            self._record_failure()
+            raise
+        if response.status_code in {401, 403, 408, 425, 429} or response.status_code >= 500:
+            self._record_failure()
+        else:
+            self._record_success()
+        return response
+
+    def _cache_value(self, key: str, value: str | None) -> None:
+        self._value_cache.pop(key, None)
+        self._value_cache[key] = value
+        while len(self._value_cache) > 512:
+            oldest = next(iter(self._value_cache))
+            self._value_cache.pop(oldest, None)
 
     def _collection_url(self) -> str:
         return f"{self.url}/collections/{quote(self.collection, safe='')}"
@@ -65,13 +111,14 @@ class QdrantSharedState:
         async with self._collection_lock:
             if self._collection_ready:
                 return
-            client = await self._http()
-            response = await client.get(
+            response = await self._request(
+                "GET",
                 self._collection_url(),
                 headers=self._headers(),
             )
             if response.status_code == 404:
-                create = await client.put(
+                create = await self._request(
+                    "PUT",
                     self._collection_url(),
                     headers=self._headers(),
                     json={"vectors": {"size": 1, "distance": "Dot"}},
@@ -79,7 +126,8 @@ class QdrantSharedState:
                 # Another Render instance may create it at the same time.
                 if create.status_code not in {200, 201, 409}:
                     create.raise_for_status()
-                response = await client.get(
+                response = await self._request(
+                    "GET",
                     self._collection_url(),
                     headers=self._headers(),
                 )
@@ -98,27 +146,33 @@ class QdrantSharedState:
 
     async def get_setting(self, key: str) -> str | None:
         """Return a shared value, or None when the key has never been written."""
+        if self._circuit_open() and key in self._value_cache:
+            return self._value_cache[key]
         await self._ensure_collection()
-        client = await self._http()
-        response = await client.get(
+        response = await self._request(
+            "GET",
             f"{self._collection_url()}/points/{self._point_id(key)}",
             headers=self._headers(),
             params={"with_payload": "true", "with_vector": "false"},
         )
         if response.status_code == 404:
+            self._cache_value(key, None)
             return None
         response.raise_for_status()
         result = response.json().get("result")
         payload = result.get("payload", {}) if isinstance(result, dict) else {}
         if payload.get("key") != key or payload.get("value") is None:
+            self._cache_value(key, None)
             return None
-        return str(payload["value"])
+        value = str(payload["value"])
+        self._cache_value(key, value)
+        return value
 
     async def set_setting(self, key: str, value: str) -> None:
         """Upsert a stable point ID so all running instances see the same value."""
         await self._ensure_collection()
-        client = await self._http()
-        response = await client.put(
+        response = await self._request(
+            "PUT",
             f"{self._collection_url()}/points",
             headers=self._headers(),
             params={"wait": "true"},
@@ -135,6 +189,7 @@ class QdrantSharedState:
             },
         )
         response.raise_for_status()
+        self._cache_value(key, str(value))
 
     async def close(self) -> None:
         if self._owns_client and self.client is not None and not self.client.is_closed:

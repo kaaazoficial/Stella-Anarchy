@@ -313,3 +313,23 @@ async def test_opt_out_erases_both_recent_turns_and_durable_facts(memory):
     assert await store.set_enabled("room-a", "user-1", False) is True
     assert await store.load("room-a", "user-1") == []
     assert await store.load_facts("room-a", "user-1") == []
+
+
+
+@pytest.mark.asyncio
+async def test_ai_memory_transport_failure_enters_retry_cooldown(memory):
+    memory, _client = memory
+    calls = {"reads": 0}
+
+    async def fail_read(_room_id, _uid):
+        calls["reads"] += 1
+        raise httpx.ConnectError("simulated Qdrant outage")
+
+    memory._read_payload = fail_read
+    first = await memory.load_context("room-a", "user-a")
+    second = await memory.load_context("room-a", "user-a")
+
+    assert first == ([], [])
+    assert second == ([], [])
+    assert calls["reads"] == 1
+    assert memory._qdrant_in_retry_cooldown()

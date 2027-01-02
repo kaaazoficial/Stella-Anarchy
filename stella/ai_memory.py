@@ -90,6 +90,10 @@ def _serialize_identity_operation(method):
     return wrapped
 
 
+class QdrantRetryCooldownError(httpx.TransportError):
+    """Raised when persistent AI memory is waiting before its next Qdrant retry."""
+
+
 class QdrantConversationMemory:
     """Stores recent turns and durable, privacy-filtered facts per room/member."""
 
@@ -115,6 +119,9 @@ class QdrantConversationMemory:
             tuple[str, str],
             tuple[float, list[dict[str, str]], list[dict[str, Any]]],
         ] = {}
+        self._qdrant_failure_count = 0
+        self._qdrant_retry_after = 0.0
+        self._last_qdrant_failure_log_at = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -135,6 +142,29 @@ class QdrantConversationMemory:
     def _collection_url(self) -> str:
         return f"{self.url}/collections/{quote(self.collection, safe='')}"
 
+    def _qdrant_in_retry_cooldown(self) -> bool:
+        return time.monotonic() < self._qdrant_retry_after
+
+    def _record_qdrant_transport_failure(self, exc: Exception, operation: str) -> bool:
+        if not isinstance(exc, httpx.TransportError):
+            return False
+        self._qdrant_failure_count = min(self._qdrant_failure_count + 1, 5)
+        delay = min(60.0, 5.0 * (2 ** (self._qdrant_failure_count - 1)))
+        self._qdrant_retry_after = time.monotonic() + delay
+        now = time.monotonic()
+        if now - self._last_qdrant_failure_log_at >= 60.0:
+            log.warning(
+                "Persistent AI memory %s failed (%s); retrying after cooldown.",
+                operation,
+                type(exc).__name__,
+            )
+            self._last_qdrant_failure_log_at = now
+        return True
+
+    def _record_qdrant_success(self) -> None:
+        self._qdrant_failure_count = 0
+        self._qdrant_retry_after = 0.0
+
     async def _http(self) -> httpx.AsyncClient:
         if not self.enabled:
             raise RuntimeError("Qdrant AI memory is not configured")
@@ -142,6 +172,7 @@ class QdrantConversationMemory:
             self.client = httpx.AsyncClient(
                 timeout=httpx.Timeout(12, connect=4),
                 follow_redirects=False,
+                trust_env=False,
             )
             self._owns_client = True
         return self.client
@@ -154,6 +185,8 @@ class QdrantConversationMemory:
         return digest, point_id
 
     async def ensure_collection(self) -> None:
+        if self._qdrant_in_retry_cooldown():
+            raise QdrantRetryCooldownError("Qdrant AI memory is in retry cooldown")
         if self._ready:
             return
         async with self._lock:
@@ -179,6 +212,7 @@ class QdrantConversationMemory:
             if size is not None and int(size) != 1:
                 raise RuntimeError("Qdrant AI memory collection has an incompatible vector size")
             self._ready = True
+            self._record_qdrant_success()
 
     async def _cleanup_expired_if_due(self) -> None:
         """Avoid a collection-wide Qdrant range delete on the reply hot path.
@@ -313,6 +347,7 @@ class QdrantConversationMemory:
         payload = result.get("payload", {}) if isinstance(result, dict) else {}
         if payload.get("identity") != digest:
             return None
+        self._record_qdrant_success()
         if int(payload.get("expires_at", 0)) <= int(time.time()):
             await self.forget(room_id, uid)
             return None
@@ -351,6 +386,7 @@ class QdrantConversationMemory:
             }]},
         )
         response.raise_for_status()
+        self._record_qdrant_success()
         self._context_cache.pop((str(room_id), str(uid)), None)
         return True
 
@@ -421,7 +457,8 @@ class QdrantConversationMemory:
             self._cache_context(room_id, uid, payload)
             return self._cached_context(room_id, uid) or ([], [])
         except Exception as exc:
-            log.warning("Persistent AI context load failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "context load"):
+                log.warning("Persistent AI context load failed (%s).", type(exc).__name__)
             return [], []
 
     async def load(self, room_id: str, uid: str) -> list[dict[str, str]]:
@@ -434,7 +471,7 @@ class QdrantConversationMemory:
 
     @_serialize_identity_operation
     async def save(self, room_id: str, uid: str, turns: list[dict[str, Any]]) -> bool:
-        if not self.enabled or not room_id or not uid:
+        if not self.enabled or not room_id or not uid or self._qdrant_in_retry_cooldown():
             return False
         try:
             await self.ensure_collection()
@@ -450,14 +487,15 @@ class QdrantConversationMemory:
             )
             return await self._write_payload(room_id, uid, payload, enabled=True)
         except Exception as exc:
-            log.warning("Persistent AI memory save failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "save"):
+                log.warning("Persistent AI memory save failed (%s).", type(exc).__name__)
             return False
 
     @_serialize_identity_operation
     async def remember_fact(
         self, room_id: str, uid: str, content: str, *, topic: str = "nota"
     ) -> str | None:
-        if not self.enabled or not room_id or not uid:
+        if not self.enabled or not room_id or not uid or self._qdrant_in_retry_cooldown():
             return None
         cleaned = self._clean_facts([{
             "id": uuid.uuid4().hex[:12],
@@ -493,7 +531,8 @@ class QdrantConversationMemory:
             await self._write_payload(room_id, uid, payload, enabled=True)
             return new_fact["id"]
         except Exception as exc:
-            log.warning("Persistent AI fact-memory save failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "fact save"):
+                log.warning("Persistent AI fact-memory save failed (%s).", type(exc).__name__)
             return None
 
     async def remember_from_message(self, room_id: str, uid: str, value: str) -> list[str]:
@@ -527,11 +566,12 @@ class QdrantConversationMemory:
             payload["facts"] = json.dumps(remaining, ensure_ascii=False, separators=(",", ":"))
             return await self._write_payload(room_id, uid, payload, enabled=True)
         except Exception as exc:
-            log.warning("Persistent AI fact-memory deletion failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "fact deletion"):
+                log.warning("Persistent AI fact-memory deletion failed (%s).", type(exc).__name__)
             return False
 
     async def is_enabled(self, room_id: str, uid: str) -> bool:
-        if not self.enabled or not room_id or not uid:
+        if not self.enabled or not room_id or not uid or self._qdrant_in_retry_cooldown():
             return False
         try:
             await self.ensure_collection()
@@ -541,12 +581,13 @@ class QdrantConversationMemory:
             # Only an explicit, durable opt-out tombstone disables it.
             return payload is None or payload.get("enabled") is not False
         except Exception as exc:
-            log.warning("Persistent AI memory preference read failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "preference read"):
+                log.warning("Persistent AI memory preference read failed (%s).", type(exc).__name__)
             return False
 
     @_serialize_identity_operation
     async def set_enabled(self, room_id: str, uid: str, enabled: bool) -> bool:
-        if not self.enabled or not room_id or not uid:
+        if not self.enabled or not room_id or not uid or self._qdrant_in_retry_cooldown():
             return False
         try:
             await self.ensure_collection()
@@ -559,17 +600,18 @@ class QdrantConversationMemory:
             payload["facts"] = "[]"
             return await self._write_payload(room_id, uid, payload, enabled=False)
         except Exception as exc:
-            log.warning(
-                "Persistent AI memory %s failed (%s).",
-                "opt-in" if enabled else "opt-out",
-                type(exc).__name__,
-            )
+            if not self._record_qdrant_transport_failure(exc, "preference update"):
+                log.warning(
+                    "Persistent AI memory %s failed (%s).",
+                    "opt-in" if enabled else "opt-out",
+                    type(exc).__name__,
+                )
             return False
 
     @_serialize_identity_operation
     async def clear(self, room_id: str, uid: str) -> bool:
         """Erase recent conversation turns while preserving durable facts and opt-in."""
-        if not self.enabled or not room_id or not uid:
+        if not self.enabled or not room_id or not uid or self._qdrant_in_retry_cooldown():
             return False
         try:
             await self.ensure_collection()
@@ -579,12 +621,13 @@ class QdrantConversationMemory:
             payload["turns"] = "[]"
             return await self._write_payload(room_id, uid, payload, enabled=True)
         except Exception as exc:
-            log.warning("Persistent AI memory clear failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "clear"):
+                log.warning("Persistent AI memory clear failed (%s).", type(exc).__name__)
             return False
 
     @_serialize_identity_operation
     async def forget(self, room_id: str, uid: str) -> bool:
-        if not self.enabled or not room_id or not uid:
+        if not self.enabled or not room_id or not uid or self._qdrant_in_retry_cooldown():
             return False
         try:
             await self.ensure_collection()
@@ -600,7 +643,8 @@ class QdrantConversationMemory:
             self._context_cache.pop((str(room_id), str(uid)), None)
             return True
         except Exception as exc:
-            log.warning("Persistent AI memory deletion failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "delete"):
+                log.warning("Persistent AI memory deletion failed (%s).", type(exc).__name__)
             return False
 
     async def close(self) -> None:

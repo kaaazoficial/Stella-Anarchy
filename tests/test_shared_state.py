@@ -123,3 +123,47 @@ def test_room_silence_commands_recognize_natural_activation_and_resume_phrases()
     assert all(StellaBot._is_room_resume_request(phrase) for phrase in resume_phrases)
     assert StellaBot._is_room_silence_request("Stella, ya no hables en este chat/sala")
 
+
+
+
+@pytest.mark.asyncio
+async def test_qdrant_transport_failure_uses_cached_setting_and_opens_circuit():
+    calls = {"point_reads": 0, "fail": False}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/collections/stella_global_state":
+            return httpx.Response(
+                200,
+                request=request,
+                json={"result": {"config": {"params": {"vectors": {"size": 1}}}}},
+            )
+        if "/points/" in request.url.path and request.method == "GET":
+            calls["point_reads"] += 1
+            if calls["fail"]:
+                raise httpx.ConnectError("simulated Qdrant outage", request=request)
+            return httpx.Response(
+                200,
+                request=request,
+                json={"result": {"payload": {"key": "mute", "value": "1"}}},
+            )
+        return httpx.Response(404, request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    state = QdrantSharedState(
+        url="https://qdrant.example",
+        api_key="test-key",
+        client=client,
+    )
+    assert await state.get_setting("mute") == "1"
+    calls["fail"] = True
+
+    with pytest.raises(httpx.ConnectError):
+        await state.get_setting("mute")
+    reads_after_failure = calls["point_reads"]
+
+    # A second access uses the last verified value and does not hit Qdrant again.
+    assert await state.get_setting("mute") == "1"
+    assert calls["point_reads"] == reads_after_failure
+
+    await state.close()
+    await client.aclose()

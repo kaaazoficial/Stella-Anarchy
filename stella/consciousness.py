@@ -113,6 +113,8 @@ class StellaConsciousness:
         self._rooms: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._restore_pending: set[str] = set()
         self._loaded: set[str] = set()
+        self._restore_retry_after: dict[str, float] = {}
+        self._global_restore_retry_after = 0.0
         self._last_persist: dict[str, float] = {}
         self._global_last_persist = 0.0
         self._global_restored = False
@@ -332,7 +334,14 @@ class StellaConsciousness:
 
     def request_restore(self, room_id: str) -> bool:
         key = str(room_id or "").strip()
-        if not key or key in self._loaded or key in self._restore_pending:
+        now = time.monotonic()
+        if (
+            not key
+            or key in self._loaded
+            or key in self._restore_pending
+            or now < self._global_restore_retry_after
+            or now < self._restore_retry_after.get(key, 0.0)
+        ):
             return False
         self._restore_pending.add(key)
         self._last_persist[key] = time.monotonic()
@@ -357,7 +366,11 @@ class StellaConsciousness:
                                 self._global[field] = max(self._global[field], max(0, int(saved_global.get(field, 0))))
                     self._global_restored = True
                 except Exception as exc:
-                    log.warning("Consciousness self-model restore failed (%s).", type(exc).__name__)
+                    retry_at = time.monotonic() + 60.0
+                    self._global_restore_retry_after = retry_at
+                    self._restore_retry_after[key] = retry_at
+                    log.warning("Consciousness self-model restore failed (%s); retrying after cooldown.", type(exc).__name__)
+                    return False
             raw = await asyncio.wait_for(
                 shared_state.get_setting(f"stella_consciousness:v1:room:{key}"), timeout=1.5
             )
@@ -401,11 +414,13 @@ class StellaConsciousness:
                         max(0, int(saved_learning.get(field, 0))),
                     )
             self._loaded.add(key)
+            self._restore_retry_after.pop(key, None)
             return True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("Consciousness restore failed (%s).", type(exc).__name__)
+            self._restore_retry_after[key] = time.monotonic() + 60.0
+            log.warning("Consciousness restore failed (%s); retrying after cooldown.", type(exc).__name__)
             return False
         finally:
             self._restore_pending.discard(key)
