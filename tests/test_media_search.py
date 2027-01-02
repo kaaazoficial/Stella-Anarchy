@@ -407,3 +407,14 @@ def test_openverse_fallback_rejects_non_commercial_and_uncredited_licenses(monke
     monkeypatch.setattr(media_search.httpx, "AsyncClient", lambda **_kwargs: OpenverseClient())
 
     assert asyncio.run(media_search.fetch_open_media("portrait", kind="image")) is None
+
+
+def test_gif_candidate_allows_large_source_for_later_webp_conversion():
+    url = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Large_animated.gif"
+    candidate = media_search._candidate({
+        "mime": "image/gif",
+        "size": media_search.MAX_MEDIA_BYTES + 100_000,
+        "url": url,
+    }, "gif")
+    assert candidate == (url, "image/gif")
+    assert media_search.MAX_SOURCE_GIF_BYTES > media_search.MAX_MEDIA_BYTES
