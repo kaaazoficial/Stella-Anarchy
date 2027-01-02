@@ -21,6 +21,9 @@ COMMONS_PAGE_BASE = "https://commons.wikimedia.org/wiki/"
 USER_AGENT = "Stella-Anarchy/1.0 (https://github.com/kaaazoficial/Stella-Anarchy)"
 TIMEOUT_SECONDS = 9.0
 MAX_MEDIA_BYTES = 512 * 1024
+# Source GIFs may be larger than Anarchy's upload cap: Stella converts them
+# to animated WebP before upload, so only the encoded output must fit 512 KiB.
+MAX_SOURCE_GIF_BYTES = 8 * 1024 * 1024
 MAX_CANDIDATES = 8
 MAX_SEARCH_TERMS = 4
 RESULTS_PER_QUERY = 35
@@ -176,7 +179,7 @@ def _candidate(info: dict[str, Any], kind: str) -> tuple[str, str] | None:
             size = int(info.get("size") or 0)
         except (TypeError, ValueError):
             return None
-        if size <= 0 or size > MAX_MEDIA_BYTES:
+        if size <= 0 or size > MAX_SOURCE_GIF_BYTES:
             return None
         url = _valid_commons_url(info.get("url"), kind)
         return (url, "image/gif") if url else None
@@ -257,6 +260,7 @@ def _pages_from_payload(payload: Any) -> list[dict[str, Any]]:
 
 
 async def _download(client: Any, url: str, expected_mime: str) -> bytes | None:
+    max_bytes = MAX_SOURCE_GIF_BYTES if expected_mime == "image/gif" else MAX_MEDIA_BYTES
     try:
         async with client.stream(
             "GET",
@@ -273,20 +277,20 @@ async def _download(client: Any, url: str, expected_mime: str) -> bytes | None:
                 declared_size = int(response.headers.get("content-length") or 0)
             except (TypeError, ValueError):
                 declared_size = 0
-            if declared_size > MAX_MEDIA_BYTES:
+            if declared_size > max_bytes:
                 return None
             chunks: list[bytes] = []
             total = 0
             async for chunk in response.aiter_bytes():
                 total += len(chunk)
-                if total > MAX_MEDIA_BYTES:
+                if total > max_bytes:
                     return None
                 chunks.append(chunk)
         payload = b"".join(chunks)
         if expected_mime == "image/gif" and not payload.startswith((b"GIF87a", b"GIF89a")):
             return None
         image_info = validate_avatar_image_bytes(
-            payload, expected_mime, max_bytes=MAX_MEDIA_BYTES
+            payload, expected_mime, max_bytes=max_bytes
         )
         if expected_mime == "image/gif" and int(image_info.get("frames") or 1) < 2:
             return None
