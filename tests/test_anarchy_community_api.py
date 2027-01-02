@@ -177,6 +177,32 @@ def test_community_delete_message_does_not_require_a_member_uid():
 
 
 
+def test_profile_updates_validate_prefix_cover_and_gallery_contract():
+    async def scenario():
+        client = FakeClient({"kind": "community"})
+        api = AnarchyCommunityAPI(client)
+        assert (await api.update_profile(commandPrefix="$")).get("ok")
+        assert client.calls[-1][2] == {"commandPrefix": "$"}
+
+        invalid_prefix = await api.update_profile(commandPrefix="?")
+        assert invalid_prefix["error_code"] == "invalid_prefix"
+        invalid_cover = await api.update_profile(cover="https://example.com/cover.png")
+        assert invalid_cover["error_code"] == "cover_must_be_uploaded_as_bytes"
+        invalid_gallery = await api.update_profile(gallery=[{"refId": "bad ref"}])
+        assert invalid_gallery["error_code"] == "invalid_gallery"
+
+        gallery = [{"refId": "g7k2p9", "caption": "Logo"}, {"refId": "h1x0c3"}]
+        updated = await api.update_profile(gallery=gallery, cover=None)
+        assert updated["ok"]
+        assert client.calls[-1][2] == {"gallery": gallery, "cover": None}
+
+        settings = await api.get_profile_settings()
+        assert settings["ok"]
+        assert client.calls[-1][0:3] == ("PATCH", "/me", {})
+
+    asyncio.run(scenario())
+
+
 def test_public_profile_and_community_dm_routes():
     async def scenario():
         client = FakeClient({"kind": "community"})
