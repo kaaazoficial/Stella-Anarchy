@@ -165,3 +165,66 @@ def test_qdrant_restores_custom_profile_title_and_unlock(tmp_path, monkeypatch):
 
     memory.close()
     second.close()
+
+
+
+class OfflineQdrantClient:
+    def get(self, url, *, headers=None, params=None):
+        raise httpx.ConnectError("simulated network outage", request=httpx.Request("GET", url))
+
+    def put(self, url, *, headers=None, params=None, json=None):
+        raise httpx.ConnectError("simulated network outage", request=httpx.Request("PUT", url))
+
+    def post(self, url, *, headers=None, json=None):
+        raise httpx.ConnectError("simulated network outage", request=httpx.Request("POST", url))
+
+    def close(self):
+        pass
+
+
+def test_economy_works_offline_and_qdrant_outbox_recovers_after_reconnect(tmp_path, monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_EMBEDDING_API_KEY", raising=False)
+
+    store = Store(tmp_path / "active.sqlite3")
+    store.initialize()
+    offline_memory = QdrantEconomyMemory(client=OfflineQdrantClient())
+    store.economy_memory = offline_memory
+
+    assert store.grant_points("member-outbox", "Miembro", 100)[0] == "ok"
+    work = store.claim_work_reward("member-outbox", 10_000, 30, 50_000)
+    assert work[0] == "ok"
+    assert work[1] == 10_100
+    assert work[2] == 10_000
+    assert store.economy_sync_stats()["pending"] > 0
+
+    try:
+        offline_memory.sync_outbox(store, force=True)
+    except httpx.ConnectError:
+        pass
+    else:
+        raise AssertionError("The offline Qdrant client should fail")
+    assert store.points_balance("member-outbox") == 10_100
+    assert store.economy_sync_stats()["pending"] > 0
+
+    offline_memory.close()
+    qdrant = FakeQdrantClient()
+    recovery_memory = QdrantEconomyMemory(client=qdrant)
+    store.economy_memory = recovery_memory
+    synced = recovery_memory.sync_outbox(store, force=True)
+    assert synced > 0
+    assert store.economy_sync_stats()["pending"] == 0
+
+    restored = Store(tmp_path / "restored-outbox.sqlite3")
+    restored.initialize()
+    second_memory = QdrantEconomyMemory(client=qdrant)
+    result = second_memory.restore_or_bootstrap(restored)
+    assert result["mode"] == "restored_existing"
+    assert restored.points_balance("member-outbox") == 10_100
+    assert second_memory.ready is True
+
+    recovery_memory.close()
+    second_memory.close()
