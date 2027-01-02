@@ -66,6 +66,8 @@ class StellaSettings(BaseSettings):
     webhook_secret: str = Field(default="", validation_alias="ANARCHY_WEBHOOK_SECRET")
     community_bot_token: str = Field(default="", validation_alias="ANARCHY_COMMUNITY_BOT_TOKEN")
     api_base: str = Field(default="https://api.anarchyapps.org/bot-api/v1", validation_alias="ANARCHY_API_BASE")
+    anarchy_transport: str = Field(default="rest", validation_alias="ANARCHY_TRANSPORT")
+    grpc_target: str = Field(default="grpc.anarchyapps.org:443", validation_alias="ANARCHY_GRPC_TARGET")
     version: str = Field(default="1.0.0", validation_alias="STELLA_VERSION")
 
     @property
@@ -88,6 +90,22 @@ class StellaSettings(BaseSettings):
     @classmethod
     def normalize_tts_voice(cls, value: object) -> str:
         return str(value or "").strip() or "es-CL-CatalinaNeural"
+
+    @field_validator("anarchy_transport", mode="before")
+    @classmethod
+    def normalize_anarchy_transport(cls, value: object) -> str:
+        transport = str(value or "rest").strip().casefold()
+        if transport not in {"rest", "grpc"}:
+            raise ValueError("ANARCHY_TRANSPORT debe ser rest o grpc.")
+        return transport
+
+    @field_validator("grpc_target", mode="before")
+    @classmethod
+    def normalize_grpc_target(cls, value: object) -> str:
+        target = str(value or "grpc.anarchyapps.org:443").strip()
+        if not target or "://" in target or "/" in target:
+            raise ValueError("ANARCHY_GRPC_TARGET debe tener formato host:port.")
+        return target
 
 
 def _uid_set(value: object) -> frozenset[str]:
