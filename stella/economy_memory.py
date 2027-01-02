@@ -467,6 +467,9 @@ class QdrantEconomyMemory:
     def _restore_to_sqlite(self, store, points: list[dict[str, Any]]) -> dict[str, int]:
         users = wagers = operations = claims = transactions = 0
         with store._session(store.connect()) as db:
+            # Serialize restore against local economic writes. This makes the
+            # pending-outbox check authoritative for every restored snapshot.
+            db.execute("BEGIN IMMEDIATE")
             for point in points:
                 payload = point.get("payload")
                 if not isinstance(payload, dict) or payload.get("schema") != 1:
