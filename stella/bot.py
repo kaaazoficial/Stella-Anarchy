@@ -3907,21 +3907,32 @@ class StellaBot:
 
     async def _bot_avatar(self, room_id, uid, name, args, message):
         if not self._is_admin(uid):
-            await self._reply(room_id, "No tienes permisos para cambiar el avatar de Stella.", message)
+            await self._reply(room_id, "No tienes permisos para cambiar las imágenes del perfil de Stella.", message)
             return
-        if not args.strip():
-            await self._reply(room_id, "Uso: !avatarbot <URL HTTPS de imagen directa>. Formatos: PNG, JPG, WebP o GIF; máximo 512 KB. Hosts admitidos: Wikimedia Commons, Imgur, Unsplash y Pexels.", message)
+        raw = str(args or "").strip()
+        if not raw:
+            await self._reply(room_id, "Uso: !avatarbot [icono|portada|galeria] URL HTTPS. Formatos: PNG, JPG, WebP o GIF; máximo 512 KB. Hosts admitidos: Wikimedia Commons, Imgur, Unsplash y Pexels.", message)
             return
+        parts = raw.split(maxsplit=1)
+        target = parts[0].casefold() if len(parts) > 1 and parts[0].casefold() in {"icono", "portada", "galeria"} else "icono"
+        url = parts[1] if target != "icono" or (len(parts) > 1 and parts[0].casefold() == "icono") else raw
         try:
-            content, mime, details = await self.services.fetch_avatar_image(args.strip().strip("<>"))
+            content, mime, details = await self.services.fetch_avatar_image(url.strip().strip("<>"))
         except (ValueError, RuntimeError, httpx.HTTPError) as exc:
-            await self._reply(room_id, f"No pude validar el avatar: {str(exc)[:220]}", message)
+            await self._reply(room_id, f"No pude validar la imagen: {str(exc)[:220]}", message)
             return
-        result = await self.platform.upload_bytes("/me/icon", content, mime)
+        api = getattr(self, "anarchy_api", None)
+        uploader = {
+            "icono": getattr(api, "set_icon", None),
+            "portada": getattr(api, "set_cover", None),
+            "galeria": getattr(api, "add_gallery_image", None),
+        }.get(target)
+        result = await uploader(content, mime) if callable(uploader) else {"ok": False, "status": 503}
         if result.get("ok"):
-            await self._reply(room_id, f"Avatar de Stella actualizado ({details['format']} · {details['width']}×{details['height']}).", message)
+            label = {"icono": "Icono", "portada": "Portada", "galeria": "Imagen de galería"}[target]
+            await self._reply(room_id, f"{label} de Stella actualizado ({details['format']} · {details['width']}×{details['height']}).", message)
         else:
-            await self._reply(room_id, f"Anarchy no aceptó el avatar (HTTP {result.get('status')}). No se aplicaron cambios.", message)
+            await self._reply(room_id, f"Anarchy no aceptó la imagen del perfil (HTTP {result.get('status')}). No se aplicaron cambios.", message)
 
     async def _music_volume(self, room_id, uid, name, args, message):
         state = self.voice.rooms.get(room_id)
@@ -4819,6 +4830,125 @@ class StellaBot:
                 "Las sanciones y operaciones económicas requieren permisos de Anarchy y una invocación explícita del staff.",
                 message,
             )
+            return
+
+        if action in {"identidad", "identity", "estado"}:
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede consultar la identidad técnica del bot.", message)
+                return
+            result = await api.get_profile() if api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar GET /me."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            bot_data = data.get("bot") if isinstance(data.get("bot"), dict) else data
+            webhook = bot_data.get("webhook") if isinstance(bot_data.get("webhook"), dict) else {}
+            await self._reply(
+                room_id,
+                "✦ IDENTIDAD ANARCHY DE STELLA ✦\n"
+                f"Tipo: {bot_data.get('kind', '—')} · ID: {str(bot_data.get('botId') or '—')[:80]}\n"
+                f"Leer todos los mensajes: {'sí' if bot_data.get('readAllMessages') is True else 'no'}\n"
+                f"Moderación: {'habilitada' if bot_data.get('canModerate') is True else 'no habilitada'} · Billetera: {'habilitada' if bot_data.get('canUseWallet') is True else 'no habilitada'}\n"
+                f"Modo de eventos: {bot_data.get('eventsMode', '—')} · Prefijo: {bot_data.get('commandPrefix', '—')}\n"
+                f"Webhook: {webhook.get('status') or webhook.get('state') or 'sin estado informado'}",
+                message,
+            )
+            return
+
+        if action in {"webhook", "webhooks"}:
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede consultar o probar el webhook.", message)
+                return
+            subparts = rest.split(maxsplit=1)
+            mode = subparts[0].casefold() if subparts else "fallos"
+            tail = subparts[1].strip() if len(subparts) > 1 else ""
+            if mode in {"prueba", "probar", "test"}:
+                result = await api.test_event_delivery() if api is not None else None
+                if isinstance(result, dict) and result.get("ok"):
+                    response = "Prueba de entrega solicitada a Anarchy. El evento ping no publica mensajes en las salas."
+                else:
+                    response = self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", f"Anarchy rechazó la prueba del webhook (HTTP {result.get('status') if isinstance(result, dict) else '—'}).")
+                await self._reply(room_id, response, message)
+                return
+            try:
+                limit = int(tail or "10")
+            except ValueError:
+                limit = 0
+            if mode not in {"fallos", "errores", "failures", "lista"} or not 1 <= limit <= 50:
+                await self._reply(room_id, f"Uso: {prefix}anarchy webhook prueba | fallos [1-50].", message)
+                return
+            result = await api.webhook_failures(limit=limit) if api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar el historial de fallos del webhook."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            failures = data.get("failures") if isinstance(data.get("failures"), list) else data.get("items")
+            failures = failures if isinstance(failures, list) else []
+            lines = ["✦ DIAGNÓSTICO DEL WEBHOOK · FALLOS RECIENTES ✦"]
+            for item in failures[:limit]:
+                if not isinstance(item, dict):
+                    continue
+                lines.append(
+                    f"Evento: {str(item.get('eventId') or item.get('id') or '—')[:48]} · "
+                    f"HTTP: {item.get('status') or item.get('statusCode') or '—'} · "
+                    f"Código: {str(item.get('errorCode') or item.get('code') or item.get('error') or '—')[:90]} · "
+                    f"Fecha: {str(item.get('createdAt') or item.get('timestamp') or '—')[:48]}"
+                )
+            if not failures:
+                lines.append("Anarchy no devolvió fallos recientes.")
+            await self._reply(room_id, "\n".join(lines)[:1800], message)
+            return
+
+        if action in {"salas", "salas-en-vivo", "live-rooms", "llamadas"}:
+            result = await community_api.live_rooms() if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar las salas de voz/vídeo de Anarchy."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            rooms = data.get("roomList") if isinstance(data.get("roomList"), list) else []
+            lines = ["✦ SALAS ANARCHY DISPONIBLES ✦"]
+            for item in rooms[:15]:
+                if not isinstance(item, dict):
+                    continue
+                thread = str(item.get("threadId") or item.get("id") or "—")
+                title = safe_display_name(item.get("title") or item.get("name"), fallback="Sala activa", max_length=70)
+                media = "vídeo" if item.get("videoEnabled") or item.get("hasVideo") else "voz"
+                lines.append(f"• {title} · {media} · ID: {thread[:80]}")
+            if not rooms:
+                lines.append("No hay salas de voz/vídeo activas disponibles.")
+            lines.append(f"Para conectar a la sala de este chat: {prefix}join.")
+            await self._reply(room_id, "\n".join(lines)[:1800], message)
+            return
+
+        if action in {"botperfil", "perfilbot", "profile-bot"}:
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede modificar el perfil de Stella.", message)
+                return
+            field, separator, value = rest.partition("|")
+            field = field.strip().casefold()
+            value = value.strip()
+            fields = {
+                "nombre": ("name", value),
+                "estado": ("status", None if value == "-" else value),
+                "bio": ("bio", None if value == "-" else value),
+                "fondo": ("backgroundColor", value),
+                "acento": ("accentColor", value),
+                "animacion": ("coverAnimation", None if value == "-" else value.casefold()),
+                "prefijo": ("commandPrefix", value),
+            }
+            if not separator or field not in fields:
+                await self._reply(room_id, f"Uso: {prefix}anarchy botperfil nombre|texto, estado|texto, bio|texto, fondo|#RRGGBB, acento|#RRGGBB, animacion|none/slow/blur o prefijo|!. Usa - para vaciar estado, bio o animación.", message)
+                return
+            key, profile_value = fields[field]
+            if profile_value == "":
+                await self._reply(room_id, "El valor no puede estar vacío; usa - para vaciar los campos que lo permiten.", message)
+                return
+            result = await api.update_profile(**{key: profile_value}) if api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                await self._reply(room_id, f"Perfil de Stella actualizado: {field}.", message)
+            else:
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, f"Anarchy no aceptó la actualización del perfil (HTTP {result.get('status') if isinstance(result, dict) else '—'})."), message)
             return
 
         if action in {"perfil", "profile"}:
