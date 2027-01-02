@@ -476,6 +476,14 @@ class QdrantEconomyMemory:
                     uid = str(payload.get("uid") or "").strip()
                     if not uid:
                         continue
+                    # A local snapshot queued for Qdrant is newer than the remote
+                    # copy; never overwrite it while recovering from an outage.
+                    pending_snapshot = db.execute(
+                        "SELECT 1 FROM economy_sync_outbox WHERE point_id=?",
+                        (self._point_id(f"user:{uid}"),),
+                    ).fetchone()
+                    if pending_snapshot:
+                        continue
                     exact = str(payload.get("points_text") or "0")
                     bank_exact = str(payload.get("bank_points_text") or "0")
                     db.execute(
@@ -535,6 +543,16 @@ class QdrantEconomyMemory:
                 elif kind == "wager":
                     wager_id = int(payload.get("id") or 0)
                     if wager_id <= 0:
+                        continue
+                    wager_point_key = (
+                        f"wager:{payload.get('room_id') or ''}:{wager_id}:"
+                        f"{payload.get('challenger_uid') or ''}:{payload.get('created_at')}"
+                    )
+                    pending_wager = db.execute(
+                        "SELECT 1 FROM economy_sync_outbox WHERE point_id=?",
+                        (self._point_id(wager_point_key),),
+                    ).fetchone()
+                    if pending_wager:
                         continue
                     db.execute(
                         """INSERT INTO point_wagers(
