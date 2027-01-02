@@ -2573,24 +2573,68 @@ class StellaBot:
             ).strip()
             if candidate != command_content:
                 command_content = candidate
-        # A command prefix in the user's own reply is an explicit invocation,
-        # regardless of whether the parent message belongs to Stella or another member.
-        prefixed_command = next(
-            (item for item in prefixes if command_content.startswith(item) and len(command_content) > len(item)),
+        # Prefer Anarchy's parsed command object. It already knows the bot's
+        # configured commandPrefix (including $, %, &, *, +, =, ~ and >), so
+        # local prefix guesses must not be the source of truth for API commands.
+        native_command = next(
+            (
+                candidate
+                for source in event_containers
+                if isinstance((candidate := source.get("command")), dict)
+            ),
             None,
         )
+        native_command_name = (
+            str(native_command.get("name") or "").strip().casefold()
+            if isinstance(native_command, dict) else ""
+        )
+        native_command_request = None
+        if re.fullmatch(r"[a-z0-9_-]{1,64}", native_command_name):
+            native_command_text = native_command.get("text")
+            if not isinstance(native_command_text, str):
+                native_args = native_command.get("args")
+                native_command_text = (
+                    " ".join(
+                        str(argument).strip()
+                        for argument in native_args
+                        if isinstance(argument, (str, int, float))
+                        and not isinstance(argument, bool)
+                    )
+                    if isinstance(native_args, list) else ""
+                )
+            native_tail = native_command_text.strip()
+            native_command_request = f"!{native_command_name}" + (
+                f" {native_tail}" if native_tail else ""
+            )
+
+        # A command prefix in the user's own reply is an explicit invocation,
+        # regardless of whether the parent message belongs to Stella or another member.
+        prefixed_command = (
+            "!" if native_command_request is not None else next(
+                (
+                    item for item in prefixes
+                    if command_content.startswith(item) and len(command_content) > len(item)
+                ),
+                None,
+            )
+        )
         prefixed_named_call = re.search(
-            r"(?<!\w)@?(?:stella|stell|stela)(?!\w)\s*([-!/]\s*.+)$",
+            r"(?<!\w)@?(?:stella|stell|stela)(?!\w)\s*([-!/ ]\s*.+)$",
             content,
             flags=re.IGNORECASE,
         )
         request_text = (
-            prefixed_named_call.group(1).strip()
+            native_command_request
+            if native_command_request is not None
+            else prefixed_named_call.group(1).strip()
             if prefixed_named_call
             else direct_call if direct_call is not None
             else command_content
         )
-        prefix = next((item for item in prefixes if item and request_text.startswith(item)), None)
+        prefix = (
+            "!" if native_command_request is not None
+            else next((item for item in prefixes if item and request_text.startswith(item)), None)
+        )
         room_control_command = self._room_control_command(request_text, prefix)
         room_control_requested = (
             self._is_room_silence_request(request_text)
