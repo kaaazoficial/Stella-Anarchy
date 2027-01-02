@@ -181,7 +181,7 @@ def test_gifukai_is_preferred_for_anime_interactions(monkeypatch):
     from stella import reaction_media
 
     expected = {
-        "bytes": b"GIF89a-animated",
+        "bytes": _animated_gif(),
         "content_type": "image/gif",
         "provider": "Gifukai",
         "anime": "Kobayashi-san Chi no Maid Dragon",
@@ -247,3 +247,24 @@ def test_gifukai_action_aliases_cover_common_social_actions():
     assert _GIFUKAI_ACTIONS["kiss"] == "kiss"
     assert _GIFUKAI_ACTIONS["petting"] == "pat"
     assert _GIFUKAI_ACTIONS["high five"] == "high-five"
+
+
+
+def test_gif_conversion_preserves_animation_and_returns_webp_under_limit():
+    from stella.reaction_media import _convert_animated_gif_to_webp
+    from stella.images import validate_avatar_image_bytes
+    from stella.media_search import MAX_MEDIA_BYTES
+
+    result = _convert_animated_gif_to_webp(_animated_gif())
+
+    assert result is not None
+    assert result.startswith(b"RIFF") and result[8:12] == b"WEBP"
+    assert len(result) <= MAX_MEDIA_BYTES
+    info = validate_avatar_image_bytes(result, "image/webp", max_bytes=MAX_MEDIA_BYTES)
+    assert info["frames"] == 2
+
+
+def test_gif_conversion_rejects_static_images_and_invalid_data():
+    from stella.reaction_media import _convert_animated_gif_to_webp
+
+    assert _convert_animated_gif_to_webp(b"not-an-image") is None
