@@ -90,6 +90,10 @@ def _serialize_identity_operation(method):
     return wrapped
 
 
+class QdrantRetryCooldownError(httpx.TransportError):
+    """Raised when persistent AI memory is waiting before its next Qdrant retry."""
+
+
 class QdrantConversationMemory:
     """Stores recent turns and durable, privacy-filtered facts per room/member."""
 
@@ -115,6 +119,9 @@ class QdrantConversationMemory:
             tuple[str, str],
             tuple[float, list[dict[str, str]], list[dict[str, Any]]],
         ] = {}
+        self._qdrant_failure_count = 0
+        self._qdrant_retry_after = 0.0
+        self._last_qdrant_failure_log_at = 0.0
 
     @property
     def enabled(self) -> bool:
@@ -134,6 +141,29 @@ class QdrantConversationMemory:
 
     def _collection_url(self) -> str:
         return f"{self.url}/collections/{quote(self.collection, safe='')}"
+
+    def _qdrant_in_retry_cooldown(self) -> bool:
+        return time.monotonic() < self._qdrant_retry_after
+
+    def _record_qdrant_transport_failure(self, exc: Exception, operation: str) -> bool:
+        if not isinstance(exc, httpx.TransportError):
+            return False
+        self._qdrant_failure_count = min(self._qdrant_failure_count + 1, 5)
+        delay = min(60.0, 5.0 * (2 ** (self._qdrant_failure_count - 1)))
+        self._qdrant_retry_after = time.monotonic() + delay
+        now = time.monotonic()
+        if now - self._last_qdrant_failure_log_at >= 60.0:
+            log.warning(
+                "Persistent AI memory %s failed (%s); retrying after cooldown.",
+                operation,
+                type(exc).__name__,
+            )
+            self._last_qdrant_failure_log_at = now
+        return True
+
+    def _record_qdrant_success(self) -> None:
+        self._qdrant_failure_count = 0
+        self._qdrant_retry_after = 0.0
 
     async def _http(self) -> httpx.AsyncClient:
         if not self.enabled:
@@ -155,6 +185,8 @@ class QdrantConversationMemory:
         return digest, point_id
 
     async def ensure_collection(self) -> None:
+        if self._qdrant_in_retry_cooldown():
+            raise QdrantRetryCooldownError("Qdrant AI memory is in retry cooldown")
         if self._ready:
             return
         async with self._lock:
@@ -180,6 +212,7 @@ class QdrantConversationMemory:
             if size is not None and int(size) != 1:
                 raise RuntimeError("Qdrant AI memory collection has an incompatible vector size")
             self._ready = True
+            self._record_qdrant_success()
 
     async def _cleanup_expired_if_due(self) -> None:
         """Avoid a collection-wide Qdrant range delete on the reply hot path.
@@ -314,6 +347,7 @@ class QdrantConversationMemory:
         payload = result.get("payload", {}) if isinstance(result, dict) else {}
         if payload.get("identity") != digest:
             return None
+        self._record_qdrant_success()
         if int(payload.get("expires_at", 0)) <= int(time.time()):
             await self.forget(room_id, uid)
             return None
@@ -352,6 +386,7 @@ class QdrantConversationMemory:
             }]},
         )
         response.raise_for_status()
+        self._record_qdrant_success()
         self._context_cache.pop((str(room_id), str(uid)), None)
         return True
 
