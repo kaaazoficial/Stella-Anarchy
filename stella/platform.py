@@ -31,6 +31,47 @@ _SAFE_API_FIELD = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,80}$")
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,100}$")
 _SAFE_API_TIMESTAMP = re.compile(r"^[0-9T:Z.+-]{10,40}$")
 _SAFE_API_DURATION = re.compile(r"^[0-9]{1,12}(?:\.[0-9]{1,6})?$")
+_BUTTON_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _normalize_buttons(buttons: Any) -> list[dict[str, str]] | None:
+    """Validate Anarchy's current 1–10 button schema without dropping styling."""
+    if buttons is None:
+        return None
+    if not isinstance(buttons, list) or not 1 <= len(buttons) <= 10:
+        return None
+    normalized: list[dict[str, str]] = []
+    for button in buttons:
+        if not isinstance(button, dict):
+            return None
+        button_id = str(button.get("id") or "")
+        label = str(button.get("label") or "")
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", button_id)
+            or not 1 <= len(label) <= 40
+            or any(unicodedata.category(char) == "Cc" for char in label)
+        ):
+            return None
+        item = {"id": button_id, "label": label}
+        color = button.get("color")
+        if color is not None:
+            if not isinstance(color, str) or not _BUTTON_COLOR_RE.fullmatch(color):
+                return None
+            item["color"] = color
+        emoji = button.get("emoji")
+        if emoji is not None:
+            if (
+                not isinstance(emoji, str)
+                or not 1 <= len(emoji) <= 8
+                or any(char in emoji for char in "<>\r\n")
+                or any(unicodedata.category(char) == "Cc" for char in emoji)
+            ):
+                return None
+            item["emoji"] = emoji
+        if set(button) - {"id", "label", "color", "emoji"}:
+            return None
+        normalized.append(item)
+    return normalized
 
 
 def _diagnostic_fingerprint(value: Any, secret: Any) -> str | None:
@@ -745,21 +786,10 @@ class AnarchyClient:
         if not room_id or not chunks or any(not chunk.strip() for chunk in chunks):
             log.warning("Refusing an empty Anarchy message or room identifier.")
             return False
-        if buttons is not None:
-            if len(buttons) > 5 or any(
-                not isinstance(button, dict)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", str(button.get("id") or ""))
-                or not 1 <= len(str(button.get("label") or "")) <= 40
-                for button in buttons
-            ):
-                log.warning("Refusing invalid Anarchy button payload.")
-                return False
-            normalized_buttons = [
-                {"id": str(button["id"]), "label": str(button["label"])}
-                for button in buttons
-            ]
-        else:
-            normalized_buttons = None
+        normalized_buttons = _normalize_buttons(buttons)
+        if buttons is not None and normalized_buttons is None:
+            log.warning("Refusing invalid Anarchy button payload.")
+            return False
 
         route_template = getattr(self, "send_message_path", DEFAULT_SEND_MESSAGE_PATH)
         message_path = route_template.replace(
@@ -1090,20 +1120,9 @@ class AnarchyClient:
             return False
         if embed is not None and not isinstance(embed, dict):
             return False
-        if buttons is not None:
-            if len(buttons) > 5 or any(
-                not isinstance(button, dict)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", str(button.get("id") or ""))
-                or not 1 <= len(str(button.get("label") or "")) <= 40
-                for button in buttons
-            ):
-                return False
-            normalized_buttons = [
-                {"id": str(button["id"]), "label": str(button["label"])}
-                for button in buttons
-            ]
-        else:
-            normalized_buttons = None
+        normalized_buttons = _normalize_buttons(buttons)
+        if buttons is not None and normalized_buttons is None:
+            return False
 
         body: dict[str, Any] = {}
         if text:
