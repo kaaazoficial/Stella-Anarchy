@@ -446,15 +446,19 @@ class AnarchyClient:
         return {"ok": False, "status": 502, "data": {}, "error_code": "retry_exhausted"}
 
     async def upload_bytes(
-        self, path: str, content: bytes, content_type: str
+        self, path: str, content: bytes, content_type: str, *, method: str = "PUT"
     ) -> dict[str, Any]:
-        """Upload bounded binary data to an Anarchy bot API endpoint."""
+        """Upload bounded binary data using a documented Anarchy upload method."""
         if not self.token:
             return {"ok": False, "status": 503, "data": {}}
         if not isinstance(content, bytes) or not content or len(content) > 512 * 1024:
             return {"ok": False, "status": 413, "data": {"error": "Invalid upload size"}}
+        normalized_method = str(method or "PUT").strip().upper()
+        if normalized_method not in {"PUT", "POST"}:
+            return {"ok": False, "status": 405, "data": {"error": "Unsupported upload method"}}
         try:
-            response = await self._client.put(
+            response = await self._client.request(
+                normalized_method,
                 f"{self.api_base}{path}",
                 headers={
                     "Authorization": f"Bot {self.token}",
