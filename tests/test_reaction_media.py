@@ -7,36 +7,63 @@ import stella.reaction_media as reaction_media
 from stella.reaction_media import (
     MAX_GIF_BYTES,
     _download_gif,
+    _license_metadata,
     _valid_media_url,
     fetch_action_gif,
     gif_category_for_action,
 )
 
 
-def test_social_actions_map_only_to_published_sfw_gif_categories():
+def test_social_actions_map_only_to_searchable_gif_categories():
     assert gif_category_for_action("abrazo") == "hug"
     assert gif_category_for_action("acariciar") == "pat"
     assert gif_category_for_action("patada") == "kick"
     assert gif_category_for_action("golpe") == "punch"
     assert gif_category_for_action("cachetada") == "slap"
-    assert gif_category_for_action("ayudar") == "hug"
-    assert gif_category_for_action("curar") == "hug"
-    assert gif_category_for_action("disculparse") == "shrug"
-    assert gif_category_for_action("ignorar") == "lurk"
-    assert gif_category_for_action("pasear") == "run"
-    assert gif_category_for_action("cantar") == "dance"
+    assert gif_category_for_action("ayudar") == "helping"
+    assert gif_category_for_action("curar") == "healing"
+    assert gif_category_for_action("disculparse") == "apology"
+    assert gif_category_for_action("ignorar") == "ignore"
+    assert gif_category_for_action("pasear") == "walking"
+    assert gif_category_for_action("cantar") == "singing"
     assert gif_category_for_action("nalgada") is None
-    assert gif_category_for_action("lamer") is None
     assert gif_category_for_action("unsupported-action") is None
 
 
-def test_gif_urls_must_be_direct_https_files_from_nekosbest():
-    valid = "https://nekos.best/api/v2/hug/00000000-0000-0000-0000-000000000000.gif"
+def test_commons_media_urls_must_be_direct_https_gif_files():
+    valid = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Example.gif"
     assert _valid_media_url(valid) == valid
-    assert _valid_media_url("http://nekos.best/api/v2/hug/example.gif") is None
-    assert _valid_media_url("https://evil.example/api/v2/hug/example.gif") is None
-    assert _valid_media_url("https://nekos.best/api/v2/hug") is None
-    assert _valid_media_url("https://nekos.best.evil.test/api/v2/hug/example.gif") is None
+    assert _valid_media_url("http://upload.wikimedia.org/wikipedia/commons/a/ab/Example.gif") is None
+    assert _valid_media_url("https://evil.example/wikipedia/commons/a/ab/Example.gif") is None
+    assert _valid_media_url("https://upload.wikimedia.org/wikipedia/commons/a/ab/Example.png") is None
+    assert _valid_media_url("https://upload.wikimedia.org.evil.test/wikipedia/commons/a/ab/Example.gif") is None
+
+
+def test_only_redistributable_cc0_pd_cc_by_and_cc_by_sa_licenses_are_accepted():
+    assert _license_metadata({
+        "LicenseShortName": {"value": "CC BY-SA 4.0"},
+        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"},
+    }) == ("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")
+    assert _license_metadata({
+        "LicenseShortName": {"value": "CC0 1.0"},
+        "LicenseUrl": {"value": "https://creativecommons.org/publicdomain/zero/1.0/"},
+    }) is not None
+    assert _license_metadata({
+        "LicenseShortName": {"value": "All rights reserved"},
+        "LicenseUrl": {"value": ""},
+    }) is None
+    assert _license_metadata({
+        "LicenseShortName": {"value": "CC BY-NC 4.0"},
+        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-nc/4.0/"},
+    }) is None
+    assert _license_metadata({
+        "LicenseShortName": {"value": "CC BY-ND 4.0"},
+        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-nd/4.0/"},
+    }) is None
+    assert _license_metadata({
+        "LicenseShortName": {"value": "CC BY 4.0"},
+        "LicenseUrl": {"value": "http://evil.example/license"},
+    }) is None
 
 
 def test_download_gif_checks_mime_magic_and_size_limit():
@@ -72,7 +99,7 @@ def test_download_gif_checks_mime_magic_and_size_limit():
             self.calls.append((method, url, headers))
             return self.response
 
-    url = "https://nekos.best/api/v2/hug/example.gif"
+    url = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Example.gif"
 
     async def scenario():
         client = FakeClient(FakeResponse(gif))
@@ -94,19 +121,41 @@ def test_download_gif_checks_mime_magic_and_size_limit():
     asyncio.run(scenario())
 
 
-def test_fetch_action_gif_returns_verified_bytes(monkeypatch):
+def test_fetch_action_gif_skips_unlicensed_candidates_and_returns_attribution(monkeypatch):
     gif = b"GIF89a" + b"x" * 48
+    media_url = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Hug.gif"
 
-    class FakeResponse:
+    class SearchResponse:
         def raise_for_status(self):
             return None
 
         def json(self):
             return {
-                "results": [{
-                    "url": "https://nekos.best/api/v2/hug/example.gif",
-                    "anime_name": "Example Anime",
-                }]
+                "query": {
+                    "pages": {
+                        "1": {
+                            "title": "File:Unlicensed.gif",
+                            "imageinfo": [{
+                                "url": media_url, "mime": "image/gif", "size": len(gif),
+                                "extmetadata": {
+                                    "LicenseShortName": {"value": "All rights reserved"},
+                                    "Artist": {"value": "Unknown"},
+                                },
+                            }],
+                        },
+                        "2": {
+                            "title": "File:Hug.gif",
+                            "imageinfo": [{
+                                "url": media_url, "mime": "image/gif", "size": len(gif),
+                                "extmetadata": {
+                                    "LicenseShortName": {"value": "CC BY-SA 4.0"},
+                                    "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"},
+                                    "Artist": {"value": "<a href='/wiki/User:Artist'>Artist One</a>"},
+                                },
+                            }],
+                        },
+                    }
+                }
             }
 
     class FakeClient:
@@ -116,16 +165,16 @@ def test_fetch_action_gif_returns_verified_bytes(monkeypatch):
         async def __aexit__(self, *_args):
             return None
 
-        async def get(self, url):
-            assert url.endswith("/hug")
-            return FakeResponse()
+        async def get(self, url, *, params):
+            assert url == reaction_media.COMMONS_API
+            assert params["gsrnamespace"] == 6
+            assert params["gsrlimit"] == 20
+            assert "hug" in params["gsrsearch"]
+            return SearchResponse()
 
         def stream(self, method, url, *, headers):
             class StreamResponse:
-                headers = {
-                    "content-type": "image/gif",
-                    "content-length": str(len(gif)),
-                }
+                headers = {"content-type": "image/gif", "content-length": str(len(gif))}
 
                 async def __aenter__(self):
                     return self
@@ -139,14 +188,10 @@ def test_fetch_action_gif_returns_verified_bytes(monkeypatch):
                 async def aiter_bytes(self):
                     yield gif
 
-            assert method == "GET"
-            assert url.endswith(".gif")
             return StreamResponse()
 
     monkeypatch.setattr(
-        reaction_media.httpx,
-        "AsyncClient",
-        lambda **_kwargs: FakeClient(),
+        reaction_media.httpx, "AsyncClient", lambda **_kwargs: FakeClient()
     )
 
     async def scenario():
@@ -154,13 +199,15 @@ def test_fetch_action_gif_returns_verified_bytes(monkeypatch):
         assert media is not None
         assert media["bytes"] == gif
         assert media["content_type"] == "image/gif"
-        assert media["category"] == "hug"
-        assert media["anime_name"] == "Example Anime"
+        assert media["artist"] == "Artist One"
+        assert media["license"] == "CC BY-SA 4.0"
+        assert "commons.wikimedia.org/wiki/File:Hug.gif" in media["source_url"]
+        assert "creativecommons.org/licenses/by-sa/4.0/" in media["attribution"]
 
     asyncio.run(scenario())
 
 
-def test_social_action_uploads_native_gif_then_sends_text(monkeypatch):
+def test_social_action_uploads_native_gif_then_sends_licensing_attribution(monkeypatch):
     from stella.bot import StellaBot
 
     captured_images = []
@@ -171,9 +218,11 @@ def test_social_action_uploads_native_gif_then_sends_text(monkeypatch):
         return {
             "bytes": b"GIF89a" + b"fake-animation",
             "content_type": "image/gif",
-            "category": "hug",
-            "anime_name": "Example Anime",
-            "provider": "NEKOSBEST",
+            "attribution": (
+                "Autor: Artist One · Licencia: CC BY-SA 4.0 · "
+                "Fuente: https://commons.wikimedia.org/wiki/File:Hug.gif · "
+                "Licencia: https://creativecommons.org/licenses/by-sa/4.0/"
+            ),
         }
 
     async def fake_send_image(room_id, image_bytes, content_type, **kwargs):
@@ -190,9 +239,7 @@ def test_social_action_uploads_native_gif_then_sends_text(monkeypatch):
     bot.anarchy_api = SimpleNamespace(send_image=fake_send_image)
 
     asyncio.run(bot._send_social_action_reply(
-        "room-1",
-        "Ana abraza a @Luis.",
-        "abrazo",
+        "room-1", "Ana abraza a @Luis.", "abrazo",
         {"messageId": "90210", "eventId": "event-1"},
     ))
 
@@ -208,6 +255,9 @@ def test_social_action_uploads_native_gif_then_sends_text(monkeypatch):
     text_room, text_content, text_kwargs = captured_text[0]
     assert text_room == "room-1"
     assert "Ana abraza a @Luis." in text_content
+    assert "Artist One" in text_content
+    assert "CC BY-SA 4.0" in text_content
+    assert "creativecommons.org/licenses/by-sa/4.0/" in text_content
     assert text_kwargs["reply_id"] == "90210"
     assert text_kwargs["idempotency_key"].startswith("social-text-")
 
@@ -218,10 +268,7 @@ def test_social_action_falls_back_to_text_when_native_upload_fails(monkeypatch):
     sent = []
 
     async def fake_fetch(_action):
-        return {
-            "bytes": b"GIF89a" + b"fake-animation",
-            "content_type": "image/gif",
-        }
+        return {"bytes": b"GIF89a" + b"fake-animation", "content_type": "image/gif"}
 
     async def failed_send_image(*_args, **_kwargs):
         return False
