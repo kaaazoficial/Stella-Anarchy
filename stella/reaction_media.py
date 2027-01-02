@@ -37,8 +37,166 @@ def gif_category_for_action(action: str) -> str | None:
     return ACTION_GIF_CATEGORIES.get(str(action or "").strip().casefold())
 
 
+GIFUKAI_API = "https://api.gifukai.com/v1"
+GIFUKAI_CDN_HOST = "cdn.gifukai.com"
+GIFUKAI_MAX_ATTEMPTS = 4
+
+# Only map actions that have a close semantic equivalent in Gifukai's
+# documented anime-reaction catalogue. Unsupported gestures retain Commons.
+_GIFUKAI_ACTIONS: dict[str, str] = {
+    "hug": "hug", "kiss": "kiss", "kick": "kick", "punch": "punch",
+    "slap": "slap", "petting": "pat", "cuddle": "cuddle", "bite": "bite",
+    "clap": "clap", "wave": "wave", "dance": "dance", "tickle": "tickle",
+    "high five": "high-five", "shocked": "shocked", "carry": "carry",
+    "sleep": "sleep", "stare": "stare", "smile": "smile", "wink": "wink",
+    "angry": "angry", "laugh": "laugh", "cry": "cry", "run": "run",
+    "handshake": "handshake", "hand holding": "hand-hold",
+    "holding hands": "hand-hold", "facepalm": "facepalm",
+    "blush": "blush", "pout": "pout", "peek": "peek", "poke": "poke",
+    "nod": "nod", "nope": "nope", "salute": "salute", "shrug": "shrug",
+    "yawn": "yawn", "yeet": "yeet", "bonk": "bonk",
+    "wall slam": "wall-slam", "lap pillow": "lap-pillow",
+}
+
+
+def _safe_gifukai_url(value: Any) -> str | None:
+    if not isinstance(value, str) or len(value) > 2000:
+        return None
+    try:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != GIFUKAI_CDN_HOST
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+        or not parsed.path.startswith("/")
+        or not parsed.path.lower().endswith(".gif")
+    ):
+        return None
+    return value
+
+
+def _safe_anime_name(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = " ".join(value.split())
+    value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    return value[:120].strip()
+
+
+async def _download_gifukai_gif(
+    client: httpx.AsyncClient, url: str
+) -> bytes | None:
+    try:
+        async with client.stream(
+            "GET", url, headers={"Accept": "image/gif"}
+        ) as response:
+            if response.status_code != 200:
+                return None
+            mime = str(response.headers.get("content-type") or "")
+            mime = mime.split(";", 1)[0].strip().casefold()
+            if mime not in {"image/gif", "application/octet-stream"}:
+                return None
+            try:
+                declared_size = int(response.headers.get("content-length") or 0)
+            except (TypeError, ValueError):
+                declared_size = 0
+            if declared_size > MAX_MEDIA_BYTES:
+                return None
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > MAX_MEDIA_BYTES:
+                    return None
+                chunks.append(chunk)
+        payload = b"".join(chunks)
+        if not payload.startswith((b"GIF87a", b"GIF89a")):
+            return None
+        image_info = validate_avatar_image_bytes(
+            payload, "image/gif", max_bytes=MAX_MEDIA_BYTES
+        )
+        if int(image_info.get("frames") or 1) < 2:
+            return None
+        return payload
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
+        return None
+
+
+async def _fetch_gifukai_action_gif(action: str) -> dict[str, Any] | None:
+    """Fetch a curated anime reaction GIF without persisting media or URLs."""
+    category = gif_category_for_action(action)
+    if not category:
+        return None
+    endpoint = _GIFUKAI_ACTIONS.get(category.casefold())
+    if not endpoint:
+        return None
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(8.0),
+            follow_redirects=False,
+            trust_env=False,
+            headers={"Accept": "application/json", "User-Agent": "Stella-Anarchy/1.0"},
+        ) as client:
+            for _ in range(GIFUKAI_MAX_ATTEMPTS):
+                try:
+                    response = await client.get(f"{GIFUKAI_API}/{endpoint}")
+                    response.raise_for_status()
+                    data = response.json()
+                except (httpx.HTTPError, ValueError, TypeError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if str(data.get("content_type") or "").casefold() != "image/gif":
+                    continue
+                try:
+                    declared_size = int(data.get("size_bytes") or 0)
+                except (TypeError, ValueError):
+                    declared_size = 0
+                if declared_size > MAX_MEDIA_BYTES:
+                    continue
+                media_url = _safe_gifukai_url(data.get("url"))
+                if not media_url:
+                    continue
+                media_bytes = await _download_gifukai_gif(client, media_url)
+                if not media_bytes:
+                    continue
+                anime = _safe_anime_name(data.get("anime"))
+                attribution_parts = ["GIF: Gifukai"]
+                if anime:
+                    attribution_parts.insert(0, f"Anime: {anime}")
+                return {
+                    "bytes": media_bytes,
+                    "content_type": "image/gif",
+                    "kind": "gif",
+                    "title": anime or "Anime reaction",
+                    "anime": anime,
+                    "artist": "",
+                    "license": "Third-party anime content; rights remain with respective owners",
+                    "license_url": "",
+                    "source_url": "https://gifukai.com/",
+                    "attribution": " · ".join(attribution_parts),
+                    "provider": "Gifukai",
+                    "query": category,
+                }
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
+        return None
+    return None
+
+
 async def fetch_action_gif(action: str) -> dict[str, Any] | None:
-    """Return an eligible Wikimedia Commons GIF for a supported social action."""
+    """Prefer curated anime GIFs; fall back to openly licensed Commons GIFs."""
+    gifukai_media = await _fetch_gifukai_action_gif(action)
+    if gifukai_media is not None:
+        return {**gifukai_media, "category": gif_category_for_action(action)}
     category = gif_category_for_action(action)
     if not category:
         return None
