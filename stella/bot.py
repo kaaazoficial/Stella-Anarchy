@@ -30,7 +30,7 @@ from stella.moderation import inspect_links, sanitize_reason
 from stella.platform import AnarchyClient
 from stella.grpc_client import GrpcAnarchyClient
 from stella.anarchy_api import AnarchyCommunityAPI
-from stella.reaction_media import fetch_action_gif
+from stella.reaction_media import as_animated_webp, fetch_action_gif
 from stella.media_search import fetch_open_media
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
@@ -3932,12 +3932,16 @@ class StellaBot:
             return
 
         media = await fetch_open_media(normalized_query, kind=kind)
+        if kind == "gif" and isinstance(media, dict):
+            # The source GIF may exceed Anarchy's 512 KiB cap. Convert it to
+            # animated WebP first, then enforce the native upload limit.
+            media = await as_animated_webp(media)
 
         if not isinstance(media, dict) or not isinstance(media.get("bytes"), bytes):
             if kind == "gif":
                 failure_text = (
-                    "No encontré un GIF animado con licencia compatible y tamaño válido "
-                    "para publicar en Anarchy (máximo 512 KiB). Prueba con otra palabra "
+                    "No encontré un GIF animado con licencia compatible que pudiera convertirse "
+                    "a WebP dentro del límite de 512 KiB de Anarchy. Prueba con otra palabra "
                     "o con el término en inglés."
                 )
             else:
