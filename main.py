@@ -22,6 +22,7 @@ from stella.bot import StellaBot
 from stella.boot import IMPORT_STARTED_AT
 from stella.config import Settings, get_gemini_api_key
 from stella.platform import AnarchyClient
+from stella.grpc_client import GrpcAnarchyClient
 from stella.storage import Store
 from stella.economy_memory import QdrantEconomyMemory
 from stella.metrics import render_prometheus_metrics
@@ -63,7 +64,11 @@ log = logging.getLogger("stella")
 
 settings = Settings.from_env()
 store = Store(settings.database_path)
-platform = AnarchyClient(settings.api_base, settings.bot_token)
+platform = (
+    GrpcAnarchyClient(settings.api_base, settings.bot_token, grpc_target=settings.grpc_target)
+    if settings.anarchy_transport == "grpc"
+    else AnarchyClient(settings.api_base, settings.bot_token)
+)
 bot = StellaBot(settings, store, platform)
 
 MAX_WEBHOOK_BODY_BYTES = 1024 * 1024
@@ -294,6 +299,7 @@ async def lifespan(_: FastAPI):
     start_archive_worker = getattr(archive, "start_worker", None)
     if callable(start_archive_worker):
         start_archive_worker()
+    grpc_events_task: asyncio.Task[None] | None = None
     try:
         # Resolve the bot ID before it joins any room; no chat command is required.
         identity = await platform.get_bot_identity()
@@ -309,8 +315,19 @@ async def lifespan(_: FastAPI):
                     bool(community_identity.get("canUseWallet")),
                     str(community_identity.get("botId") or "unavailable"),
                 )
+        if settings.anarchy_transport == "grpc" and isinstance(platform, GrpcAnarchyClient):
+            log.info(
+                "Anarchy transport selected: grpc; grpc_status=%s events_mode=%s",
+                platform.grpc_status,
+                platform.events_mode,
+            )
+            grpc_events_task = asyncio.create_task(
+                _grpc_events_loop(platform), name="anarchy-grpc-events"
+            )
         yield
     finally:
+        if grpc_events_task is not None:
+            grpc_events_task.cancel()
         maintenance_task.cancel()
         economy_recovery_task.cancel()
         self_improvement_task.cancel()
@@ -319,6 +336,7 @@ async def lifespan(_: FastAPI):
                 maintenance_task,
                 economy_recovery_task,
                 self_improvement_task,
+                *([grpc_events_task] if grpc_events_task is not None else []),
                 return_exceptions=True,
             )
             # Do not discard events that already received a 2xx webhook ACK.
@@ -392,17 +410,16 @@ def _webhook_room_id(event: dict[str, Any]) -> str:
     return ""
 
 
-async def _dispatch_verified_event(event: dict[str, Any], event_key: str) -> None:
-    """Process verified webhooks in arrival order within each room."""
+async def _dispatch_verified_event(event: dict[str, Any], event_key: str) -> bool:
+    """Process authenticated events in arrival order within each room."""
     global _dispatch_semaphore
     if _dispatch_semaphore is None:
         _dispatch_semaphore = asyncio.Semaphore(WEBHOOK_DISPATCH_CONCURRENCY)
     room_id = _webhook_room_id(event)
-    # Lock acquisition is FIFO. The lock is acquired before the global
-    # semaphore, preserving same-room arrival order without serializing other rooms.
     lock_key = room_id or f"unknown-room:{event_key}"
     room_lock = _room_dispatch_locks.setdefault(lock_key, asyncio.Lock())
     _room_dispatch_lock_users[lock_key] = _room_dispatch_lock_users.get(lock_key, 0) + 1
+    succeeded = False
     try:
         try:
             async with room_lock:
@@ -412,12 +429,11 @@ async def _dispatch_verified_event(event: dict[str, Any], event_key: str) -> Non
             raise
         except Exception:
             METRICS["webhook_dispatch_failures"] += 1
-            log.exception(
-                "Background event processing failed after webhook acknowledgement; event id=%s",
-                event_key[:80],
-            )
+            log.exception("Background event processing failed; event id=%s", event_key[:80])
         else:
             METRICS["webhook_dispatch_completed"] += 1
+            succeeded = True
+        return succeeded
     finally:
         remaining = _room_dispatch_lock_users.get(lock_key, 1) - 1
         if remaining <= 0:
@@ -425,6 +441,159 @@ async def _dispatch_verified_event(event: dict[str, Any], event_key: str) -> Non
             _room_dispatch_locks.pop(lock_key, None)
         else:
             _room_dispatch_lock_users[lock_key] = remaining
+
+
+def _persist_event_cursor(path: Any, cursor: str) -> None:
+    """Atomically persist the last successfully processed Anarchy polling cursor."""
+    value = str(cursor or "").strip()
+    if not value:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(value, encoding="utf-8")
+    temporary.replace(path)
+
+
+async def _process_polled_event(event: dict[str, Any]) -> bool:
+    """Pass a gRPC/REST-polled event through the same bot event handler as webhooks."""
+    if not isinstance(event, dict):
+        return False
+    raw = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    key = _event_key(event, raw)
+    now = time.monotonic()
+    _prune_seen_events(now)
+    if key in seen_events:
+        return True
+
+    try:
+        bot.capture_reply_author(event)
+    except Exception:
+        log.exception("Could not capture the author of a polled Anarchy event; event id=%s", key[:80])
+
+    event_type = str(event.get("type") or "").casefold()
+    if event_type in _WEBHOOK_MESSAGE_TYPES:
+        METRICS["text_messages_received"] += 1
+        message = event.get("message")
+        message = message if isinstance(message, dict) else {}
+        content = str(message.get("content") or message.get("text") or "")
+        prefixes = tuple(dict.fromkeys((settings.command_prefix, "!", "-", "/")))
+        detected_prefix = next((prefix for prefix in prefixes if prefix and content.startswith(prefix)), None)
+        command = event.get("command")
+        command_name = str(command.get("name") or "").strip().casefold() if isinstance(command, dict) else ""
+        if detected_prefix:
+            METRICS["commands_received"] += 1
+            command_name = content.split(maxsplit=1)[0][len(detected_prefix):].casefold()
+        elif command_name:
+            METRICS["commands_received"] += 1
+        if command_name in {"ia", "asistente"}:
+            METRICS["ai_requests"] += 1
+
+    seen_events[key] = now
+    while len(seen_events) > SEEN_EVENTS_LIMIT:
+        seen_events.popitem(last=False)
+    succeeded = await _dispatch_verified_event(event, key)
+    if not succeeded:
+        seen_events.pop(key, None)
+    return succeeded
+
+
+async def _grpc_events_loop(client: GrpcAnarchyClient) -> None:
+    """Consume Anarchy events over gRPC, falling back to REST polling if needed."""
+    cursor_path = settings.data_dir / "anarchy_events.cursor"
+    try:
+        cursor = cursor_path.read_text(encoding="utf-8").strip() if cursor_path.exists() else "0"
+    except OSError:
+        cursor = "0"
+    cursor = cursor or "0"
+
+    while True:
+        try:
+            identity = await client.get_bot_identity()
+            if not identity:
+                await asyncio.sleep(15)
+                continue
+            # Anarchy makes webhook and polling mutually exclusive. Do not open
+            # StreamEvents until the webhook has been removed in ACM.
+            if client.events_mode == "webhook":
+                await asyncio.sleep(20)
+                continue
+
+            if client.grpc_ready and not client._grpc_disabled:
+                try:
+                    async for kind, payload, sequence in client.stream_events(after_cursor=cursor):
+                        if kind == "event":
+                            event_ok = await _process_polled_event(payload)
+                            if not event_ok:
+                                raise RuntimeError("Anarchy event processing failed; cursor not advanced")
+                            if sequence:
+                                cursor = sequence
+                                await asyncio.to_thread(_persist_event_cursor, cursor_path, cursor)
+                        elif kind == "gap":
+                            log.error(
+                                "Anarchy reported a gRPC event gap; resuming from the server cursor."
+                            )
+                            if sequence:
+                                cursor = sequence
+                                await asyncio.to_thread(_persist_event_cursor, cursor_path, cursor)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    code = getattr(exc, "code", None)
+                    grpc_code = code() if callable(code) else None
+                    # A stale identity response can race with the user removing
+                    # the webhook. Re-check before permanently degrading transport.
+                    if "FAILED_PRECONDITION" in str(grpc_code):
+                        await client.get_bot_identity()
+                        if client.events_mode == "webhook":
+                            await asyncio.sleep(15)
+                            continue
+                    client._grpc_disabled = True
+                    client.grpc_status = f"rest_fallback:stream_{type(exc).__name__}"
+                    log.error(
+                        "Anarchy gRPC event stream failed; switching event reception to REST polling (%s).",
+                        type(exc).__name__,
+                    )
+                    continue
+                await asyncio.sleep(1)
+                continue
+
+            # Safe fallback for polling-mode bots: the same 25-second REST
+            # long-poll queue, with a persisted cursor and eventId de-duplication.
+            response = await client.request(
+                "GET", f"/events?after={cursor}&wait=25&limit=50"
+            )
+            if not response.get("ok"):
+                if response.get("error_code") == "webhook_mode" or response.get("status") == 409:
+                    await client.get_bot_identity()
+                    await asyncio.sleep(10)
+                    continue
+                log.warning(
+                    "Anarchy REST event polling failed (status=%s); retrying shortly.",
+                    response.get("status"),
+                )
+                await asyncio.sleep(5)
+                continue
+
+            data = response.get("data") if isinstance(response.get("data"), dict) else {}
+            if data.get("missed"):
+                log.error("Anarchy reported missed events in REST polling; continuing at the returned cursor.")
+            event_list = data.get("eventList") or data.get("event_list") or []
+            batch_ok = True
+            for event in event_list if isinstance(event_list, list) else []:
+                if not await _process_polled_event(event):
+                    batch_ok = False
+                    break
+            next_cursor = str(data.get("cursor") or "").strip()
+            if batch_ok and next_cursor:
+                cursor = next_cursor
+                await asyncio.to_thread(_persist_event_cursor, cursor_path, cursor)
+            if not event_list:
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("Anarchy gRPC/REST event consumer recovered after %s.", type(exc).__name__)
+            await asyncio.sleep(5)
 
 
 async def receive_webhook(request: Request) -> dict[str, bool]:
@@ -590,6 +759,9 @@ async def health() -> JSONResponse:
             "database": str(database.get("integrity", "unknown")),
             "anarchy_token_configured": bool(settings.bot_token),
             "webhook_secret_configured": bool(settings.webhook_secret),
+            "anarchy_transport": settings.anarchy_transport,
+            "anarchy_grpc_status": getattr(platform, "grpc_status", "not_selected"),
+            "anarchy_events_mode": getattr(platform, "events_mode", "webhook"),
             "webhook_dispatch": {
                 "active": sum(1 for task in _active_event_tasks if not task.done()),
                 "max_pending": MAX_PENDING_WEBHOOK_DISPATCHES,
@@ -622,7 +794,7 @@ async def readiness():
     missing: list[str] = []
     if not settings.bot_token:
         missing.append("ANARCHY_BOT_TOKEN")
-    if not settings.webhook_secret:
+    if settings.anarchy_transport != "grpc" and not settings.webhook_secret:
         missing.append("ANARCHY_WEBHOOK_SECRET")
     if not database.get("ok"):
         missing.append("database")
