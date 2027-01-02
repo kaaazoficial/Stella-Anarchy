@@ -88,12 +88,16 @@ def test_grpc_route_rejects_invalid_numeric_message_ids():
         raise AssertionError("invalid thread ID should be rejected before an RPC")
 
 
-def test_doh_resolver_returns_ipv4_without_system_dns(monkeypatch):
+def test_doh_resolver_uses_google_resolve_after_cloudflare_nxdomain(monkeypatch):
+    requests = []
+
     class FakeResponse:
-        status = 200
+        def __init__(self, payload):
+            self.status = 200
+            self.payload = payload
 
         def read(self, limit):
-            return b'{"Status":0,"Answer":[{"type":1,"data":"203.0.113.9"}]}'
+            return self.payload
 
     class FakeConnection:
         def __init__(self, host, timeout, context):
@@ -103,11 +107,14 @@ def test_doh_resolver_returns_ipv4_without_system_dns(monkeypatch):
 
         def request(self, method, path, headers):
             assert method == "GET"
-            assert path.startswith("/dns-query?name=grpc.anarchyapps.org")
             assert headers["Accept"] == "application/dns-json"
+            requests.append((self.host, path))
 
         def getresponse(self):
-            return FakeResponse()
+            host = requests[-1][0]
+            if host == "cloudflare-dns.com":
+                return FakeResponse(b'{"Status":3}')
+            return FakeResponse(b'{"Status":0,"Answer":[{"type":1,"data":"203.0.113.9"}]}')
 
         def close(self):
             pass
@@ -116,8 +123,11 @@ def test_doh_resolver_returns_ipv4_without_system_dns(monkeypatch):
     addresses, resolver = grpc_client._lookup_a_records_over_doh("grpc.anarchyapps.org")
 
     assert addresses == ["203.0.113.9"]
-    assert resolver == "cloudflare-dns.com"
-
+    assert resolver == "dns.google"
+    assert requests[0][0] == "cloudflare-dns.com"
+    assert requests[0][1].startswith("/dns-query?name=grpc.anarchyapps.org")
+    assert requests[1][0] == "dns.google"
+    assert requests[1][1].startswith("/resolve?name=grpc.anarchyapps.org")
 
 def test_doh_fallback_keeps_original_tls_authority(monkeypatch):
     async def fail_system_dns(self, *args, **kwargs):
