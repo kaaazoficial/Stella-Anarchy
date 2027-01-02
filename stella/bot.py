@@ -2285,7 +2285,24 @@ class StellaBot:
         enqueue_archive_event = getattr(archive, "enqueue_event", None)
         record_archive_event = getattr(archive, "record_event", None)
         archive_writer = enqueue_archive_event if callable(enqueue_archive_event) else record_archive_event
-        if callable(archive_writer):
+        if event_type in {"message.deleted", "message_delete"} and archive_message_id is not None:
+            enqueue_deletion = getattr(archive, "enqueue_deletion", None)
+            if callable(enqueue_deletion):
+                await enqueue_deletion(
+                    room_id,
+                    str(archive_message_id),
+                    event_time=archive_event_time,
+                    source_event_id=event.get("eventId") or event.get("event_id"),
+                )
+            elif callable(archive_writer):
+                await archive_writer(
+                    room_id,
+                    archive_type,
+                    event_time=archive_event_time,
+                    source_event_id=event.get("eventId") or event.get("event_id"),
+                    message_id=str(archive_message_id),
+                )
+        elif callable(archive_writer):
             await archive_writer(
                 room_id,
                 archive_type,
