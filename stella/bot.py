@@ -5197,7 +5197,7 @@ class StellaBot:
                             "imageUrl": media["url"],
                             "style": "minimal",
                             "url": media["provider_url"],
-                            "footer": {"text": "GIF · NEKOSBEST"},
+                            "footer": {"text": "GIF · NEKOSBEST" + ((" · " + media["anime_name"]) if media.get("anime_name") else "")},
                         },
                         content=format_stella_text(rendered),
                         reply_id=reply_id,
