@@ -3219,7 +3219,29 @@ class StellaBot:
             "bajarvolumenlectura": self._tts_volume_down, "silenciolectura": self._tts_mute,
             "salas": self._rooms,
             "interaccion": self._interaction_help,
+            # Anarchy API commands are exposed as independent commands. The
+            # legacy !anarchy dispatcher remains as a backwards-compatible alias.
             "anarchy": self._anarchy_tools, "anarchyapi": self._anarchy_tools,
+            "perfilcomunidad": self._anarchy_tools,
+            "murocomunidad": self._anarchy_tools, "murorespuestas": self._anarchy_tools,
+            "dmcomunidad": self._anarchy_tools,
+            "murocomentar": self._anarchy_tools, "muroresponder": self._anarchy_tools,
+            "muroborrar": self._anarchy_tools,
+            "moderacioncomunidad": self._anarchy_tools,
+            "advertircomunidad": self._anarchy_tools,
+            "silenciarcomunidad": self._anarchy_tools,
+            "desilenciarcomunidad": self._anarchy_tools,
+            "expulsarcomunidad": self._anarchy_tools,
+            "banearcomunidad": self._anarchy_tools,
+            "desbanearcomunidad": self._anarchy_tools,
+            "eliminarmensajecomunidad": self._anarchy_tools,
+            "eliminarcomentariocomunidad": self._anarchy_tools,
+            "wallet": self._anarchy_tools, "walletlog": self._anarchy_tools,
+            "recipientwallet": self._anarchy_tools,
+            "grantwallet": self._anarchy_tools, "giftwallet": self._anarchy_tools,
+            "identidadanarchy": self._anarchy_tools,
+            "webhookanarchy": self._anarchy_tools,
+            "salaslive": self._anarchy_tools,
             "roast": self._roast, "ship": self._ship,
             "trivia": self._trivia, "responder": self._trivia_answer,
             "adivina": self._guess, "intento": self._guess_attempt,
@@ -3245,6 +3267,11 @@ class StellaBot:
             "quitarbanco", "quitarpuntos", "apostar", "advertir",
             "mencionar", "mention", "perfil", "warnings", "advertencias",
             "anarchy", "anarchyapi",
+            "perfilcomunidad", "murocomunidad", "murorespuestas",
+            "dmcomunidad", "murocomentar", "muroresponder",
+            "advertircomunidad", "silenciarcomunidad", "desilenciarcomunidad",
+            "expulsarcomunidad", "banearcomunidad", "desbanearcomunidad",
+            "recipientwallet", "grantwallet", "giftwallet",
         }
         message["_stella_sender_uid"] = str(uid or "").strip()
         message["_stella_room_id"] = str(room_id or "").strip()
@@ -4806,10 +4833,42 @@ class StellaBot:
         )
 
     async def _anarchy_tools(self, room_id, uid, name, args, message):
-        """Explicit command surface for the documented Anarchy Community API."""
-        parts = str(args or "").strip().split(maxsplit=1)
-        action = parts[0].casefold().replace("_", "-") if parts else "ayuda"
-        rest = parts[1].strip() if len(parts) > 1 else ""
+        """Independent commands for the documented Anarchy Community API."""
+        command_name = str(message.get("_stella_command") or "").casefold()
+        command_actions = {
+            "perfilcomunidad": "perfil",
+            "murocomunidad": "muro",
+            "murorespuestas": "muro-respuestas",
+            "dmcomunidad": "dm",
+            "murocomentar": "muro-comentar",
+            "muroresponder": "muro-responder",
+            "muroborrar": "muro-borrar",
+            "moderacioncomunidad": "moderacion",
+            "advertircomunidad": "advertir",
+            "silenciarcomunidad": "silenciar",
+            "desilenciarcomunidad": "desilenciar",
+            "expulsarcomunidad": "expulsar",
+            "banearcomunidad": "banear",
+            "desbanearcomunidad": "desbanear",
+            "eliminarmensajecomunidad": "eliminar-mensaje",
+            "eliminarcomentariocomunidad": "eliminar-comentario",
+            "wallet": "wallet",
+            "walletlog": "walletlog",
+            "recipientwallet": "recipient",
+            "grantwallet": "grant",
+            "giftwallet": "gift",
+            "identidadanarchy": "identidad",
+            "webhookanarchy": "webhook",
+            "salaslive": "salas",
+        }
+        raw_args = str(args or "").strip()
+        if command_name in command_actions:
+            action = command_actions[command_name]
+            rest = raw_args
+        else:
+            parts = raw_args.split(maxsplit=1)
+            action = parts[0].casefold().replace("_", "-") if parts else "ayuda"
+            rest = parts[1].strip() if len(parts) > 1 else ""
         prefix = getattr(getattr(self, "settings", None), "command_prefix", "!") or "!"
         api = getattr(self, "anarchy_api", None)
         community_api = getattr(self, "community_api", None)
@@ -4817,23 +4876,21 @@ class StellaBot:
         if action in {"", "ayuda", "help"}:
             await self._reply(
                 room_id,
-                "✦ ANARCHY API · COMANDOS ✦\n"
-                f"{prefix}anarchy perfil [@usuario] · Perfil público oficial.\n"
-                f"{prefix}anarchy muro [@usuario] · Muro comunitario.\n"
-                f"{prefix}anarchy muro-respuestas ID · Respuestas de un comentario.\n"
-                f"{prefix}anarchy dm @usuario | mensaje · DM iniciado por Stella (staff).\n"
-                f"{prefix}anarchy muro-comentar @usuario | texto · (staff).\n"
-                f"{prefix}anarchy muro-responder @usuario ID | texto · (staff).\n"
-                f"{prefix}anarchy muro-borrar ID · Borra un comentario propio de Stella (staff).\n"
-                f"{prefix}anarchy moderacion @usuario · Estado de moderación (staff).\n"
-                f"{prefix}anarchy advertir|silenciar|desilenciar|expulsar|banear|desbanear @usuario ...\n"
-                f"{prefix}anarchy eliminar-mensaje ID | motivo · {prefix}anarchy eliminar-comentario ID | motivo\n"
-                f"{prefix}anarchy wallet|walletlog|recipient @usuario · Billetera (staff).\n"
-                f"{prefix}anarchy grant @usuario cantidad | motivo · {prefix}anarchy gift @usuario ... (staff).\n"
-                "Las sanciones y operaciones económicas requieren permisos de Anarchy y una invocación explícita del staff.",
+                "✦ HERRAMIENTAS DE ANARCHY · COMANDOS INDEPENDIENTES ✦\n"
+                f"{prefix}perfilcomunidad · {prefix}murocomunidad · {prefix}murorespuestas ID\n"
+                f"{prefix}dmcomunidad · {prefix}murocomentar · {prefix}muroresponder · {prefix}muroborrar\n"
+                f"{prefix}moderacioncomunidad · {prefix}advertircomunidad · {prefix}silenciarcomunidad · {prefix}desilenciarcomunidad\n"
+                f"{prefix}expulsarcomunidad · {prefix}banearcomunidad · {prefix}desbanearcomunidad\n"
+                f"{prefix}eliminarmensajecomunidad · {prefix}eliminarcomentariocomunidad\n"
+                f"{prefix}wallet · {prefix}walletlog · {prefix}recipientwallet · {prefix}grantwallet · {prefix}giftwallet\n"
+                f"{prefix}identidadanarchy · {prefix}webhookanarchy prueba|fallos · {prefix}salaslive\n"
+                f"{prefix}perfilbot · {prefix}avatarbot · {prefix}join\n"
+                "Las operaciones de comunidad requieren el tipo de bot y los permisos correspondientes en Anarchy. "
+                "Las sanciones, DMs, publicaciones y movimientos de coins exigen una acción explícita del staff.",
                 message,
             )
             return
+
 
         if action in {"identidad", "identity", "estado"}:
             if not self._is_admin(uid):
