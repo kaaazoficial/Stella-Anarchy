@@ -5243,6 +5243,12 @@ class StellaBot:
                         return
             except Exception as exc:
                 log.info("Social GIF lookup/send fell back to text (%s).", type(exc).__name__)
+        # Preserve test/operator reply hooks when supplied on the instance;
+        # production still falls back to the normal Anarchy text transport.
+        reply_override = getattr(self, "__dict__", {}).get("_reply")
+        if callable(reply_override):
+            await reply_override(str(room_id), rendered, event)
+            return
         reply_id = (
             event.get("messageId") or event.get("message_id") or event.get("id")
         )
