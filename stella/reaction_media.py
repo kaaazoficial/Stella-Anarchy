@@ -196,15 +196,98 @@ async def _fetch_gifukai_action_gif(action: str) -> dict[str, Any] | None:
     return None
 
 
+
+def _convert_animated_gif_to_webp(payload: bytes) -> bytes | None:
+    """Convert a validated animated GIF to bounded animated WebP in memory."""
+    from io import BytesIO
+    import warnings
+    from PIL import Image, ImageSequence
+
+    frames: list[Image.Image] = []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(payload)) as source:
+                if str(source.format or "").upper() != "GIF":
+                    return None
+                frame_count = int(getattr(source, "n_frames", 1) or 1)
+                if frame_count < 2 or frame_count > 100:
+                    return None
+                width, height = source.size
+                if width <= 0 or height <= 0 or width * height > 20_000_000:
+                    return None
+                durations: list[int] = []
+                for frame in ImageSequence.Iterator(source):
+                    rgba = frame.convert("RGBA")
+                    durations.append(max(20, min(10_000, int(frame.info.get("duration", 100) or 100))))
+                    frames.append(rgba.copy())
+                loop = int(source.info.get("loop", 0) or 0)
+
+        for scale, quality in (
+            (1.0, 78), (1.0, 68), (0.85, 65),
+            (0.70, 62), (0.55, 58), (0.45, 52),
+        ):
+            encoded_frames: list[Image.Image] = []
+            try:
+                for frame in frames:
+                    if scale == 1.0:
+                        encoded_frames.append(frame.copy())
+                    else:
+                        size = (max(1, int(frame.width * scale)), max(1, int(frame.height * scale)))
+                        encoded_frames.append(frame.resize(size, Image.Resampling.LANCZOS))
+                output = BytesIO()
+                encoded_frames[0].save(
+                    output, format="WEBP", save_all=True,
+                    append_images=encoded_frames[1:], duration=durations,
+                    loop=loop, quality=quality, method=6, lossless=False,
+                    minimize_size=True,
+                )
+                result = output.getvalue()
+                if len(result) <= MAX_MEDIA_BYTES and result.startswith(b"RIFF") and result[8:12] == b"WEBP":
+                    info = validate_avatar_image_bytes(result, "image/webp", max_bytes=MAX_MEDIA_BYTES)
+                    if int(info.get("frames") or 1) >= 2:
+                        return result
+            finally:
+                for frame in encoded_frames:
+                    frame.close()
+        return None
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError, SyntaxError):
+        return None
+    finally:
+        for frame in frames:
+            try:
+                frame.close()
+            except Exception:
+                pass
+
+
+async def _as_animated_webp(media: dict[str, Any]) -> dict[str, Any] | None:
+    payload = media.get("bytes")
+    if not isinstance(payload, bytes) or not payload.startswith((b"GIF87a", b"GIF89a")):
+        return None
+    converted = _convert_animated_gif_to_webp(payload)
+    if converted is None:
+        return None
+    return {
+        **media, "bytes": converted, "content_type": "image/webp",
+        "kind": "webp", "format": "animated-webp",
+    }
+
+
 async def fetch_action_gif(action: str) -> dict[str, Any] | None:
-    """Prefer curated anime GIFs; fall back to openly licensed Commons GIFs."""
-    gifukai_media = await _fetch_gifukai_action_gif(action)
-    if gifukai_media is not None:
-        return {**gifukai_media, "category": gif_category_for_action(action)}
+    """Return animated WebP, preferring anime reactions and licensed fallback."""
     category = gif_category_for_action(action)
     if not category:
         return None
+    gifukai_media = await _fetch_gifukai_action_gif(action)
+    if gifukai_media is not None:
+        converted = await _as_animated_webp(gifukai_media)
+        if converted is not None:
+            return {**converted, "category": category}
     media = await fetch_open_media(category, kind="gif")
     if not isinstance(media, dict):
         return None
-    return {**media, "category": category}
+    converted = await _as_animated_webp(media)
+    if converted is None:
+        return None
+    return {**converted, "category": category}
