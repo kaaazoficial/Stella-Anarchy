@@ -33,7 +33,7 @@ def _sections(p: str):
             f"▸ Sociales: {p}pasear · {p}bailar · {p}chocar · {p}invitar · {p}compartir · {p}recibir · {p}despedir · {p}acompañar.",
             f"▸ Creativas: {p}cantar · {p}cocinar · {p}dedicar · {p}sorprender · {p}brindar · {p}peinar · {p}cargar · {p}dormir · {p}ignorar · {p}mirar · {p}regañar · {p}regalar.",
             f"▸ Vínculos: {p}roast (responde al mensaje) · {p}regalo [mensaje] (responde al mensaje) · {p}muro.",
-            f"▸ API Anarchy: {p}anarchy perfil [@usuario]|muro [@usuario]|muro-respuestas ID · {p}anarchy ayuda — perfiles y muros oficiales; GIFs SFW en interacciones compatibles.",
+            f"▸ API Anarchy: {p}anarchy perfil|muro · {p}anarchy muro-respuestas ID · {p}anarchy ayuda — tu perfil/muro o el de una persona seleccionada mediante mención nativa o respuesta; GIFs SFW.",
         ]),
         ("3. JUEGOS, ECONOMÍA Y COMUNIDAD", [
             f"▸ {p}trivia · {p}responder <1-4> · {p}adivina · {p}intento <número> · {p}duelo (responde al mensaje).",
