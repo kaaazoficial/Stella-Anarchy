@@ -8,6 +8,7 @@ import os
 import random
 import re
 import time
+import uuid
 import unicodedata
 import httpx
 from collections import OrderedDict, defaultdict, deque
@@ -28,6 +29,7 @@ from stella.language import split_arguments
 from stella.moderation import inspect_links, sanitize_reason
 from stella.platform import AnarchyClient
 from stella.anarchy_api import AnarchyCommunityAPI
+from stella.reaction_media import fetch_action_gif
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
 from stella.storage import Store
@@ -1388,6 +1390,28 @@ class StellaBot:
         privileged.update(_uid_set(getattr(self.settings, "additional_admin_uids", "")))
         privileged.update(_uid_set(getattr(self.settings, "sinner_uid", "")))
         return bool(uid) and uid in privileged
+
+    def _is_community_staff(self, uid: str, message: dict[str, Any]) -> bool:
+        """Trust only the signed event author's documented community role."""
+        if self._is_admin(uid):
+            return True
+        account_uid = str(uid or "").strip()
+        if not account_uid or not isinstance(message, dict):
+            return False
+        for key in ("author", "sender", "user", "member"):
+            author = message.get(key)
+            if not isinstance(author, dict):
+                continue
+            author_uid = str(
+                author.get("uid") or author.get("userId") or author.get("user_id") or ""
+            ).strip()
+            try:
+                role = int(author.get("role"))
+            except (TypeError, ValueError, OverflowError):
+                role = 0
+            if author_uid == account_uid and role in {100, 101, 102}:
+                return True
+        return False
 
     def _is_owner(self, uid: str) -> bool:
         """Only SINNER_UID can change Stella's global speaking state."""
@@ -3195,6 +3219,30 @@ class StellaBot:
             "bajarvolumenlectura": self._tts_volume_down, "silenciolectura": self._tts_mute,
             "salas": self._rooms,
             "interaccion": self._interaction_help,
+            # Anarchy API commands are exposed as independent commands. The
+            # legacy !anarchy dispatcher remains as a backwards-compatible alias.
+            "anarchy": self._anarchy_tools, "anarchyapi": self._anarchy_tools,
+            "botperfil": self._anarchy_tools,
+            "perfilcomunidad": self._anarchy_tools,
+            "murocomunidad": self._anarchy_tools, "murorespuestas": self._anarchy_tools,
+            "dmcomunidad": self._anarchy_tools,
+            "murocomentar": self._anarchy_tools, "muroresponder": self._anarchy_tools,
+            "muroborrar": self._anarchy_tools,
+            "moderacioncomunidad": self._anarchy_tools,
+            "advertircomunidad": self._anarchy_tools,
+            "silenciarcomunidad": self._anarchy_tools,
+            "desilenciarcomunidad": self._anarchy_tools,
+            "expulsarcomunidad": self._anarchy_tools,
+            "banearcomunidad": self._anarchy_tools,
+            "desbanearcomunidad": self._anarchy_tools,
+            "eliminarmensajecomunidad": self._anarchy_tools,
+            "eliminarcomentariocomunidad": self._anarchy_tools,
+            "wallet": self._anarchy_tools, "walletlog": self._anarchy_tools,
+            "recipientwallet": self._anarchy_tools,
+            "grantwallet": self._anarchy_tools, "giftwallet": self._anarchy_tools,
+            "identidadanarchy": self._anarchy_tools,
+            "webhookanarchy": self._anarchy_tools,
+            "salaslive": self._anarchy_tools,
             "roast": self._roast, "ship": self._ship,
             "trivia": self._trivia, "responder": self._trivia_answer,
             "adivina": self._guess, "intento": self._guess_attempt,
@@ -3219,6 +3267,12 @@ class StellaBot:
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
             "quitarbanco", "quitarpuntos", "apostar", "advertir",
             "mencionar", "mention", "perfil", "warnings", "advertencias",
+            "anarchy", "anarchyapi",
+            "perfilcomunidad", "murocomunidad", "murorespuestas",
+            "dmcomunidad", "murocomentar", "muroresponder",
+            "advertircomunidad", "silenciarcomunidad", "desilenciarcomunidad",
+            "expulsarcomunidad", "banearcomunidad", "desbanearcomunidad",
+            "recipientwallet", "grantwallet", "giftwallet",
         }
         message["_stella_sender_uid"] = str(uid or "").strip()
         message["_stella_room_id"] = str(room_id or "").strip()
@@ -3881,21 +3935,35 @@ class StellaBot:
 
     async def _bot_avatar(self, room_id, uid, name, args, message):
         if not self._is_admin(uid):
-            await self._reply(room_id, "No tienes permisos para cambiar el avatar de Stella.", message)
+            await self._reply(room_id, "No tienes permisos para cambiar las imágenes del perfil de Stella.", message)
             return
-        if not args.strip():
-            await self._reply(room_id, "Uso: !avatarbot <URL HTTPS de imagen directa>. Formatos: PNG, JPG, WebP o GIF; máximo 512 KB. Hosts admitidos: Wikimedia Commons, Imgur, Unsplash y Pexels.", message)
+        raw = str(args or "").strip()
+        if not raw:
+            await self._reply(room_id, "Uso: !avatarbot [icono|portada|galeria] URL HTTPS. Formatos: PNG, JPG, WebP o GIF; máximo 512 KB. Hosts admitidos: Wikimedia Commons, Imgur, Unsplash y Pexels.", message)
             return
+        parts = raw.split(maxsplit=1)
+        target = parts[0].casefold() if len(parts) > 1 and parts[0].casefold() in {"icono", "portada", "galeria"} else "icono"
+        url = parts[1] if target != "icono" or (len(parts) > 1 and parts[0].casefold() == "icono") else raw
         try:
-            content, mime, details = await self.services.fetch_avatar_image(args.strip().strip("<>"))
+            content, mime, details = await self.services.fetch_avatar_image(url.strip().strip("<>"))
         except (ValueError, RuntimeError, httpx.HTTPError) as exc:
-            await self._reply(room_id, f"No pude validar el avatar: {str(exc)[:220]}", message)
+            await self._reply(room_id, f"No pude validar la imagen: {str(exc)[:220]}", message)
             return
-        result = await self.platform.upload_bytes("/me/icon", content, mime)
+        api = getattr(self, "anarchy_api", None)
+        uploader = {
+            "icono": getattr(api, "set_icon", None),
+            "portada": getattr(api, "set_cover", None),
+            "galeria": getattr(api, "add_gallery_image", None),
+        }.get(target)
+        result = await uploader(content, mime) if callable(uploader) else {"ok": False, "status": 503}
         if result.get("ok"):
-            await self._reply(room_id, f"Avatar de Stella actualizado ({details['format']} · {details['width']}×{details['height']}).", message)
+            label = {"icono": "Icono", "portada": "Portada", "galeria": "Imagen de galería"}[target]
+            added = result.get("data", {}).get("added", {}) if isinstance(result.get("data"), dict) else {}
+            ref_id = str(added.get("refId") or "").strip() if isinstance(added, dict) else ""
+            suffix = f" · refId: {ref_id}" if target == "galeria" and ref_id else ""
+            await self._reply(room_id, f"{label} de Stella actualizado ({details['format']} · {details['width']}×{details['height']}){suffix}.", message)
         else:
-            await self._reply(room_id, f"Anarchy no aceptó el avatar (HTTP {result.get('status')}). No se aplicaron cambios.", message)
+            await self._reply(room_id, f"Anarchy no aceptó la imagen del perfil (HTTP {result.get('status')}). No se aplicaron cambios.", message)
 
     async def _music_volume(self, room_id, uid, name, args, message):
         state = self.voice.rooms.get(room_id)
@@ -4765,6 +4833,634 @@ class StellaBot:
             room_id, f"🎁 {name} envió un regalo a {target[1]} (20 puntos). Saldo: {balance}.", message
         )
 
+    async def _anarchy_tools(self, room_id, uid, name, args, message):
+        """Independent commands for the documented Anarchy Community API."""
+        command_name = str(message.get("_stella_command") or "").casefold()
+        command_actions = {
+            "perfilcomunidad": "perfil",
+            "murocomunidad": "muro",
+            "murorespuestas": "muro-respuestas",
+            "dmcomunidad": "dm",
+            "murocomentar": "muro-comentar",
+            "muroresponder": "muro-responder",
+            "muroborrar": "muro-borrar",
+            "moderacioncomunidad": "moderacion",
+            "advertircomunidad": "advertir",
+            "silenciarcomunidad": "silenciar",
+            "desilenciarcomunidad": "desilenciar",
+            "expulsarcomunidad": "expulsar",
+            "banearcomunidad": "banear",
+            "desbanearcomunidad": "desbanear",
+            "eliminarmensajecomunidad": "eliminar-mensaje",
+            "eliminarcomentariocomunidad": "eliminar-comentario",
+            "wallet": "wallet",
+            "walletlog": "walletlog",
+            "recipientwallet": "recipient",
+            "grantwallet": "grant",
+            "giftwallet": "gift",
+            "botperfil": "botperfil",
+            "identidadanarchy": "identidad",
+            "webhookanarchy": "webhook",
+            "salaslive": "salas",
+        }
+        raw_args = str(args or "").strip()
+        if command_name in command_actions:
+            action = command_actions[command_name]
+            rest = raw_args
+        else:
+            parts = raw_args.split(maxsplit=1)
+            action = parts[0].casefold().replace("_", "-") if parts else "ayuda"
+            rest = parts[1].strip() if len(parts) > 1 else ""
+        prefix = getattr(getattr(self, "settings", None), "command_prefix", "!") or "!"
+        display_command = f"{prefix}{command_name or 'anarchy'}"
+        api = getattr(self, "anarchy_api", None)
+        community_api = getattr(self, "community_api", None)
+
+        if action in {"", "ayuda", "help"}:
+            await self._reply(
+                room_id,
+                "✦ HERRAMIENTAS DE ANARCHY · COMANDOS INDEPENDIENTES ✦\n"
+                f"{prefix}perfilcomunidad · {prefix}murocomunidad · {prefix}murorespuestas ID\n"
+                f"{prefix}dmcomunidad · {prefix}murocomentar · {prefix}muroresponder · {prefix}muroborrar\n"
+                f"{prefix}moderacioncomunidad · {prefix}advertircomunidad · {prefix}silenciarcomunidad · {prefix}desilenciarcomunidad\n"
+                f"{prefix}expulsarcomunidad · {prefix}banearcomunidad · {prefix}desbanearcomunidad\n"
+                f"{prefix}eliminarmensajecomunidad · {prefix}eliminarcomentariocomunidad\n"
+                f"{prefix}wallet · {prefix}walletlog · {prefix}recipientwallet · {prefix}grantwallet · {prefix}giftwallet\n"
+                f"{prefix}identidadanarchy · {prefix}webhookanarchy prueba|fallos · {prefix}salaslive\n"
+                f"{prefix}perfilbot · {prefix}avatarbot · {prefix}join\n"
+                "Las operaciones de comunidad requieren el tipo de bot y los permisos correspondientes en Anarchy. "
+                "Las sanciones, DMs, publicaciones y movimientos de coins exigen una acción explícita del staff.",
+                message,
+            )
+            return
+
+
+        if action in {"identidad", "identity", "estado"}:
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede consultar la identidad técnica del bot.", message)
+                return
+            result = await api.get_profile() if api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar GET /me."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            bot_data = data.get("bot") if isinstance(data.get("bot"), dict) else data
+            webhook = data.get("webhook") if isinstance(data.get("webhook"), dict) else {}
+            if not webhook and isinstance(bot_data.get("webhook"), dict):
+                webhook = bot_data["webhook"]
+            await self._reply(
+                room_id,
+                "✦ IDENTIDAD ANARCHY DE STELLA ✦\n"
+                f"Tipo: {bot_data.get('kind', '—')} · ID: {str(bot_data.get('botId') or '—')[:80]}\n"
+                f"Leer todos los mensajes: {'sí' if bot_data.get('readAllMessages') is True else 'no'}\n"
+                f"Moderación: {'habilitada' if bot_data.get('canModerate') is True else 'no habilitada'} · Billetera: {'habilitada' if bot_data.get('canUseWallet') is True else 'no habilitada'}\n"
+                f"Modo de eventos: {bot_data.get('eventsMode', '—')} · Prefijo: {bot_data.get('commandPrefix', '—')}\n"
+                f"Webhook pausado: {'sí' if webhook.get('paused') is True else 'no'} · Fallos consecutivos: {webhook.get('failureStreak', 0)}\n"
+                f"Último fallo: {safe_display_name(webhook.get('lastFailureReason'), fallback='ninguno', max_length=120)}",
+                message,
+            )
+            return
+
+        if action in {"webhook", "webhooks"}:
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede consultar o probar el webhook.", message)
+                return
+            subparts = rest.split(maxsplit=1)
+            mode = subparts[0].casefold() if subparts else "fallos"
+            tail = subparts[1].strip() if len(subparts) > 1 else ""
+            if mode in {"prueba", "probar", "test"}:
+                result = await api.test_event_delivery() if api is not None else None
+                delivery = (
+                    result.get("data", {}).get("delivery")
+                    if isinstance(result, dict) and isinstance(result.get("data"), dict)
+                    else None
+                )
+                if isinstance(result, dict) and result.get("ok") and isinstance(delivery, dict):
+                    if delivery.get("ok") is True:
+                        response = (
+                            "✓ Entrega del webhook confirmada por Anarchy. "
+                            f"Vía: {delivery.get('via', '—')} · Intentos: {delivery.get('attempts', '—')} · "
+                            f"HTTP: {delivery.get('status', '—')} · Tiempo: {delivery.get('durationMs', '—')} ms."
+                        )
+                    else:
+                        response = (
+                            "⚠ Anarchy aceptó la solicitud de prueba, pero la entrega del ping falló. "
+                            f"Motivo: {safe_display_name(delivery.get('reason') or delivery.get('detail'), fallback='sin detalle', max_length=180)} · "
+                            f"Intentos: {delivery.get('attempts', '—')} · HTTP: {delivery.get('status', '—')}."
+                        )
+                elif isinstance(result, dict) and result.get("ok"):
+                    response = "Anarchy aceptó la prueba, pero no devolvió el resultado de entrega esperado."
+                else:
+                    response = self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", f"Anarchy rechazó la prueba del webhook (HTTP {result.get('status') if isinstance(result, dict) else '—'}).")
+                await self._reply(room_id, response, message)
+                return
+            try:
+                limit = int(tail or "10")
+            except ValueError:
+                limit = 0
+            if mode not in {"fallos", "errores", "failures", "lista"} or not 1 <= limit <= 50:
+                await self._reply(room_id, f"Uso: {display_command} webhook prueba | fallos [1-50].", message)
+                return
+            result = await api.webhook_failures(limit=limit) if api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar el historial de fallos del webhook."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            failures = data.get("failureList")
+            if not isinstance(failures, list):
+                failures = data.get("failures") if isinstance(data.get("failures"), list) else data.get("items")
+            failures = failures if isinstance(failures, list) else []
+            lines = ["✦ DIAGNÓSTICO DEL WEBHOOK · FALLOS RECIENTES ✦"]
+            for item in failures[:limit]:
+                if not isinstance(item, dict):
+                    continue
+                lines.append(
+                    f"Evento: {str(item.get('eventId') or '—')[:48]} · "
+                    f"Tipo: {str(item.get('type') or '—')[:35]} · "
+                    f"HTTP: {item.get('status') or '—'} · "
+                    f"Motivo: {safe_display_name(item.get('reason'), fallback='sin detalle', max_length=100)} · "
+                    f"Intentos: {item.get('attempts', '—')} · "
+                    f"Fecha: {str(item.get('time') or '—')[:48]}"
+                )
+            if not failures:
+                lines.append("Anarchy no devolvió fallos recientes.")
+            await self._reply(room_id, "\n".join(lines)[:1800], message)
+            return
+
+        if action in {"salas", "salas-en-vivo", "live-rooms", "llamadas"}:
+            result = await community_api.live_rooms() if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar las salas de voz/vídeo de Anarchy."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            rooms = data.get("roomList") if isinstance(data.get("roomList"), list) else []
+            lines = ["✦ SALAS ANARCHY DISPONIBLES ✦"]
+            for item in rooms[:15]:
+                if not isinstance(item, dict):
+                    continue
+                thread = str(item.get("threadId") or item.get("id") or "—")
+                title = safe_display_name(item.get("title") or item.get("name"), fallback="Sala activa", max_length=70)
+                channel_type = str(item.get("channelType") or "voice").casefold()
+                media = "vídeo" if channel_type == "video" else "voz"
+                participant_count = item.get("participantCount", "—")
+                joined = " · Stella ya está dentro" if item.get("joined") is True else ""
+                lines.append(
+                    f"• {title} · {media} · {participant_count} participante(s){joined} · ID: {thread[:80]}"
+                )
+            if not rooms:
+                lines.append("No hay salas de voz/vídeo activas disponibles.")
+            lines.append(f"Para conectar a la sala de este chat: {prefix}join.")
+            await self._reply(room_id, "\n".join(lines)[:1800], message)
+            return
+
+        if action in {"botperfil", "perfilbot", "profile-bot"}:
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede consultar o modificar el perfil de Stella.", message)
+                return
+            if not rest:
+                result = await api.get_profile_settings() if api is not None else None
+                if not isinstance(result, dict) or not result.get("ok"):
+                    await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude leer el perfil de Stella."), message)
+                    return
+                data = result.get("data") if isinstance(result.get("data"), dict) else {}
+                profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+                gallery = profile.get("gallery") if isinstance(profile.get("gallery"), list) else []
+                gallery_lines = [
+                    f"{item.get('refId', '—')}: {safe_display_name(item.get('caption'), fallback='sin pie', max_length=80)}"
+                    for item in gallery[:15] if isinstance(item, dict)
+                ]
+                await self._reply(
+                    room_id,
+                    "✦ PERFIL OFICIAL DE STELLA ✦\n"
+                    f"Biografía: {safe_display_name(profile.get('bio'), fallback='vacía', max_length=350)}\n"
+                    f"Fondo: {profile.get('backgroundColor') or 'predeterminado'} · Acento: {profile.get('accentColor') or 'predeterminado'}\n"
+                    f"Animación: {profile.get('coverAnimation') or 'ninguna'} · Portada: {'configurada' if profile.get('cover') else 'sin portada'}\n"
+                    "Galería:\n" + ("\n".join(gallery_lines) if gallery_lines else "vacía"),
+                    message,
+                )
+                return
+            field, separator, value = rest.partition("|")
+            field = field.strip().casefold()
+            value = value.strip()
+            fields = {
+                "nombre": ("name", value),
+                "estado": ("status", None if value == "-" else value),
+                "bio": ("bio", None if value == "-" else value),
+                "fondo": ("backgroundColor", value),
+                "acento": ("accentColor", value),
+                "animacion": ("coverAnimation", None if value == "-" else value.casefold()),
+                "prefijo": ("commandPrefix", value),
+            }
+            if field == "galeria":
+                if value == "-":
+                    profile_value = []
+                else:
+                    profile_value = []
+                    for entry in value.split(";"):
+                        ref_id, caption_sep, caption = entry.partition(":")
+                        ref_id = ref_id.strip()
+                        if not ref_id:
+                            await self._reply(room_id, "Cada imagen de galería necesita su refId.", message)
+                            return
+                        item = {"refId": ref_id}
+                        if caption_sep:
+                            item["caption"] = caption.strip() or None
+                        profile_value.append(item)
+                key, profile_value = "gallery", profile_value
+            elif field == "portada":
+                if value != "-":
+                    await self._reply(room_id, f"Para subir una portada usa {prefix}avatarbot portada URL. Para quitarla: {display_command} botperfil portada|-.", message)
+                    return
+                key, profile_value = "cover", None
+            elif field in fields:
+                key, profile_value = fields[field]
+            else:
+                await self._reply(room_id, f"Uso: {display_command} botperfil campo|valor. Campos: nombre, estado, bio, fondo, acento, animacion, prefijo, portada|- y galeria|refId:pie;refId2:pie2. Usa - para vaciar los campos que lo permiten.", message)
+                return
+            if not separator or (isinstance(profile_value, str) and profile_value == ""):
+                await self._reply(room_id, "Indica un valor válido después de |. Para retirar la portada usa portada|- y para limpiar la galería galeria|-.", message)
+                return
+            result = await api.update_profile(**{key: profile_value}) if api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                await self._reply(room_id, f"Perfil de Stella actualizado: {field}.", message)
+            else:
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, f"Anarchy no aceptó la actualización del perfil (HTTP {result.get('status') if isinstance(result, dict) else '—'})."), message)
+            return
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede modificar el perfil de Stella.", message)
+                return
+            field, separator, value = rest.partition("|")
+            field = field.strip().casefold()
+            value = value.strip()
+            fields = {
+                "nombre": ("name", value),
+                "estado": ("status", None if value == "-" else value),
+                "bio": ("bio", None if value == "-" else value),
+                "fondo": ("backgroundColor", value),
+                "acento": ("accentColor", value),
+                "animacion": ("coverAnimation", None if value == "-" else value.casefold()),
+                "prefijo": ("commandPrefix", value),
+            }
+            if not separator or field not in fields:
+                await self._reply(room_id, f"Uso: {display_command} botperfil nombre|texto, estado|texto, bio|texto, fondo|#RRGGBB, acento|#RRGGBB, animacion|none/slow/blur o prefijo|!. Usa - para vaciar estado, bio o animación.", message)
+                return
+            key, profile_value = fields[field]
+            if profile_value == "":
+                await self._reply(room_id, "El valor no puede estar vacío; usa - para vaciar los campos que lo permiten.", message)
+                return
+            result = await api.update_profile(**{key: profile_value}) if api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                await self._reply(room_id, f"Perfil de Stella actualizado: {field}.", message)
+            else:
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, f"Anarchy no aceptó la actualización del perfil (HTTP {result.get('status') if isinstance(result, dict) else '—'})."), message)
+            return
+
+        if action in {"perfil", "profile"}:
+            target = self._mentioned_user({**message, "content": rest})
+            target_uid, target_name = target if target else (uid, name)
+            result = await api.user_profile(target_uid) if api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude consultar el perfil público de Anarchy."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            profile = data.get("user") if isinstance(data.get("user"), dict) else data
+            title_items = profile.get("titles") if isinstance(profile.get("titles"), list) else []
+            titles = ", ".join(
+                safe_display_name(item.get("title"), fallback="", max_length=40)
+                for item in title_items[:4] if isinstance(item, dict) and item.get("title")
+            )
+            role_value = profile.get("role")
+            role_label = {100: "Líder", 101: "Curador/a", 102: "Agente"}.get(role_value, "Miembro")
+            lines = [
+                f"👤 PERFIL DE ANARCHY · {safe_display_name(profile.get('nickname') or target_name)}",
+                f"UID: {str(profile.get('uid') or target_uid)[:80]}",
+                f"Comunidad: {'Sí' if profile.get('isMember') else 'No / no informado'}",
+                f"Rol: {role_label}",
+                f"Nivel: {profile.get('level', '—')} · Reputación: {profile.get('reputation', '—')}",
+                f"Títulos: {titles or 'Ninguno'}",
+                f"Seguidores: {profile.get('followersCount', '—')} · Publicaciones: {profile.get('postsCount', '—')}",
+                f"Biografía: {safe_display_name(profile.get('content'), fallback='Sin biografía', max_length=350)}",
+            ]
+            await self._reply(room_id, "\n".join(lines), message)
+            return
+
+        if action in {"muro", "wall"}:
+            target = self._mentioned_user({**message, "content": rest})
+            target_uid, target_name = target if target else (uid, name)
+            result = await community_api.wall(target_uid, limit=10) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude consultar el muro comunitario."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            comments = data.get("commentList") if isinstance(data.get("commentList"), list) else []
+            lines = [f"✦ MURO DE ANARCHY · {safe_display_name(target_name)}"]
+            for item in comments[:10]:
+                if not isinstance(item, dict):
+                    continue
+                author = item.get("author") if isinstance(item.get("author"), dict) else {}
+                author_name = safe_display_name(author.get("nickname"), fallback="Usuario")
+                text_value = safe_display_name(item.get("content"), fallback="[Sin texto]", max_length=260)
+                lines.append(f"#{str(item.get('commentId') or '')[:48]} · {author_name}: {text_value}")
+            if not comments:
+                lines.append("Todavía no hay comentarios visibles.")
+            if data.get("nextCursor"):
+                lines.append("Hay más comentarios disponibles; la consulta actual muestra los 10 más recientes.")
+            await self._reply(room_id, "\n".join(lines)[:1800], message)
+            return
+
+        if action in {"dm", "privado", "mensaje-privado"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede iniciar un mensaje privado desde Stella.", message)
+                return
+            before, separator, text_body = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            if not target or not separator or not text_body.strip():
+                await self._reply(room_id, f"Uso: {display_command} dm @usuario | mensaje. Anarchy seguirá respetando bloqueos, privacidad y controles parentales.", message)
+                return
+            result = await community_api.start_direct_chat(target[0], content=text_body.strip()) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude iniciar el mensaje privado."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            nested_thread = data.get("thread") if isinstance(data.get("thread"), dict) else {}
+            thread = str(data.get("threadId") or nested_thread.get("threadId") or "")
+            await self._reply(room_id, "Conversación privada abierta con " + safe_display_name(target[1]) + (f". Sala: {thread}" if thread else "") + ".", message)
+            return
+
+        if action in {"muro-respuestas", "wall-replies", "respuestas-muro"}:
+            comment_id = rest.strip()
+            if not comment_id:
+                await self._reply(room_id, f"Uso: {display_command} muro-respuestas ID_COMENTARIO.", message)
+                return
+            result = await community_api.wall_replies(comment_id, limit=10) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude consultar las respuestas de ese comentario."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            replies = data.get("replyList") if isinstance(data.get("replyList"), list) else []
+            lines = ["✦ RESPUESTAS DEL MURO ✦"]
+            for item in replies[:10]:
+                if not isinstance(item, dict):
+                    continue
+                author = item.get("author") if isinstance(item.get("author"), dict) else {}
+                lines.append(
+                    f"#{str(item.get('commentId') or '')[:48]} · "
+                    f"{safe_display_name(author.get('nickname'), fallback='Usuario')}: "
+                    f"{safe_display_name(item.get('content'), fallback='[Sin texto]', max_length=240)}"
+                )
+            await self._reply(room_id, "\n".join(lines) if replies else "Ese comentario todavía no tiene respuestas.", message)
+            return
+
+        if action in {"muro-comentar", "wall-comment", "comentar-muro"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede publicar comentarios de Stella en muros.", message)
+                return
+            before, separator, text_body = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            if not target or not separator or not text_body.strip():
+                await self._reply(room_id, f"Uso: {display_command} muro-comentar @usuario | texto.", message)
+                return
+            result = await community_api.comment_wall(target[0], text_body.strip()) if community_api is not None else None
+            await self._reply(room_id, "Comentario publicado en el muro de " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude publicar en ese muro."), message)
+            return
+
+        if action in {"muro-responder", "wall-reply"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede publicar respuestas de Stella en muros.", message)
+                return
+            before, separator, text_body = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            comment_match = re.search(r"([A-Za-z0-9_-]{6,128})\s*$", before)
+            if not target or not separator or not text_body.strip() or not comment_match:
+                await self._reply(room_id, f"Uso: {display_command} muro-responder @usuario ID_COMENTARIO | texto.", message)
+                return
+            result = await community_api.comment_wall(target[0], text_body.strip(), reply_to=comment_match.group(1)) if community_api is not None else None
+            await self._reply(room_id, "Respuesta publicada en el muro de " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude responder a ese comentario."), message)
+            return
+
+        if action in {"muro-borrar", "wall-delete-own"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede borrar comentarios de Stella.", message)
+                return
+            comment_id = rest.strip()
+            result = await community_api.delete_own_wall_comment(comment_id) if community_api is not None else None
+            await self._reply(room_id, "Comentario propio eliminado." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude eliminar ese comentario propio."), message)
+            return
+
+        if action in {"wallet", "billetera"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar la billetera comunitaria.", message)
+                return
+            result = await community_api.wallet() if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar la billetera comunitaria."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            wallet = data.get("wallet") if isinstance(data.get("wallet"), dict) else data
+            limits = wallet.get("limits") if isinstance(wallet.get("limits"), dict) else {}
+            me = wallet.get("me") if isinstance(wallet.get("me"), dict) else {}
+            await self._reply(room_id,
+                "💰 BILLETERA COMUNITARIA\n"
+                f"Saldo: {wallet.get('balance', '—')} · Tope: {wallet.get('cap', '—')}\n"
+                f"Disponible hoy: {me.get('remainingToday', '—')} · Semana: {me.get('remainingWeek', '—')}\n"
+                f"Límite mensual por destinatario: {limits.get('recipientMonthly', '—')}\n"
+                f"Permisos: grants={'sí' if me.get('canGrant') else 'no'} · regalos={'sí' if me.get('canGift') else 'no'}",
+                message)
+            return
+
+        if action in {"walletlog", "registro-billetera"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar el registro de la billetera.", message)
+                return
+            try:
+                limit = int(rest or "10")
+            except ValueError:
+                limit = 0
+            if not 1 <= limit <= 50:
+                await self._reply(room_id, f"Uso: {display_command} walletlog [1-50].", message)
+                return
+            result = await community_api.wallet_log(limit=limit) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude leer el registro de la billetera."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            grants = data.get("grants") if isinstance(data.get("grants"), list) else []
+            lines = ["📒 REGISTRO DE BILLETERA · ÚLTIMOS MOVIMIENTOS"]
+            for entry in grants[:limit]:
+                if not isinstance(entry, dict):
+                    continue
+                recipient = entry.get("recipient") if isinstance(entry.get("recipient"), dict) else {}
+                lines.append(f"{safe_display_name(recipient.get('nickname'), fallback='Miembro')} · {entry.get('amount', '—')} · {safe_display_name(entry.get('reason'), fallback='Sin motivo', max_length=100)}")
+            await self._reply(room_id, "\n".join(lines) if grants else "No hay concesiones recientes en el registro.", message)
+            return
+
+        if action in {"recipient", "limite-destinatario"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar límites de destinatarios.", message)
+                return
+            target = self._mentioned_user({**message, "content": rest})
+            if not target:
+                await self._reply(room_id, f"Uso: {display_command} recipient @usuario.", message)
+                return
+            result = await community_api.wallet_recipient(target[0]) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar el límite del destinatario."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            await self._reply(room_id, f"🎁 {safe_display_name(target[1])}\nRecibido este mes: {data.get('received', '—')}\nDisponible: {data.get('remaining', '—')}", message)
+            return
+
+        if action in {"grant", "otorgar"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede otorgar coins desde la billetera comunitaria.", message)
+                return
+            before, separator, reason = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            amounts = re.findall(r"(?<!\w)(\d{1,9})\s*$", before)
+            if not target or not amounts or not separator or not reason.strip():
+                await self._reply(room_id, f"Uso: {display_command} grant @usuario cantidad | motivo.", message)
+                return
+            request_seed = str(message.get("_stella_event_id") or message.get("eventId") or uuid.uuid4().hex)
+            request_id = "stella-" + re.sub(r"[^A-Za-z0-9_.:-]", "", request_seed)
+            request_id = request_id[:64]
+            result = await community_api.grant_coins(target[0], int(amounts[-1]), reason.strip()[:140], request_id) if community_api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                grant = result.get("data", {}).get("grant", {}) if isinstance(result.get("data"), dict) else {}
+                await self._reply(room_id, f"Coins otorgadas a {safe_display_name(target[1])}: {grant.get('amount', amounts[-1])}.", message)
+            else:
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no aceptó la concesión; no se confirmó ningún pago."), message)
+            return
+
+        if action in {"gift", "regalo"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede regalar artículos desde la billetera comunitaria.", message)
+                return
+            before, separator, reason = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            tokens = before.split()
+            if not target or len(tokens) < 3 or not separator:
+                await self._reply(room_id, f"Uso: {display_command} gift @usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
+                return
+            product_match = re.search(r"product:([A-Za-z0-9_-]{1,80})\s+(\d{1,9})\s*$", before, re.I)
+            item_match = re.search(r"item:([A-Za-z0-9_-]{1,80}):([A-Za-z0-9_-]{1,40})\s+(\d{1,9})\s*$", before, re.I)
+            request_seed = str(message.get("_stella_event_id") or message.get("eventId") or uuid.uuid4().hex)
+            request_id = ("gift-" + re.sub(r"[^A-Za-z0-9_.:-]", "", request_seed))[:64]
+            if product_match:
+                result = await community_api.gift(target[0], int(product_match.group(2)), request_id, product_id=product_match.group(1), reason=reason.strip()[:140]) if community_api is not None else None
+            elif item_match:
+                result = await community_api.gift(target[0], int(item_match.group(3)), request_id, object_id=item_match.group(1), object_type=item_match.group(2), reason=reason.strip()[:140]) if community_api is not None else None
+            else:
+                await self._reply(room_id, f"Uso: {display_command} gift @usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
+                return
+            await self._reply(room_id, "Regalo procesado por Anarchy para " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no pudo completar el regalo."), message)
+            return
+
+        moderation_actions = {
+            "advertir": "warn", "warn": "warn",
+            "silenciar": "silence", "silence": "silence",
+            "desilenciar": "unsilence", "unsilence": "unsilence",
+            "expulsar": "kick", "kick": "kick",
+            "banear": "ban", "ban": "ban",
+            "desbanear": "unban", "unban": "unban",
+        }
+        if action in {"moderacion", "moderation", "eliminar-mensaje", "eliminar-comentario", *moderation_actions.keys()}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar o ejecutar acciones de moderación.", message)
+                return
+            if action in {"moderacion", "moderation"}:
+                target = self._mentioned_user({**message, "content": rest})
+                if not target:
+                    await self._reply(room_id, f"Uso: {display_command} moderacion @usuario.", message)
+                    return
+                result = await community_api.member_moderation(target[0]) if community_api is not None else None
+                member = result.get("data", {}).get("member", {}) if isinstance(result, dict) else {}
+                if not isinstance(result, dict) or not result.get("ok"):
+                    await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar el estado de moderación."), message)
+                    return
+                until = str(member.get("silencedUntil") or "—")
+                await self._reply(room_id,
+                    f"⚖️ MODERACIÓN · {safe_display_name(target[1])}\n"
+                    f"Miembro: {'sí' if member.get('isMember') else 'no'} · Rol: {member.get('role', '—')}\n"
+                    f"Silenciado: {'sí' if member.get('silenced') else 'no'} · Hasta: {until}\n"
+                    f"Bloqueado: {'sí' if member.get('banned') else 'no'} · Advertencias: {member.get('warningCount', 0)} · Strikes: {member.get('strikeCount', 0)}\n"
+                    f"Stella puede actuar sobre la cuenta: {'sí' if member.get('canModerate') else 'no'}",
+                    message)
+                return
+            before, separator, reason = rest.partition("|")
+            if action in {"eliminar-mensaje", "eliminar-comentario"}:
+                identifier = before.strip()
+                if not separator or not reason.strip():
+                    await self._reply(room_id, f"Uso: {display_command} {action} ID | motivo.", message)
+                    return
+                if action == "eliminar-mensaje":
+                    result = await community_api.moderate("delete_message", thread_id=str(room_id), message_id=identifier, reason=reason.strip()) if community_api is not None else None
+                else:
+                    result = await community_api.moderate("delete_wall_comment", comment_id=identifier, reason=reason.strip()) if community_api is not None else None
+                await self._reply(room_id, "Acción de moderación confirmada por Anarchy." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no aceptó la eliminación."), message)
+                return
+            target = self._mentioned_user({**message, "content": before})
+            if not target:
+                await self._reply(room_id, f"Uso: {display_command} {action} @usuario | motivo.", message)
+                return
+            api_action = moderation_actions[action]
+            duration_seconds = None
+            if api_action == "silence":
+                duration_match = re.search(r"(?<!\w)(\d{1,5})(s|m|h|d)\s*$", before, re.I)
+                if not duration_match:
+                    await self._reply(room_id, f"Uso: {display_command} silenciar @usuario 30m | motivo (60 segundos a 30 días).", message)
+                    return
+                amount = int(duration_match.group(1))
+                unit = duration_match.group(2).casefold()
+                duration_seconds = amount * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+            result = await community_api.moderate(
+                api_action, target[0], reason=reason.strip(),
+                duration_seconds=duration_seconds,
+            ) if community_api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                await self._reply(room_id, f"Anarchy confirmó la acción '{action}' sobre {safe_display_name(target[1])}.", message)
+            else:
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no aceptó la acción de moderación."), message)
+            return
+
+        await self._reply(room_id, f"Subcomando desconocido. Usa {display_command} ayuda.", message)
+
+    @staticmethod
+    def _anarchy_api_error(code: str, fallback: str) -> str:
+        messages = {
+            "not_community_bot": "Esta operación solo está disponible para un bot de comunidad.",
+            "wallet_not_allowed": "El Agente todavía no ha habilitado el permiso de billetera para Stella en ACM.",
+            "moderation_not_allowed": "El permiso canModerate no está habilitado para Stella en ACM.",
+            "dm_not_allowed": "Anarchy rechazó el DM por la privacidad, bloqueos o controles parentales del destinatario.",
+            "member_not_found": "No encontré a esa persona como miembro activo de esta comunidad.",
+            "user_not_found": "No encontré ese perfil público de Anarchy.",
+            "wall_not_allowed": "La configuración de privacidad de esa persona no permite publicar o consultar su muro.",
+            "wall_comment_reported": "Ese comentario tiene un reporte pendiente y Anarchy bloqueó su eliminación.",
+            "moderation_target_protected": "Anarchy protege a esa cuenta y no permite moderarla.",
+            "wallet_recipient_is_staff": "Anarchy no permite enviar coins desde la billetera comunitaria a cuentas del staff.",
+            "wallet_recipient_staff_device": "Anarchy no permite enviar coins a una cuenta que comparte dispositivo con staff.",
+            "wallet_recipient_cap": "La persona alcanzó el límite mensual de coins que puede recibir.",
+            "wallet_recipient_not_eligible": "La cuenta no cumple los requisitos de Anarchy para recibir coins o regalos.",
+            "wallet_insufficient_funds": "La billetera comunitaria no tiene saldo suficiente.",
+            "wallet_daily_limit": "La billetera alcanzó su límite diario.",
+            "wallet_weekly_limit": "La billetera alcanzó su límite semanal.",
+            "wallet_disabled": "La billetera comunitaria está desactivada.",
+            "wallet_invalid_amount": "La cantidad indicada no es válida para la billetera comunitaria.",
+            "wallet_invalid_reason": "El motivo no cumple los requisitos de Anarchy.",
+            "wallet_gift_failed": "Anarchy no pudo completar el regalo; comprueba el precio y la elegibilidad.",
+            "moderation_invalid_reason": "El motivo debe tener entre 1 y 500 caracteres.",
+            "moderation_invalid_duration": "La duración del silencio debe estar entre 60 segundos y 30 días.",
+            "moderation_nothing_to_lift": "No hay una sanción puesta por Stella que pueda retirar.",
+            "member_already_banned": "La persona ya está bloqueada de esta comunidad.",
+            "rate_limited": "Anarchy aplicó un límite temporal de solicitudes. Inténtalo más tarde.",
+        }
+        return messages.get(str(code or ""), fallback)
+
     async def _wall(self, room_id, uid, name, args, message):
         gifts = self.store.received_gifts(uid)
         if not gifts:
@@ -4803,6 +5499,61 @@ class StellaBot:
             f"⚔️ DUELO\n{name}: {left}\n{target[1]}: {right}\n{finish}",
             message,
         )
+    async def _send_social_action_reply(
+        self, room_id: str, rendered: str, action: str, message: dict[str, Any] | None = None
+    ) -> None:
+        """Send the normal roleplay response with a remote SFW GIF when available."""
+        event = message if isinstance(message, dict) else {}
+        sender = getattr(getattr(self, "platform", None), "send_rich_message", None)
+        api = getattr(self, "anarchy_api", None)
+        if callable(sender) and callable(getattr(api, "send_embed", None)):
+            try:
+                media = await fetch_action_gif(action)
+                if media:
+                    source_message_id = str(
+                        event.get("messageId") or event.get("message_id") or event.get("id") or ""
+                    ).strip()
+                    reply_id = source_message_id if source_message_id.isdigit() else None
+                    event_id = str(
+                        event.get("_stella_event_id") or event.get("eventId") or ""
+                    ).strip()
+                    key_seed = f"{room_id}|{event_id}|{source_message_id}|{action}|{rendered}"
+                    idempotency_key = "social-" + hashlib.sha256(
+                        key_seed.encode("utf-8", "replace")
+                    ).hexdigest()[:40]
+                    result = await api.send_embed(
+                        str(room_id),
+                        {
+                            "imageUrl": media["url"],
+                            "style": "minimal",
+                            "url": media["provider_url"],
+                            "footer": {"text": "GIF · NEKOSBEST" + ((" · " + media["anime_name"]) if media.get("anime_name") else "")},
+                        },
+                        content=format_stella_text(rendered),
+                        reply_id=reply_id,
+                        idempotency_key=idempotency_key,
+                    )
+                    if result is True or (isinstance(result, str) and result):
+                        return
+                    if isinstance(result, dict) and result.get("ok"):
+                        return
+            except Exception as exc:
+                log.info("Social GIF lookup/send fell back to text (%s).", type(exc).__name__)
+        # Preserve test/operator reply hooks when supplied on the instance;
+        # production still falls back to the normal Anarchy text transport.
+        reply_override = getattr(self, "__dict__", {}).get("_reply")
+        if callable(reply_override):
+            await reply_override(str(room_id), rendered, event)
+            return
+        reply_id = (
+            event.get("messageId") or event.get("message_id") or event.get("id")
+        )
+        await self.platform.send_message(
+            str(room_id),
+            format_stella_text(rendered),
+            reply_id=str(reply_id) if reply_id else None,
+        )
+
     async def _interaction_help(self, room_id, uid, name, args, message):
         prefix = getattr(self.settings, "command_prefix", "!") or "!"
         lines = [
@@ -5182,7 +5933,7 @@ class StellaBot:
             # social actions. Authorization is based only on the real Anarchy
             # UID stored in SINNER_UID, never on the displayed nickname.
             if self._is_owner(uid):
-                await self._reply(room_id, rendered, message)
+                await self._send_social_action_reply(room_id, rendered, action, message)
                 return
 
             reply_id = message.get("messageId") or message.get("id")
@@ -5275,7 +6026,7 @@ class StellaBot:
             add_affinity = getattr(getattr(self, "store", None), "add_affinity", None)
             if callable(add_affinity):
                 add_affinity(uid, mentioned[0], 1)
-        await self._reply(room_id, rendered, message)
+        await self._send_social_action_reply(room_id, rendered, action, message)
 
     async def _handle_social_interaction(self, room_id: str, event: dict[str, Any]) -> bool:
         """Handle consent buttons; only the addressed member may decide."""
@@ -5321,7 +6072,12 @@ class StellaBot:
                 str(counter.get("action") or ""), "devuelve el golpe"
             )
             counter_text = f"🥊 @{counter_target} {counter_verb} a @{counter_sender}."
-            await self.platform.send_message(str(room_id), format_stella_text(counter_text), reply_id=message_id)
+            await self._send_social_action_reply(
+                str(room_id),
+                counter_text,
+                str(counter.get("action") or ""),
+                {"messageId": message_id, "eventId": event.get("eventId")},
+            )
             audit_event("chat.social_counter.used", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid)
             return True
         if button_id not in {"social_accept", "social_reject"}:
@@ -5374,11 +6130,16 @@ class StellaBot:
                 f"🙅 @{target_name} "
                 f"rechazó la interacción de {sender_name}."
             )
-        await self.platform.send_message(
-            str(room_id),
-            format_stella_text(result_text),
-            reply_id=message_id,
-        )
+        if accepted:
+            await self._send_social_action_reply(
+                str(room_id), result_text, str(session.get("action") or ""), {"messageId": message_id, "eventId": event.get("eventId")}
+            )
+        else:
+            await self.platform.send_message(
+                str(room_id),
+                format_stella_text(result_text),
+                reply_id=message_id,
+            )
         audit_event(
             "chat.social_interaction.decided",
             room_id=str(room_id),

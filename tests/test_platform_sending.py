@@ -283,14 +283,27 @@ def test_send_message_includes_valid_anarchy_buttons_and_returns_message_id(monk
     asyncio.run(scenario())
 
 
-def test_send_message_rejects_more_than_five_or_invalid_buttons():
+def test_send_message_accepts_ten_styled_buttons_and_rejects_more_than_ten(monkeypatch):
     async def scenario():
-        client, calls = _client_with_responses([])
-        too_many = [{"id": f"p{i}", "label": f"Pista {i}"} for i in range(6)]
+        async def fake_sleep(_delay):
+            return None
+
+        monkeypatch.setattr("stella.platform.asyncio.sleep", fake_sleep)
+        buttons = [
+            {"id": f"p{i}", "label": f"Pista {i}", "color": "#123456", "emoji": "🎵"}
+            for i in range(10)
+        ]
+        client, calls = _client_with_responses([
+            {"ok": True, "status": 200, "data": {"message": {"messageId": "90310"}}},
+        ])
+        assert await client.send_message("room", "menu", buttons=buttons) is True
+        assert calls[0][2]["buttons"] == buttons
+
+        too_many = [{"id": f"p{i}", "label": f"Pista {i}"} for i in range(11)]
         invalid_id = [{"id": "bad id", "label": "Pista"}]
         assert await client.send_message("room", "menu", buttons=too_many) is False
         assert await client.send_message("room", "menu", buttons=invalid_id) is False
-        assert calls == []
+        assert len(calls) == 1
 
     asyncio.run(scenario())
 

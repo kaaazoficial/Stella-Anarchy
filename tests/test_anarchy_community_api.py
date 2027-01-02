@@ -140,17 +140,24 @@ def test_profile_helpers_and_webhook_diagnostics_are_exposed():
     asyncio.run(scenario())
 
 
-def test_live_room_routes_are_community_only():
+def test_live_room_routes_follow_current_api_for_both_bot_kinds():
     async def scenario():
         client = FakeClient({"kind": "developer"})
         api = AnarchyCommunityAPI(client)
         result = await api.live_rooms()
-        assert result["error_code"] == "not_community_bot"
-        assert client.calls == []
-        client.identity["kind"] = "community"
+        assert result["ok"]
+        assert client.calls[-1][0:2] == ("GET", "/live-rooms")
         result = await api.join_live_room("48213")
         assert result["ok"]
-        assert client.calls[-1][1] == "/live-rooms/48213/join"
+        assert client.calls[-1][0:2] == ("POST", "/live-rooms/48213/join")
+        result = await api.leave_live_room("48213")
+        assert result["ok"]
+        assert client.calls[-1][0:2] == ("POST", "/live-rooms/48213/leave")
+
+        client.identity["kind"] = "community"
+        result = await api.live_rooms()
+        assert result["ok"]
+        assert client.calls[-1][0:2] == ("GET", "/live-rooms")
     asyncio.run(scenario())
 
 
@@ -166,4 +173,98 @@ def test_community_delete_message_does_not_require_a_member_uid():
         assert client.calls[-1][2] == {
             "threadId": "48213", "messageId": "90210", "reason": "Spam"
         }
+    asyncio.run(scenario())
+
+
+
+def test_profile_updates_validate_prefix_cover_and_gallery_contract():
+    async def scenario():
+        client = FakeClient({"kind": "community"})
+        api = AnarchyCommunityAPI(client)
+        assert (await api.update_profile(commandPrefix="$")).get("ok")
+        assert client.calls[-1][2] == {"commandPrefix": "$"}
+
+        invalid_prefix = await api.update_profile(commandPrefix="?")
+        assert invalid_prefix["error_code"] == "invalid_prefix"
+        invalid_cover = await api.update_profile(cover="https://example.com/cover.png")
+        assert invalid_cover["error_code"] == "cover_must_be_uploaded_as_bytes"
+        invalid_gallery = await api.update_profile(gallery=[{"refId": "bad ref"}])
+        assert invalid_gallery["error_code"] == "invalid_gallery"
+
+        gallery = [{"refId": "g7k2p9", "caption": "Logo"}, {"refId": "h1x0c3"}]
+        updated = await api.update_profile(gallery=gallery, cover=None)
+        assert updated["ok"]
+        assert client.calls[-1][2] == {"gallery": gallery, "cover": None}
+
+        settings = await api.get_profile_settings()
+        assert settings["ok"]
+        assert client.calls[-1][0:3] == ("PATCH", "/me", {})
+
+    asyncio.run(scenario())
+
+
+def test_public_profile_and_community_dm_routes():
+    async def scenario():
+        client = FakeClient({"kind": "community"})
+        api = AnarchyCommunityAPI(client)
+
+        profile = await api.user_profile("uid-1")
+        assert profile["ok"] is True
+        assert client.calls[-1] == ("GET", "/users/uid-1", None, None)
+
+        dm = await api.start_direct_chat("uid-1", content="Hola")
+        assert dm["ok"] is True
+        assert client.calls[-1] == (
+            "POST", "/users/uid-1/dm", {"content": "Hola"}, None,
+        )
+
+        empty = await api.start_direct_chat("uid-1")
+        assert empty["error_code"] == "empty_dm"
+
+        developer = FakeClient({"kind": "developer"})
+        denied = await AnarchyCommunityAPI(developer).start_direct_chat(
+            "uid-1", content="Hola"
+        )
+        assert denied["error_code"] == "not_community_bot"
+        assert developer.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_current_embed_fields_and_styled_buttons_are_preserved():
+    async def scenario():
+        client = FakeClient({"kind": "developer"})
+        api = AnarchyCommunityAPI(client)
+        embed = {
+            "title": "Tarjeta",
+            "description": "Descripción",
+            "url": "anarchyapp://community/12",
+            "style": "gradient",
+            "color": "#112233",
+            "color2": "#445566",
+            "imageUrl": "https://nekos.best/api/v2/hug/example.gif",
+            "thumbnailUrl": "https://example.com/thumb.webp",
+            "timestamp": "2027-01-02T12:00:00Z",
+            "author": {"name": "Stella", "iconUrl": "https://example.com/icon.webp"},
+            "footer": {"text": "Fuente", "iconUrl": "https://example.com/footer.webp"},
+        }
+        buttons = [
+            {"id": f"b{i}", "label": f"Acción {i}", "color": "#123456", "emoji": "✨"}
+            for i in range(10)
+        ]
+        result = await api.send_embed(
+            "48213", embed, content="Elige una opción", buttons=buttons
+        )
+        assert result is True
+        sent = client.calls[-1][2]
+        assert sent["embed"] == embed
+        assert sent["buttons"] == buttons
+
+        invalid = await api.send_embed(
+            "48213", {"title": "Demasiados botones"},
+            buttons=buttons + [{"id": "b10", "label": "11"}],
+        )
+        assert invalid["error_code"] == "invalid_buttons"
+        assert len(client.calls) == 1
+
     asyncio.run(scenario())
