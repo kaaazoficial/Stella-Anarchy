@@ -58,7 +58,6 @@ ACTION_GIF_CATEGORIES: dict[str, str] = {
     "despedir": "wave",
     "recibir": "wave",
     "agradecer": "smile",
-    "disculparse": "bow",
     "dedicar": "blowkiss",
 }
 
@@ -72,7 +71,7 @@ _ALLOWED_CATEGORIES = frozenset({
     "punch", "run", "salute", "shake", "shoot", "shocked", "shrug",
     "sip", "slap", "sleep", "smile", "smug", "spin", "stare",
     "tableflip", "teehee", "think", "thumbsup", "tickle", "wag",
-    "wave", "wink", "yawn", "yeet", "bow",
+    "wave", "wink", "yawn", "yeet",
 })
 
 
