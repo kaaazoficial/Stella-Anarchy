@@ -142,6 +142,7 @@ class QdrantConversationMemory:
             self.client = httpx.AsyncClient(
                 timeout=httpx.Timeout(12, connect=4),
                 follow_redirects=False,
+                trust_env=False,
             )
             self._owns_client = True
         return self.client
