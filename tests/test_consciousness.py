@@ -124,3 +124,26 @@ def test_model_context_is_compact_and_keeps_identity_continuity():
     assert "estado computacional" in context
     assert "no sentimientos reales" in context
     assert "mantener continuidad" in context
+
+
+
+def test_failed_qdrant_restore_is_throttled_for_the_room():
+    class UnavailableSharedState:
+        def __init__(self):
+            self.calls = 0
+
+        async def get_setting(self, _key):
+            self.calls += 1
+            raise ConnectionError("simulated Qdrant outage")
+
+    mind = StellaConsciousness()
+    shared = UnavailableSharedState()
+
+    async def scenario():
+        assert mind.request_restore("room-outage") is True
+        assert await mind.restore_room(shared, "room-outage") is False
+        assert shared.calls == 1
+        assert mind.request_restore("room-outage") is False
+        assert shared.calls == 1
+
+    asyncio.run(scenario())
