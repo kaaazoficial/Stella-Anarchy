@@ -4806,6 +4806,7 @@ class StellaBot:
                 "✦ ANARCHY API · COMANDOS ✦\n"
                 f"{prefix}anarchy perfil [@usuario] · Perfil público oficial.\n"
                 f"{prefix}anarchy muro [@usuario] · Muro comunitario.\n"
+                f"{prefix}anarchy muro-respuestas ID · Respuestas de un comentario.\\n"
                 f"{prefix}anarchy dm @usuario | mensaje · DM iniciado por Stella (staff).\n"
                 f"{prefix}anarchy muro-comentar @usuario | texto · (staff).\n"
                 f"{prefix}anarchy muro-responder @usuario ID | texto · (staff).\n"
@@ -4893,6 +4894,31 @@ class StellaBot:
             nested_thread = data.get("thread") if isinstance(data.get("thread"), dict) else {}
             thread = str(data.get("threadId") or nested_thread.get("threadId") or "")
             await self._reply(room_id, "Conversación privada abierta con " + safe_display_name(target[1]) + (f". Sala: {thread}" if thread else "") + ".", message)
+            return
+
+        if action in {"muro-respuestas", "wall-replies", "respuestas-muro"}:
+            comment_id = rest.strip()
+            if not comment_id:
+                await self._reply(room_id, f"Uso: {prefix}anarchy muro-respuestas ID_COMENTARIO.", message)
+                return
+            result = await community_api.wall_replies(comment_id, limit=10) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude consultar las respuestas de ese comentario."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            replies = data.get("replyList") if isinstance(data.get("replyList"), list) else []
+            lines = ["✦ RESPUESTAS DEL MURO ✦"]
+            for item in replies[:10]:
+                if not isinstance(item, dict):
+                    continue
+                author = item.get("author") if isinstance(item.get("author"), dict) else {}
+                lines.append(
+                    f"#{str(item.get('commentId') or '')[:48]} · "
+                    f"{safe_display_name(author.get('nickname'), fallback='Usuario')}: "
+                    f"{safe_display_name(item.get('content'), fallback='[Sin texto]', max_length=240)}"
+                )
+            await self._reply(room_id, "\\n".join(lines) if replies else "Ese comentario todavía no tiene respuestas.", message)
             return
 
         if action in {"muro-comentar", "wall-comment", "comentar-muro"}:
@@ -5123,10 +5149,18 @@ class StellaBot:
             "wallet_recipient_is_staff": "Anarchy no permite enviar coins desde la billetera comunitaria a cuentas del staff.",
             "wallet_recipient_staff_device": "Anarchy no permite enviar coins a una cuenta que comparte dispositivo con staff.",
             "wallet_recipient_cap": "La persona alcanzó el límite mensual de coins que puede recibir.",
+            "wallet_recipient_not_eligible": "La cuenta no cumple los requisitos de Anarchy para recibir coins o regalos.",
             "wallet_insufficient_funds": "La billetera comunitaria no tiene saldo suficiente.",
             "wallet_daily_limit": "La billetera alcanzó su límite diario.",
             "wallet_weekly_limit": "La billetera alcanzó su límite semanal.",
             "wallet_disabled": "La billetera comunitaria está desactivada.",
+            "wallet_invalid_amount": "La cantidad indicada no es válida para la billetera comunitaria.",
+            "wallet_invalid_reason": "El motivo no cumple los requisitos de Anarchy.",
+            "wallet_gift_failed": "Anarchy no pudo completar el regalo; comprueba el precio y la elegibilidad.",
+            "moderation_invalid_reason": "El motivo debe tener entre 1 y 500 caracteres.",
+            "moderation_invalid_duration": "La duración del silencio debe estar entre 60 segundos y 30 días.",
+            "moderation_nothing_to_lift": "No hay una sanción puesta por Stella que pueda retirar.",
+            "member_already_banned": "La persona ya está bloqueada de esta comunidad.",
             "rate_limited": "Anarchy aplicó un límite temporal de solicitudes. Inténtalo más tarde.",
         }
         return messages.get(str(code or ""), fallback)
