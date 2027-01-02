@@ -6,9 +6,13 @@ and social-action GIFs on exactly the same safe provider path.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from stella.media_search import fetch_open_media
+import httpx
+
+from stella.images import validate_avatar_image_bytes
+from stella.media_search import MAX_MEDIA_BYTES, fetch_open_media
 
 # Explicit action-to-search mapping. Unsupported actions remain text-only.
 ACTION_GIF_CATEGORIES: dict[str, str] = {
