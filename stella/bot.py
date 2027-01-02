@@ -693,6 +693,7 @@ class StellaBot:
         self.anarchy_api = AnarchyCommunityAPI(platform)
         self._media_upload_lock = asyncio.Lock()
         self._media_upload_last_at = 0.0
+        self._media_upload_times: deque[float] = deque()
         self.room_archive = RoomArchive()
         self.platform.room_archive = self.room_archive
         self.shared_state = QdrantSharedState()
@@ -3817,11 +3818,42 @@ class StellaBot:
             lock = asyncio.Lock()
             self._media_upload_lock = lock
         async with lock:
+            history = getattr(self, "_media_upload_times", None)
+            if not isinstance(history, deque):
+                history = deque()
+                self._media_upload_times = history
+
+            now = time.monotonic()
+            while history and now - history[0] >= 3600:
+                history.popleft()
+            if len(history) >= 100:
+                retry_after = max(1, int(3600 - (now - history[0])))
+                return {
+                    "ok": False,
+                    "status": 429,
+                    "error_code": "media_hourly_limit",
+                    "retry_after": retry_after,
+                }
+
             last_upload = float(getattr(self, "_media_upload_last_at", 0.0) or 0.0)
-            wait = 6.2 - (time.monotonic() - last_upload)
+            wait = 6.2 - (now - last_upload)
             if wait > 0:
                 await asyncio.sleep(wait)
-            self._media_upload_last_at = time.monotonic()
+
+            now = time.monotonic()
+            while history and now - history[0] >= 3600:
+                history.popleft()
+            if len(history) >= 100:
+                retry_after = max(1, int(3600 - (now - history[0])))
+                return {
+                    "ok": False,
+                    "status": 429,
+                    "error_code": "media_hourly_limit",
+                    "retry_after": retry_after,
+                }
+
+            self._media_upload_last_at = now
+            history.append(now)
             try:
                 result = await sender(
                     str(room_id),
