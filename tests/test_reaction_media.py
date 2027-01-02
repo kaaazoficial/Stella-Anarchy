@@ -49,6 +49,12 @@ def test_only_redistributable_cc0_pd_cc_by_and_cc_by_sa_licenses_are_accepted():
         "LicenseUrl": {"value": "https://creativecommons.org/publicdomain/zero/1.0/"},
     }) is not None
     assert _license_metadata({
+        "LicenseShortName": {"value": "CC BY-SA 4.0"},
+        "LicenseUrl": {
+            "value": '<a href="https://creativecommons.org/licenses/by-sa/4.0/">Creative Commons</a>'
+        },
+    }) == ("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")
+    assert _license_metadata({
         "LicenseShortName": {"value": "All rights reserved"},
         "LicenseUrl": {"value": ""},
     }) is None
