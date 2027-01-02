@@ -5618,14 +5618,14 @@ class StellaBot:
             await self._reply(room_id, "El sistema de valoración no está disponible.", message)
             return
         parts = str(args or "").strip().casefold().split()
-        if len(parts) != 1:
+        if not parts:
             await self._reply(
                 room_id,
                 "Uso: !feedback correcta|incorrecta|incompleta|larga|corta|tono|repetitiva.",
                 message,
             )
             return
-        result = engine.submit_feedback(parts[0], str(uid or ""))
+        result = engine.submit_feedback(parts[0] if len(parts) == 1 else " ".join(parts), str(uid or ""))
         replies = {
             "accepted": "Gracias. Tu valoración quedó registrada y ayudará a evaluar futuras mejoras.",
             "cooldown": "Ya registraste una valoración hace poco. Puedes volver a valorar después de 90 segundos.",
