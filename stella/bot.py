@@ -4817,7 +4817,7 @@ class StellaBot:
                 "✦ ANARCHY API · COMANDOS ✦\n"
                 f"{prefix}anarchy perfil [@usuario] · Perfil público oficial.\n"
                 f"{prefix}anarchy muro [@usuario] · Muro comunitario.\n"
-                f"{prefix}anarchy muro-respuestas ID · Respuestas de un comentario.\\n"
+                f"{prefix}anarchy muro-respuestas ID · Respuestas de un comentario.\n"
                 f"{prefix}anarchy dm @usuario | mensaje · DM iniciado por Stella (staff).\n"
                 f"{prefix}anarchy muro-comentar @usuario | texto · (staff).\n"
                 f"{prefix}anarchy muro-responder @usuario ID | texto · (staff).\n"
@@ -5048,7 +5048,7 @@ class StellaBot:
                     f"{safe_display_name(author.get('nickname'), fallback='Usuario')}: "
                     f"{safe_display_name(item.get('content'), fallback='[Sin texto]', max_length=240)}"
                 )
-            await self._reply(room_id, "\\n".join(lines) if replies else "Ese comentario todavía no tiene respuestas.", message)
+            await self._reply(room_id, "\n".join(lines) if replies else "Ese comentario todavía no tiene respuestas.", message)
             return
 
         if action in {"muro-comentar", "wall-comment", "comentar-muro"}:
