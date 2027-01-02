@@ -53,6 +53,12 @@ def test_wallet_grant_requires_permission_and_request_id():
         assert client.calls == []
         result = await api.grant_coins("uid-1", 100, "Premio", "event-2027-001")
         assert result["ok"] is True
+
+        # Anarchy's requestId accepts only A-Z, a-z, digits, underscore and hyphen.
+        for invalid_id in ("event:2027-001", "event.2027-001", "event 2027"):
+            invalid_result = await api.grant_coins("uid-1", 100, "Premio", invalid_id)
+            assert invalid_result["error_code"] == "invalid_wallet_grant"
+        assert await api.grant_coins("uid-1", 100, "Premio", "event_2027_001")
         assert client.calls[0] == (
             "POST", "/community/wallet/grant",
             {"recipientUid": "uid-1", "amount": 100, "reason": "Premio", "requestId": "event-2027-001"},
