@@ -8,6 +8,7 @@ from stella.anarchy_api import AnarchyCommunityAPI
 class FakeClient:
     def __init__(self, identity):
         self.identity = identity
+        self.api_base = "https://api.anarchyapps.org/bot-api/v1"
         self.calls = []
 
     async def get_bot_identity(self):
