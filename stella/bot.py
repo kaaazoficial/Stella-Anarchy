@@ -5559,14 +5559,15 @@ class StellaBot:
     async def _send_social_action_reply(
         self, room_id: str, rendered: str, action: str, message: dict[str, Any] | None = None
     ) -> None:
-        """Send the normal roleplay response with a remote SFW GIF when available."""
+        """Send a native Anarchy GIF first, then the roleplay text as a message."""
         event = message if isinstance(message, dict) else {}
-        sender = getattr(getattr(self, "platform", None), "send_rich_message", None)
         api = getattr(self, "anarchy_api", None)
-        if callable(sender) and callable(getattr(api, "send_embed", None)):
+        image_sender = getattr(api, "send_image", None)
+        platform_sender = getattr(getattr(self, "platform", None), "send_message", None)
+        if callable(image_sender) and callable(platform_sender):
             try:
                 media = await fetch_action_gif(action)
-                if media:
+                if media and isinstance(media.get("bytes"), bytes):
                     source_message_id = str(
                         event.get("messageId") or event.get("message_id") or event.get("id") or ""
                     ).strip()
@@ -5575,27 +5576,38 @@ class StellaBot:
                         event.get("_stella_event_id") or event.get("eventId") or ""
                     ).strip()
                     key_seed = f"{room_id}|{event_id}|{source_message_id}|{action}|{rendered}"
-                    idempotency_key = "social-" + hashlib.sha256(
+                    digest = hashlib.sha256(
                         key_seed.encode("utf-8", "replace")
                     ).hexdigest()[:40]
-                    result = await api.send_embed(
+                    image_result = await image_sender(
                         str(room_id),
-                        {
-                            "imageUrl": media["url"],
-                            "style": "minimal",
-                            "url": media["provider_url"],
-                            "footer": {"text": "GIF · NEKOSBEST" + ((" · " + media["anime_name"]) if media.get("anime_name") else "")},
-                        },
-                        content=format_stella_text(rendered),
+                        media["bytes"],
+                        str(media.get("content_type") or "image/gif"),
                         reply_id=reply_id,
-                        idempotency_key=idempotency_key,
+                        idempotency_key="social-" + digest,
                     )
-                    if result is True or (isinstance(result, str) and result):
-                        return
-                    if isinstance(result, dict) and result.get("ok"):
+                    image_sent = (
+                        image_result is True
+                        or (isinstance(image_result, str) and bool(image_result))
+                        or (isinstance(image_result, dict) and image_result.get("ok") is True)
+                    )
+                    if image_sent:
+                        try:
+                            await platform_sender(
+                                str(room_id),
+                                format_stella_text(rendered),
+                                reply_id=reply_id,
+                                idempotency_key="social-text-" + digest,
+                            )
+                        except Exception as exc:
+                            log.info(
+                                "Social GIF sent but its text companion failed (%s).",
+                                type(exc).__name__,
+                            )
                         return
             except Exception as exc:
-                log.info("Social GIF lookup/send fell back to text (%s).", type(exc).__name__)
+                log.info("Social GIF lookup/upload fell back to text (%s).", type(exc).__name__)
+
         # Preserve test/operator reply hooks when supplied on the instance;
         # production still falls back to the normal Anarchy text transport.
         reply_override = getattr(self, "__dict__", {}).get("_reply")
