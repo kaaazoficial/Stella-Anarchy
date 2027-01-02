@@ -41,6 +41,7 @@ def _sections(p: str):
             f"▸ {p}verdad · {p}8ball <pregunta> · {p}elige <opciones> · {p}chiste · {p}frase · {p}reto.",
             f"▸ {p}puntos|saldo|cartera · {p}ranking · {p}daily|diario|recompensadiaria (+5.000 cada 24 h) · {p}trabajar|trabajo (+10.000 cada 30 s, tope de 50.000 por 24 h) · {p}pagar <cantidad|todo> (responde al mensaje).",
             f"▸ {p}movimientos|historialpuntos [cantidad] — Consulta tus últimos movimientos económicos (máximo 20).",
+            f"▸ Alias directos: {p}saldo · {p}cartera · {p}diario · {p}recompensadiaria · {p}trabajo · {p}historialpuntos.",
             f"▸ {p}banco — Consulta tu saldo disponible, ahorro y patrimonio.",
             f"▸ {p}banco depositar <cantidad|todo> · {p}banco retirar <cantidad|todo> — Mueve puntos entre tu cartera y el banco.",
             f"▸ {p}banco historial [1-20] — Consulta tus últimos movimientos bancarios.",
