@@ -361,7 +361,7 @@ class QdrantEconomyMemory:
                     log.exception("Could not schedule an economy outbox retry.")
             raise
 
-        store.complete_economy_sync([str(row["point_id"]) for row in pending])
+        store.complete_economy_sync(pending)
         self.last_error = ""
         if self.gemini_key:
             for record in records:
