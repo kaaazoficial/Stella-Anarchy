@@ -77,6 +77,7 @@ def _valid_commons_url(value: Any, kind: str) -> str | None:
         return None
     try:
         parsed = urlsplit(value)
+        port = parsed.port
     except ValueError:
         return None
     allowed_suffixes = {".gif"} if kind == "gif" else {".jpg", ".jpeg", ".png", ".webp"}
@@ -85,7 +86,7 @@ def _valid_commons_url(value: Any, kind: str) -> str | None:
         or parsed.hostname != "upload.wikimedia.org"
         or parsed.username is not None
         or parsed.password is not None
-        or parsed.port not in (None, 443)
+        or port not in (None, 443)
         or parsed.query
         or parsed.fragment
         or not parsed.path.startswith("/wikipedia/commons/")
