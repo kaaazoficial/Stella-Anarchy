@@ -31,7 +31,6 @@ from stella.platform import AnarchyClient
 from stella.anarchy_api import AnarchyCommunityAPI
 from stella.reaction_media import fetch_action_gif
 from stella.media_search import fetch_open_media
-from stella.tenor import fetch_tenor_gif, register_tenor_share, tenor_is_configured
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
 from stella.storage import Store
@@ -3882,25 +3881,20 @@ class StellaBot:
             await self._reply(room_id, f"Escribe qué {label} quieres buscar.", message or {})
             return
 
-        if kind == "gif":
-            if not tenor_is_configured():
-                await self._reply(
-                    room_id,
-                    "Para usar !gif con Tenor falta configurar TENOR_API_KEY en Render. "
-                    "Tenor dejó de aceptar nuevos clientes de API en enero de 2026; "
-                    "se necesita una clave existente.",
-                    message or {},
-                )
-                return
-            media = await fetch_tenor_gif(normalized_query)
-        else:
-            media = await fetch_open_media(normalized_query, kind="image")
+        media = await fetch_open_media(normalized_query, kind=kind)
 
         if not isinstance(media, dict) or not isinstance(media.get("bytes"), bytes):
             if kind == "gif":
-                failure_text = "Tenor no devolvió ningún GIF animado que cumpla el límite de Anarchy (512 KiB)."
+                failure_text = (
+                    "No encontré un GIF animado con licencia compatible y tamaño válido "
+                    "para publicar en Anarchy (máximo 512 KiB). Prueba con otra palabra "
+                    "o con el término en inglés."
+                )
             else:
-                failure_text = "No encontré imágenes con una licencia compatible y un tamaño válido para publicar en Anarchy."
+                failure_text = (
+                    "No encontré imágenes con una licencia compatible y un tamaño válido "
+                    "para publicar en Anarchy. Prueba con otra palabra."
+                )
             await self._reply(room_id, failure_text, message or {})
             return
 
@@ -3942,16 +3936,6 @@ class StellaBot:
                 event,
             )
             return
-
-        # Register only after Anarchy accepted the native media upload.
-        if media.get("provider") == "Tenor":
-            try:
-                await register_tenor_share(
-                    str(media.get("tenor_id") or ""),
-                    str(media.get("query") or normalized_query),
-                )
-            except Exception as exc:
-                log.info("Tenor share registration failed (%s).", type(exc).__name__)
 
         # Anarchy requires the photo/GIF message to contain only the image field.
         # Credit is therefore posted as a separate ordinary chat message.
@@ -5782,14 +5766,6 @@ class StellaBot:
                         or (isinstance(image_result, dict) and image_result.get("ok") is True)
                     )
                     if image_sent:
-                        if media.get("provider") == "Tenor":
-                            try:
-                                await register_tenor_share(
-                                    str(media.get("tenor_id") or ""),
-                                    str(media.get("query") or ""),
-                                )
-                            except Exception as exc:
-                                log.info("Tenor social share registration failed (%s).", type(exc).__name__)
                         try:
                             attribution = str(media.get("attribution") or "").strip()
                             companion_text = rendered
