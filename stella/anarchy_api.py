@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -77,6 +78,46 @@ class AnarchyCommunityAPI:
     async def get_profile(self) -> dict[str, Any]:
         """Read the current bot and profile from the official GET /me route."""
         return await self.client.request("GET", "/me")
+
+    async def user_profile(self, uid: str) -> dict[str, Any]:
+        """Read a public Anarchy profile without requesting private account data."""
+        target = str(uid or "").strip()
+        if not target or len(target) > 160:
+            return self._invalid("invalid_uid")
+        return await self.client.request(
+            "GET", f"/users/{quote(target, safe='')}"
+        )
+
+    async def start_direct_chat(
+        self,
+        uid: str,
+        *,
+        content: str | None = None,
+        embed: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Start or reuse a private 1:1 chat; Anarchy enforces eligibility/privacy."""
+        blocked = await self._gate()
+        if blocked:
+            return blocked
+        target = str(uid or "").strip()
+        if not target or len(target) > 160:
+            return self._invalid("invalid_uid")
+        if content is not None and (
+            not isinstance(content, str) or not 1 <= len(content) <= 2000
+        ):
+            return self._invalid("invalid_content")
+        if embed is not None and not self._validate_embed(embed):
+            return self._invalid("invalid_embed")
+        if content is None and embed is None:
+            return self._invalid("empty_dm")
+        body: dict[str, Any] = {}
+        if content is not None:
+            body["content"] = content
+        if embed is not None:
+            body["embed"] = dict(embed)
+        return await self.client.request(
+            "POST", f"/users/{quote(target, safe='')}/dm", json_body=body
+        )
 
     async def update_profile(self, **fields: Any) -> dict[str, Any]:
         allowed = {
@@ -167,38 +208,83 @@ class AnarchyCommunityAPI:
 
     @staticmethod
     def _validate_embed(embed: Any) -> bool:
+        """Validate every documented bot-embed field before calling Anarchy."""
         if not isinstance(embed, dict) or not embed or set(embed) - {
-            "title", "description", "url", "color", "author", "footer", "fields", "image",
+            "title", "description", "url", "color", "color2", "style",
+            "author", "footer", "fields", "image", "imageUrl",
+            "thumbnailUrl", "timestamp",
         }:
             return False
-        if not any(embed.get(key) for key in ("title", "description", "fields", "image")):
+        if not any(embed.get(key) for key in (
+            "title", "description", "fields", "image", "imageUrl", "thumbnailUrl"
+        )):
             return False
         if len(str(embed.get("title") or "")) > 256 or len(str(embed.get("description") or "")) > 2000:
             return False
         if embed.get("url") is not None:
             url = embed["url"]
-            if not isinstance(url, str) or len(url) > 512 or not url.startswith("https://"):
+            if (
+                not isinstance(url, str) or len(url) > 512
+                or not (url.startswith("https://") or url.startswith("anarchyapp://"))
+            ):
                 return False
-        if embed.get("color") is not None and (
-            not isinstance(embed["color"], str) or not _HEX_COLOR_RE.fullmatch(embed["color"])
-        ):
+        for key in ("color", "color2"):
+            color = embed.get(key)
+            if color is not None and (
+                not isinstance(color, str) or not _HEX_COLOR_RE.fullmatch(color)
+            ):
+                return False
+        if embed.get("style") is not None and embed["style"] not in {
+            "card", "gradient", "glow", "banner", "minimal",
+        }:
             return False
+        for key in ("imageUrl", "thumbnailUrl"):
+            value = embed.get(key)
+            if value is not None and (
+                not isinstance(value, str) or len(value) > 512
+                or not value.startswith("https://")
+            ):
+                return False
+        timestamp = embed.get("timestamp")
+        if timestamp is not None:
+            if not isinstance(timestamp, str) or len(timestamp) > 40:
+                return False
+            try:
+                parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if parsed.tzinfo is None:
+                return False
         author = embed.get("author")
-        if author is not None and (
-            not isinstance(author, dict)
-            or set(author) - {"name"}
-            or not isinstance(author.get("name"), str)
-            or not 1 <= len(author["name"]) <= 100
-        ):
-            return False
+        if author is not None:
+            if (
+                not isinstance(author, dict)
+                or set(author) - {"name", "iconUrl"}
+                or not isinstance(author.get("name"), str)
+                or not 1 <= len(author["name"]) <= 100
+            ):
+                return False
+            icon_url = author.get("iconUrl")
+            if icon_url is not None and (
+                not isinstance(icon_url, str) or len(icon_url) > 512
+                or not icon_url.startswith("https://")
+            ):
+                return False
         footer = embed.get("footer")
-        if footer is not None and (
-            not isinstance(footer, dict)
-            or set(footer) - {"text"}
-            or not isinstance(footer.get("text"), str)
-            or not 1 <= len(footer["text"]) <= 200
-        ):
-            return False
+        if footer is not None:
+            if (
+                not isinstance(footer, dict)
+                or set(footer) - {"text", "iconUrl"}
+                or not isinstance(footer.get("text"), str)
+                or not 1 <= len(footer["text"]) <= 200
+            ):
+                return False
+            icon_url = footer.get("iconUrl")
+            if icon_url is not None and (
+                not isinstance(icon_url, str) or len(icon_url) > 512
+                or not icon_url.startswith("https://")
+            ):
+                return False
         fields = embed.get("fields", [])
         if not isinstance(fields, list) or len(fields) > 10:
             return False
@@ -251,6 +337,8 @@ class AnarchyCommunityAPI:
             self.client, rendered["image"]
         ):
             return self._invalid("invalid_embed_image", 400)
+        # imageUrl and thumbnailUrl may reference an HTTPS image host per the API contract;
+        # the legacy image field remains Anarchy-hosted only.
         sender = getattr(self.client, "send_rich_message", None)
         if not callable(sender):
             return self._invalid("rich_message_sender_unavailable", 503)
