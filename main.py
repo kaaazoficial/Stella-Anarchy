@@ -579,7 +579,7 @@ async def _grpc_events_loop(client: GrpcAnarchyClient) -> None:
                 log.error("Anarchy reported missed events in REST polling; continuing at the returned cursor.")
             event_list = data.get("eventList") or data.get("event_list") or []
             batch_ok = True
-            for event in event_list if isinstance(event_list, list) else []:
+            for event in (event_list if isinstance(event_list, list) else []):
                 if not await _process_polled_event(event):
                     batch_ok = False
                     break
@@ -759,7 +759,7 @@ async def health() -> JSONResponse:
             "database": str(database.get("integrity", "unknown")),
             "anarchy_token_configured": bool(settings.bot_token),
             "webhook_secret_configured": bool(settings.webhook_secret),
-            "anarchy_transport": settings.anarchy_transport,
+            "anarchy_transport": getattr(settings, "anarchy_transport", "rest"),
             "anarchy_grpc_status": getattr(platform, "grpc_status", "not_selected"),
             "anarchy_events_mode": getattr(platform, "events_mode", "webhook"),
             "webhook_dispatch": {
@@ -794,7 +794,7 @@ async def readiness():
     missing: list[str] = []
     if not settings.bot_token:
         missing.append("ANARCHY_BOT_TOKEN")
-    if settings.anarchy_transport != "grpc" and not settings.webhook_secret:
+    if getattr(settings, "anarchy_transport", "rest") != "grpc" and not settings.webhook_secret:
         missing.append("ANARCHY_WEBHOOK_SECRET")
     if not database.get("ok"):
         missing.append("database")
