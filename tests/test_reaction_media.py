@@ -268,3 +268,40 @@ def test_gif_conversion_rejects_static_images_and_invalid_data():
     from stella.reaction_media import _convert_animated_gif_to_webp
 
     assert _convert_animated_gif_to_webp(b"not-an-image") is None
+
+
+
+def test_gif_search_results_are_converted_to_webp_before_native_upload(monkeypatch):
+    from stella.bot import StellaBot
+
+    captured = []
+
+    async def fake_fetch(query, *, kind):
+        assert query == "abrazo"
+        assert kind == "gif"
+        return {
+            "bytes": _animated_gif(),
+            "content_type": "image/gif",
+            "attribution": "",
+            "provider": "Wikimedia Commons",
+        }
+
+    async def fake_send(room_id, image_bytes, content_type, **kwargs):
+        captured.append((room_id, image_bytes, content_type, kwargs))
+        return True
+
+    monkeypatch.setattr("stella.bot.fetch_open_media", fake_fetch)
+    bot = object.__new__(StellaBot)
+    bot._send_native_image = fake_send
+
+    asyncio.run(bot._search_and_send_media(
+        "room-1", "abrazo", "gif", {"messageId": "12345"}
+    ))
+
+    assert len(captured) == 1
+    room, payload, mime, options = captured[0]
+    assert room == "room-1"
+    assert payload.startswith(b"RIFF") and payload[8:12] == b"WEBP"
+    assert mime == "image/webp"
+    assert len(payload) <= 512 * 1024
+    assert options["reply_id"] == "12345"
