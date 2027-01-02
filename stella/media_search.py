@@ -564,7 +564,12 @@ async def fetch_open_media(query: str, kind: str = "image") -> dict[str, Any] | 
                 if checked >= MAX_CANDIDATES:
                     break
             if normalized_kind == "image":
-                return await _fetch_openverse_image(client, search_terms[0])
+                # Openverse often indexes English titles better than Spanish
+                # queries. Reuse the same bounded synonym expansion as Commons.
+                for fallback_term in search_terms:
+                    fallback_media = await _fetch_openverse_image(client, fallback_term)
+                    if fallback_media is not None:
+                        return fallback_media
     except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
         return None
     return None
