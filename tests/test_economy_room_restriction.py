@@ -8,6 +8,7 @@ def test_economy_commands_are_enabled_in_room_191():
         "puntos", "saldo", "cartera", "ranking", "top", "banco", "movimientos",
         "historialpuntos", "diario", "daily", "recompensadiaria", "trabajar",
         "trabajo", "pagar", "transferir", "tienda", "titulo", "ruleta", "apostar",
+        "estadoeconomia",
     }
     assert expected <= ECONOMY_COMMANDS
     for command in ECONOMY_COMMANDS:
