@@ -128,11 +128,20 @@ class AnarchyCommunityAPI:
             return self._invalid("invalid_profile_fields")
         if not fields:
             return self._invalid("empty_profile_update")
+        if "name" in fields and (
+            not isinstance(fields["name"], str) or not 1 <= len(fields["name"]) <= 32
+        ):
+            return self._invalid("invalid_profile_name")
+        if "status" in fields and fields["status"] is not None and (
+            not isinstance(fields["status"], str) or len(fields["status"]) > 40
+        ):
+            return self._invalid("invalid_profile_status")
         prefix = fields.get("commandPrefix")
+        allowed_prefix_chars = frozenset("!$%&*+-=~> ;".replace(" ", ""))
         if prefix is not None and (
             not isinstance(prefix, str)
             or not 1 <= len(prefix) <= 3
-            or any(char.isalnum() or char.isspace() or char == "/" for char in prefix)
+            or any(char not in allowed_prefix_chars for char in prefix)
         ):
             return self._invalid("invalid_prefix")
         for key in ("backgroundColor", "accentColor"):
@@ -145,13 +154,38 @@ class AnarchyCommunityAPI:
                 )
             ):
                 return self._invalid("invalid_profile_color")
-        if "coverAnimation" in fields and fields["coverAnimation"] not in (None, "none", "slow", "blur", "slow,blur", "blur,slow"):
+        if "coverAnimation" in fields and fields["coverAnimation"] not in (
+            None, "none", "slow", "blur", "slow,blur", "blur,slow"
+        ):
             return self._invalid("invalid_cover_animation")
+        if "cover" in fields and fields["cover"] is not None:
+            return self._invalid("cover_must_be_uploaded_as_bytes")
         if "bio" in fields and fields["bio"] is not None and (
             not isinstance(fields["bio"], str) or len(fields["bio"]) > 10000
         ):
             return self._invalid("invalid_bio")
+        if "gallery" in fields:
+            gallery = fields["gallery"]
+            if not isinstance(gallery, list) or len(gallery) > 50:
+                return self._invalid("invalid_gallery")
+            for item in gallery:
+                if not isinstance(item, dict) or set(item) - {"refId", "caption"}:
+                    return self._invalid("invalid_gallery")
+                ref_id = item.get("refId")
+                caption = item.get("caption", "")
+                if (
+                    not isinstance(ref_id, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", ref_id)
+                    or caption is not None
+                    and (not isinstance(caption, str) or len(caption) > 200)
+                ):
+                    return self._invalid("invalid_gallery")
         return await self.client.request("PATCH", "/me", json_body=fields)
+
+    async def get_profile_settings(self) -> dict[str, Any]:
+        """Read the full profile settings using Anarchy's documented no-op PATCH."""
+        return await self.client.request("PATCH", "/me", json_body={})
+
 
     async def _upload_profile_image(
         self, path: str, method: str, image_bytes: bytes, content_type: str
