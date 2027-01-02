@@ -317,8 +317,8 @@ async def test_opt_out_erases_both_recent_turns_and_durable_facts(memory):
 
 
 @pytest.mark.asyncio
-async def test_ai_memory_transport_failure_enters_retry_cooldown(monkeypatch):
-    memory, _client = _make_memory(monkeypatch)
+async def test_ai_memory_transport_failure_enters_retry_cooldown(memory):
+    memory, _client = memory
     calls = {"reads": 0}
 
     async def fail_read(_room_id, _uid):
