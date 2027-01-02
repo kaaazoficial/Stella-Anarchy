@@ -5823,73 +5823,74 @@ class StellaBot:
     async def _send_social_action_reply(
         self, room_id: str, rendered: str, action: str, message: dict[str, Any] | None = None
     ) -> None:
-        """Send a native Anarchy GIF first, then the roleplay text as a message."""
+        """Send the roleplay text first, then the native GIF as a separate message."""
         event = message if isinstance(message, dict) else {}
         api = getattr(self, "anarchy_api", None)
         image_sender = getattr(api, "send_image", None)
         platform_sender = getattr(getattr(self, "platform", None), "send_message", None)
+
+        source_message_id = str(
+            event.get("messageId") or event.get("message_id") or event.get("id") or ""
+        ).strip()
+        reply_id = source_message_id if source_message_id.isdigit() else None
+        event_id = str(event.get("_stella_event_id") or event.get("eventId") or "").strip()
+        key_seed = f"{room_id}|{event_id}|{source_message_id}|{action}|{rendered}"
+        digest = hashlib.sha256(key_seed.encode("utf-8", "replace")).hexdigest()[:40]
+
+        media = None
         if callable(image_sender) and callable(platform_sender):
             try:
                 media = await fetch_action_gif(action)
-                if media and isinstance(media.get("bytes"), bytes):
-                    source_message_id = str(
-                        event.get("messageId") or event.get("message_id") or event.get("id") or ""
-                    ).strip()
-                    reply_id = source_message_id if source_message_id.isdigit() else None
-                    event_id = str(
-                        event.get("_stella_event_id") or event.get("eventId") or ""
-                    ).strip()
-                    key_seed = f"{room_id}|{event_id}|{source_message_id}|{action}|{rendered}"
-                    digest = hashlib.sha256(
-                        key_seed.encode("utf-8", "replace")
-                    ).hexdigest()[:40]
-                    image_result = await self._send_native_image(
-                        str(room_id),
-                        media["bytes"],
-                        str(media.get("content_type") or "image/gif"),
-                        reply_id=reply_id,
-                        idempotency_key="social-" + digest,
-                    )
-                    image_sent = (
-                        image_result is True
-                        or (isinstance(image_result, str) and bool(image_result))
-                        or (isinstance(image_result, dict) and image_result.get("ok") is True)
-                    )
-                    if image_sent:
-                        try:
-                            attribution = str(media.get("attribution") or "").strip()
-                            companion_text = rendered
-                            if attribution:
-                                companion_text += "\n\n" + attribution
-                            await platform_sender(
-                                str(room_id),
-                                format_stella_text(companion_text),
-                                reply_id=reply_id,
-                                idempotency_key="social-text-" + digest,
-                            )
-                        except Exception as exc:
-                            log.info(
-                                "Social GIF sent but its text companion failed (%s).",
-                                type(exc).__name__,
-                            )
-                        return
             except Exception as exc:
-                log.info("Social GIF lookup/upload fell back to text (%s).", type(exc).__name__)
+                log.info("Social GIF lookup failed; sending text only (%s).", type(exc).__name__)
 
-        # Preserve test/operator reply hooks when supplied on the instance;
-        # production still falls back to the normal Anarchy text transport.
-        reply_override = getattr(self, "__dict__", {}).get("_reply")
-        if callable(reply_override):
-            await reply_override(str(room_id), rendered, event)
+        companion_text = rendered
+        if isinstance(media, dict):
+            attribution = str(media.get("attribution") or "").strip()
+            if attribution:
+                companion_text += "\n\n" + attribution
+
+        # Send the interaction text as its own message before attempting the GIF.
+        try:
+            if callable(platform_sender):
+                await platform_sender(
+                    str(room_id),
+                    format_stella_text(companion_text),
+                    reply_id=reply_id,
+                    
+                )
+            else:
+                reply_override = getattr(self, "__dict__", {}).get("_reply")
+                if callable(reply_override):
+                    await reply_override(str(room_id), companion_text, event)
+                else:
+                    await self.platform.send_message(
+                        str(room_id), format_stella_text(companion_text), reply_id=reply_id
+                    )
+        except Exception as exc:
+            log.warning("Social interaction text send failed (%s).", type(exc).__name__)
             return
-        reply_id = (
-            event.get("messageId") or event.get("message_id") or event.get("id")
-        )
-        await self.platform.send_message(
-            str(room_id),
-            format_stella_text(rendered),
-            reply_id=str(reply_id) if reply_id else None,
-        )
+
+        # Anarchy requires a media-only message: never attach text or attribution.
+        if not isinstance(media, dict) or not isinstance(media.get("bytes"), bytes):
+            return
+        try:
+            image_result = await self._send_native_image(
+                str(room_id),
+                media["bytes"],
+                str(media.get("content_type") or "image/gif"),
+                reply_id=reply_id,
+                idempotency_key="social-" + digest,
+            )
+            image_sent = (
+                image_result is True
+                or (isinstance(image_result, str) and bool(image_result))
+                or (isinstance(image_result, dict) and image_result.get("ok") is True)
+            )
+            if not image_sent:
+                log.info("Social interaction text sent, but native GIF upload was rejected.")
+        except Exception as exc:
+            log.info("Social interaction text sent, but GIF upload failed (%s).", type(exc).__name__)
 
     async def _interaction_help(self, room_id, uid, name, args, message):
         prefix = getattr(self.settings, "command_prefix", "!") or "!"

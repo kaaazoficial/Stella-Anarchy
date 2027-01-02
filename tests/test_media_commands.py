@@ -169,7 +169,7 @@ def test_native_media_sender_enforces_anarchy_hourly_upload_limit():
 
 def test_gif_command_uses_keyless_commons_search(monkeypatch):
     media = {
-        "bytes": b"GIF89a-animation",
+        "bytes": _animated_gif_bytes(),
         "content_type": "image/gif",
         "attribution": "Licencia: CC0 1.0 · Fuente: https://commons.wikimedia.org/wiki/File:Dog.gif",
     }
@@ -181,7 +181,8 @@ def test_gif_command_uses_keyless_commons_search(monkeypatch):
     ))
 
     assert len(images) == 1
-    assert images[0][2] == "image/gif"
-    assert images[0][1].startswith(b"GIF89a")
+    assert images[0][2] == "image/webp"
+    assert images[0][1].startswith(b"RIFF")
+    assert images[0][1][8:12] == b"WEBP"
     assert len(texts) == 1
     assert replies == []
