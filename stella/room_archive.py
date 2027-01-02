@@ -465,6 +465,126 @@ class RoomArchive:
             self._report_failure("outbox enqueue", exc)
             return False
 
+    def _purge_pending_message_sync(self, room_id: str, message_id: str) -> int:
+        """Remove queued message bodies and edits before a deletion tombstone is queued."""
+        db = self._outbox_connection()
+        removed = 0
+        try:
+            rows = db.execute(
+                "SELECT point_id, payload_json FROM room_archive_outbox"
+            ).fetchall()
+            point_ids = []
+            for point_id, payload_json in rows:
+                try:
+                    payload = json.loads(payload_json)
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    isinstance(payload, dict)
+                    and str(payload.get("room_id") or "") == room_id
+                    and str(payload.get("message_id") or "") == message_id
+                    and str(payload.get("event_type") or "") != "chat.message.deleted"
+                ):
+                    point_ids.append(str(point_id))
+            if point_ids:
+                db.executemany(
+                    "DELETE FROM room_archive_outbox WHERE point_id=?",
+                    [(point_id,) for point_id in point_ids],
+                )
+                db.commit()
+                removed = len(point_ids)
+            return removed
+        finally:
+            db.close()
+
+    def _forget_context_message(self, room_id: str, message_id: str) -> None:
+        """Remove deleted message text from both in-memory context caches immediately."""
+        entries = self._recent_context_cache.get(room_id)
+        if entries is not None:
+            self._recent_context_cache[room_id] = [
+                item for item in entries
+                if str(item.get("message_id") or "") != message_id
+            ]
+            if not self._recent_context_cache[room_id]:
+                self._recent_context_cache.pop(room_id, None)
+        snapshot = self._recent_context_snapshot.get(room_id)
+        if snapshot is not None:
+            stamp, items = snapshot
+            self._recent_context_snapshot[room_id] = (
+                stamp,
+                [
+                    item for item in items
+                    if str(item.get("message_id") or "") != message_id
+                ],
+            )
+
+    async def _delete_qdrant_message(self, room_id: str, message_id: str) -> None:
+        """Delete every archived version of one message, scoped to its room."""
+        await self.ensure_collection()
+        client = await self._http()
+        response = await client.post(
+            f"{self._collection_url()}/points/delete?wait=true",
+            headers=self._headers(),
+            json={
+                "filter": {
+                    "must": [
+                        {"key": "room_id", "match": {"value": room_id}},
+                        {"key": "message_id", "match": {"value": message_id}},
+                    ]
+                }
+            },
+        )
+        response.raise_for_status()
+
+    async def enqueue_deletion(
+        self,
+        room_id: str,
+        message_id: str,
+        *,
+        event_time: Any = None,
+        source_event_id: str | None = None,
+    ) -> bool:
+        """Persist a deletion tombstone and purge all retained copies of a message."""
+        room = str(room_id or "").strip()
+        target = str(message_id or "").strip()
+        if not room or not target:
+            return False
+        source = str(source_event_id or "").strip()[:160]
+        kind = "chat.message.deleted"
+        payload = {
+            "room_id": room,
+            "event_type": kind,
+            "event_time": event_time,
+            "source_event_id": source or None,
+            "actor_name": None,
+            "message_id": target,
+            "reply_to_message_id": None,
+            "content": None,
+            "metadata": {},
+        }
+        identity = self._event_identity(
+            room, kind, source or None, target, event_time, None, None, {}
+        )
+        point_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"stella-room-archive:{identity}")
+        )
+        try:
+            async with self._outbox_lock:
+                await asyncio.to_thread(
+                    self._purge_pending_message_sync, room, target
+                )
+                encoded = json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":"), default=str
+                )
+                await asyncio.to_thread(self._enqueue_sync, point_id, encoded)
+                self._forget_context_message(room, target)
+                self.events_enqueued += 1
+                self._worker_wakeup.set()
+            return True
+        except Exception as exc:
+            self._report_failure("message deletion enqueue", exc)
+            return False
+
     async def flush_pending(self, *, limit: int = 50, force: bool = False) -> int:
         """Deliver queued events to Qdrant; failed writes remain retryable."""
         if not self.enabled:
@@ -479,6 +599,12 @@ class RoomArchive:
                     payload = json.loads(payload_json)
                     if not isinstance(payload, dict):
                         raise ValueError("invalid queued event")
+                    if str(payload.get("event_type") or "") == "chat.message.deleted":
+                        room_id = str(payload.get("room_id") or "").strip()
+                        message_id = str(payload.get("message_id") or "").strip()
+                        if not room_id or not message_id:
+                            raise ValueError("invalid message deletion tombstone")
+                        await self._delete_qdrant_message(room_id, message_id)
                     saved = await self.record_event(**payload)
                     if not saved:
                         raise RuntimeError("Qdrant write did not confirm success")
