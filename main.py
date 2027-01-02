@@ -137,17 +137,36 @@ async def _memory_maintenance_loop() -> None:
 
 
 async def _economy_restore_loop(economy_memory: QdrantEconomyMemory) -> None:
-    """Retry the durable economy restore without taking the chat service offline."""
-    while not economy_memory.ready:
-        await asyncio.sleep(60)
+    """Continuously retry Qdrant restore and flush SQLite's transactional outbox."""
+    while True:
+        await asyncio.sleep(15 if economy_memory.ready else 60)
         try:
-            result = await asyncio.to_thread(economy_memory.restore_or_bootstrap, store)
-            log.info("Permanent economy storage recovered: mode=%s", result.get("mode", "unknown"))
+            if not economy_memory.ready:
+                # Never restore a possibly stale remote snapshot over local changes:
+                # drain every queued batch first, retrying the same idempotent point IDs.
+                while True:
+                    synced = await asyncio.to_thread(
+                        economy_memory.sync_outbox, store, limit=1000, force=True
+                    )
+                    if synced < 1000:
+                        break
+                result = await asyncio.to_thread(economy_memory.restore_or_bootstrap, store)
+                log.info(
+                    "Permanent economy storage recovered: mode=%s",
+                    result.get("mode", "unknown"),
+                )
+            else:
+                synced = await asyncio.to_thread(economy_memory.sync_outbox, store, limit=1000)
+                if synced:
+                    log.info("Economy outbox synchronized: records=%s", synced)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            host = economy_memory.diagnostics.get("endpoint_host") or "unavailable"
             log.warning(
-                "Economy storage remains unavailable; chat service stays online (%s).",
+                "Qdrant economy sync/restore remains unavailable; local economy stays active "
+                "(host=%s error=%s).",
+                host,
                 type(exc).__name__,
             )
 
@@ -269,6 +288,14 @@ async def lifespan(_: FastAPI):
     # remote ledger is unavailable instead of silently committing unreplicated balances.
     store.economy_memory = economy_memory
     try:
+        # Flush mutations left by the previous process before restoring remote snapshots.
+        # A failed flush aborts restore for this attempt, preventing stale remote data
+        # from overwriting newer SQLite balances.
+        synced = await asyncio.to_thread(
+            economy_memory.sync_outbox, store, limit=1000, force=True
+        )
+        if synced:
+            log.info("Recovered queued economy records before restore: count=%s", synced)
         result = await asyncio.to_thread(economy_memory.restore_or_bootstrap, store)
         log.info(
             "Permanent economy storage ready: mode=%s status=%s",
@@ -276,10 +303,13 @@ async def lifespan(_: FastAPI):
             economy_memory.status,
         )
     except Exception as exc:
-        # Qdrant is not a prerequisite for receiving messages, commands or AI replies.
-        # Economy mutations remain protected by Store._persist_economy until restore succeeds.
+        # Qdrant is optional for chat and for economy mutations: SQLite commits
+        # atomically with an outbox that retries when the remote service recovers.
+        host = economy_memory.diagnostics.get("endpoint_host") or "unavailable"
         log.error(
-            "Economy storage unavailable at startup; Stella will continue in degraded mode (%s).",
+            "Economy storage unavailable at startup; local economy outbox is active "
+            "(host=%s error=%s).",
+            host,
             type(exc).__name__,
         )
 
@@ -749,6 +779,11 @@ async def health() -> JSONResponse:
         except Exception as exc:
             log.warning("AI provider diagnostics failed (%s).", type(exc).__name__)
             ai_diagnostics = {"status": "diagnostics_unavailable"}
+    try:
+        economy_outbox_status = store.economy_sync_stats()
+    except Exception as exc:
+        log.warning("Economy outbox diagnostics failed (%s).", type(exc).__name__)
+        economy_outbox_status = {"pending": -1, "max_attempts": -1}
     payload = {
         "ok": service_ok,
         "status": service_status if service_ok else "unhealthy",
@@ -774,6 +809,7 @@ async def health() -> JSONResponse:
             "economy_storage": getattr(economy_memory, "status", "not restored"),
             "economy_storage_ready": economy_ok,
             "economy_storage_diagnostics": getattr(economy_memory, "diagnostics", {}),
+            "economy_sync_outbox": economy_outbox_status,
             "room_archive": room_archive_status,
             "room_archive_diagnostics": (
                 getattr(room_archive, "diagnostics", {})
@@ -799,7 +835,7 @@ async def readiness():
     if not database.get("ok"):
         missing.append("database")
     # Qdrant backs durable economy data but is not required for chat readiness.
-    # Economy commands fail closed until its exact ledger has been restored.
+    # Economy writes commit to SQLite's retry outbox while Qdrant is unavailable.
     ready = not missing
     return JSONResponse(
         status_code=200 if ready else 503,
