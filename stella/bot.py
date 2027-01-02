@@ -4975,7 +4975,7 @@ class StellaBot:
                     f"Biografía: {safe_display_name(profile.get('bio'), fallback='vacía', max_length=350)}\n"
                     f"Fondo: {profile.get('backgroundColor') or 'predeterminado'} · Acento: {profile.get('accentColor') or 'predeterminado'}\n"
                     f"Animación: {profile.get('coverAnimation') or 'ninguna'} · Portada: {'configurada' if profile.get('cover') else 'sin portada'}\n"
-                    "Galería:\\n" + ("\\n".join(gallery_lines) if gallery_lines else "vacía"),
+                    "Galería:\n" + ("\n".join(gallery_lines) if gallery_lines else "vacía"),
                     message,
                 )
                 return
