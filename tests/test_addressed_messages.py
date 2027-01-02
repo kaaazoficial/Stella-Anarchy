@@ -2858,7 +2858,7 @@ def test_owner_room_silence_commands_work_with_prefixes_and_do_not_change_global
     assert b.shared_state.values["room_chat_silence:room-1"] == "0"
     assert b.shared_state.values.get("chat_silence", "0") == "0"
 
-@pytest.mark.parametrize("command_prefix", ["$", "%", "&", "*", "+", "=", "~", ">"])
+@pytest.mark.parametrize("command_prefix", ["$", "%", "&", "*", "+", "-", "=", "~", ">", ";"])
 def test_anarchy_parsed_command_supports_every_official_custom_prefix(command_prefix):
     b = bot()
     calls = []
