@@ -55,9 +55,9 @@ def _metadata_text(metadata: Any) -> str:
         return ""
     plain = re.sub(r"<[^>]*>", " ", metadata)
     plain = html.unescape(plain)
-    plain = re.sub(r"[\\x00-\\x1f\\x7f]", " ", plain)
+    plain = re.sub(r"[\x00-\x1f\x7f]", " ", plain)
     # Metadata is external input: keep it from injecting formatting or mentions.
-    plain = re.sub(r"[@*_\x60~\\[\\]{}|]", "", plain)
+    plain = re.sub(r"[@*_\x60~\[\]{}|]", "", plain)
     return " ".join(plain.split())[:300]
 
 
