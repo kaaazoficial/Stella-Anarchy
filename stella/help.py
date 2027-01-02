@@ -33,6 +33,7 @@ def _sections(p: str):
             f"▸ Sociales: {p}pasear · {p}bailar · {p}chocar · {p}invitar · {p}compartir · {p}recibir · {p}despedir · {p}acompañar.",
             f"▸ Creativas: {p}cantar · {p}cocinar · {p}dedicar · {p}sorprender · {p}brindar · {p}peinar · {p}cargar · {p}dormir · {p}ignorar · {p}mirar · {p}regañar · {p}regalar.",
             f"▸ Vínculos: {p}roast (responde al mensaje) · {p}regalo [mensaje] (responde al mensaje) · {p}muro.",
+            f"▸ API Anarchy: {p}anarchy perfil [@usuario]|muro [@usuario] · {p}anarchy ayuda — perfil público y muro oficial; GIFs SFW en interacciones compatibles.",
         ]),
         ("3. JUEGOS, ECONOMÍA Y COMUNIDAD", [
             f"▸ {p}trivia · {p}responder <1-4> · {p}adivina · {p}intento <número> · {p}duelo (responde al mensaje).",
@@ -95,6 +96,10 @@ def build_admin_commands_help_text(prefix: str = "!") -> str:
         f"▸ {p}respuestas — Gestiona respuestas automáticas de la sala.",
         f"▸ {p}perfilbot <texto> · {p}avatarbot <acción> — Perfil del bot.",
         f"▸ {p}eliminarmensajes — Elimina mensajes propios de Stella cuando la API lo permite.",
+        f"▸ {p}anarchy dm|muro-comentar|muro-responder|muro-borrar — Herramientas de comunidad (staff).",
+        f"▸ {p}anarchy moderacion|advertir|silenciar|desilenciar|expulsar|banear|desbanear — Moderación oficial (staff + canModerate).",
+        f"▸ {p}anarchy eliminar-mensaje|eliminar-comentario — Elimina contenido de miembros con permiso oficial (staff + canModerate).",
+        f"▸ {p}anarchy wallet|walletlog|recipient|grant|gift — Billetera comunitaria (staff + canUseWallet).",
         f"▸ {p}mencionar — Responde al mensaje de una persona para destacar su nombre.",
         f"▸ {p}silenciarchat · {p}hablarchat — Control global de conversación (solo propietario).",
         f"▸ {p}silenciarsala · {p}hablarsala — Silencia o reactiva a Stella únicamente en esta sala (solo propietario).",
