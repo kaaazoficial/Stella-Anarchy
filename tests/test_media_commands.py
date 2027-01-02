@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from collections import deque
 from types import SimpleNamespace
 
 from stella.bot import StellaBot
@@ -120,3 +122,27 @@ def test_multimedia_image_kind_uses_native_media_publisher(monkeypatch):
     assert len(images) == 1
     assert len(texts) == 1
     assert replies == []
+
+
+def test_native_media_sender_enforces_anarchy_hourly_upload_limit():
+    calls = []
+
+    async def send_image(*args, **kwargs):
+        calls.append((args, kwargs))
+        return True
+
+    bot = object.__new__(StellaBot)
+    bot.anarchy_api = SimpleNamespace(send_image=send_image)
+    bot._media_upload_lock = asyncio.Lock()
+    bot._media_upload_last_at = time.monotonic()
+    bot._media_upload_times = deque([time.monotonic() - 10 for _ in range(100)])
+
+    result = asyncio.run(bot._send_native_image(
+        "room-1", b"image-bytes", "image/png", idempotency_key="media-test"
+    ))
+
+    assert result["ok"] is False
+    assert result["status"] == 429
+    assert result["error_code"] == "media_hourly_limit"
+    assert result["retry_after"] > 0
+    assert calls == []
