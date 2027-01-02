@@ -92,9 +92,10 @@ def test_action_gif_uses_the_shared_commons_search(monkeypatch):
     assert result["category"] == "hug"
 
 
-def test_social_action_uploads_native_gif_then_sends_licensing_attribution(monkeypatch):
+def test_social_action_sends_text_before_native_gif_as_separate_messages(monkeypatch):
     from stella.bot import StellaBot
 
+    events = []
     captured_images = []
     captured_text = []
 
@@ -111,10 +112,12 @@ def test_social_action_uploads_native_gif_then_sends_licensing_attribution(monke
         }
 
     async def fake_send_image(room_id, image_bytes, content_type, **kwargs):
+        events.append("image")
         captured_images.append((room_id, image_bytes, content_type, kwargs))
         return True
 
     async def fake_send_message(room_id, content, **kwargs):
+        events.append("text")
         captured_text.append((room_id, content, kwargs))
         return True
 
@@ -128,15 +131,7 @@ def test_social_action_uploads_native_gif_then_sends_licensing_attribution(monke
         {"messageId": "90210", "eventId": "event-1"},
     ))
 
-    assert len(captured_images) == 1
-    room_id, image_bytes, content_type, image_kwargs = captured_images[0]
-    assert room_id == "room-1"
-    assert image_bytes.startswith(b"RIFF")
-    assert image_bytes[8:12] == b"WEBP"
-    assert content_type == "image/webp"
-    assert image_kwargs["reply_id"] == "90210"
-    assert image_kwargs["idempotency_key"].startswith("social-")
-
+    assert events == ["text", "image"]
     assert len(captured_text) == 1
     text_room, text_content, text_kwargs = captured_text[0]
     assert text_room == "room-1"
@@ -146,6 +141,15 @@ def test_social_action_uploads_native_gif_then_sends_licensing_attribution(monke
     assert "creativecommons.org/licenses/by-sa/4.0/" in text_content
     assert text_kwargs["reply_id"] == "90210"
     assert text_kwargs["idempotency_key"].startswith("social-text-")
+
+    assert len(captured_images) == 1
+    room_id, image_bytes, content_type, image_kwargs = captured_images[0]
+    assert room_id == "room-1"
+    assert image_bytes.startswith(b"RIFF")
+    assert image_bytes[8:12] == b"WEBP"
+    assert content_type == "image/webp"
+    assert image_kwargs["reply_id"] == "90210"
+    assert image_kwargs["idempotency_key"].startswith("social-")
 
 
 def test_social_action_falls_back_to_text_when_native_upload_fails(monkeypatch):
