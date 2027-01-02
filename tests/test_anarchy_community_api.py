@@ -61,14 +61,12 @@ def test_wallet_grant_requires_permission_and_request_id():
     asyncio.run(scenario())
 
 
-def test_moderation_requires_permission_and_valid_silence_duration():
+def test_moderation_uses_official_api_authorization_and_valid_silence_duration():
     async def scenario():
-        client = FakeClient({"kind": "community", "canModerate": False})
+        # Community bots do not expose a canModerate ACM toggle in GET /me.
+        # The API endpoint itself decides whether the action is authorized.
+        client = FakeClient({"kind": "community"})
         api = AnarchyCommunityAPI(client)
-        denied = await api.moderate("warn", "uid-1", reason="Spam")
-        assert denied["error_code"] == "moderation_not_allowed"
-        assert client.calls == []
-        client.identity["canModerate"] = True
         invalid = await api.moderate("silence", "uid-1", reason="Spam", duration_seconds=30)
         assert invalid["error_code"] == "invalid_moderation_duration"
         assert client.calls == []
@@ -76,6 +74,24 @@ def test_moderation_requires_permission_and_valid_silence_duration():
         assert result["ok"] is True
         assert client.calls[0][1] == "/community/moderation/silence"
         assert client.calls[0][2]["durationSeconds"] == 3600
+    asyncio.run(scenario())
+
+
+def test_moderation_remains_community_bot_only():
+    async def scenario():
+        client = FakeClient({"kind": "developer"})
+        result = await AnarchyCommunityAPI(client).moderate("warn", "uid-1", reason="Spam")
+        assert result["error_code"] == "not_community_bot"
+        assert client.calls == []
+    asyncio.run(scenario())
+
+
+def test_member_moderation_does_not_require_can_moderate_acm_field():
+    async def scenario():
+        client = FakeClient({"kind": "community"})
+        result = await AnarchyCommunityAPI(client).member_moderation("uid-1")
+        assert result["ok"] is True
+        assert client.calls[0][1] == "/community/members/uid-1/moderation"
     asyncio.run(scenario())
 
 
