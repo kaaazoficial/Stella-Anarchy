@@ -5221,7 +5221,7 @@ class StellaBot:
                     event_id = str(
                         event.get("_stella_event_id") or event.get("eventId") or ""
                     ).strip()
-                    key_seed = f"{room_id}|{event_id}|{action}|{rendered}"
+                    key_seed = f"{room_id}|{event_id}|{source_message_id}|{action}|{rendered}"
                     idempotency_key = "social-" + hashlib.sha256(
                         key_seed.encode("utf-8", "replace")
                     ).hexdigest()[:40]
