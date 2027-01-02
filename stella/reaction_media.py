@@ -291,7 +291,7 @@ async def fetch_action_gif(action: str) -> dict[str, Any] | None:
     media = await fetch_open_media(category, kind="gif")
     if not isinstance(media, dict):
         return None
-    converted = await _as_animated_webp(media)
+    converted = await as_animated_webp(media)
     if converted is None:
         return None
     return {**converted, "category": category}
