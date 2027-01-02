@@ -30,6 +30,7 @@ from stella.moderation import inspect_links, sanitize_reason
 from stella.platform import AnarchyClient
 from stella.anarchy_api import AnarchyCommunityAPI
 from stella.reaction_media import fetch_action_gif
+from stella.media_search import fetch_open_media
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
 from stella.storage import Store
@@ -690,6 +691,8 @@ class StellaBot:
         self.store = store
         self.platform = platform
         self.anarchy_api = AnarchyCommunityAPI(platform)
+        self._media_upload_lock = asyncio.Lock()
+        self._media_upload_last_at = 0.0
         self.room_archive = RoomArchive()
         self.platform.room_archive = self.room_archive
         self.shared_state = QdrantSharedState()
@@ -3203,6 +3206,7 @@ class StellaBot:
             "duelo": self._duel,
             "playlist": self._playlist,
             "multimedia": self._multimedia, "imagen": self._image_search,
+            "gif": self._gif_search,
             "video": self._video_search, "audio": self._audio_search,
             "admin": self._admin_panel, "centro": self._admin_panel,
             "fuentes": self._sources, "saludfuentes": self._sources, "metricas": self._metrics,
@@ -3775,13 +3779,144 @@ class StellaBot:
 
     async def _multimedia(self, room_id, uid, name, args, message):
         kind, _, query = args.partition(" ")
-        if kind.casefold() not in {"imagen", "video", "audio"} or not query.strip():
-            await self._reply(room_id, "Uso: !multimedia imagen|video|audio <búsqueda>.", message)
+        normalized_kind = kind.casefold()
+        if normalized_kind not in {"imagen", "gif", "video", "audio"} or not query.strip():
+            await self._reply(room_id, "Uso: !multimedia imagen|gif|video|audio <búsqueda>.", message)
             return
-        await self._reply(room_id, await self.services.multimedia(kind, query), message)
+        if normalized_kind in {"imagen", "gif"}:
+            await self._search_and_send_media(
+                room_id, query, "image" if normalized_kind == "imagen" else "gif", message
+            )
+            return
+        await self._reply(room_id, await self.services.multimedia(normalized_kind, query), message)
+
+    @staticmethod
+    def _media_result_ok(result: Any) -> bool:
+        return (
+            result is True
+            or (isinstance(result, str) and bool(result))
+            or (isinstance(result, dict) and result.get("ok") is True)
+        )
+
+    async def _send_native_image(
+        self,
+        room_id: str,
+        image_bytes: bytes,
+        content_type: str,
+        *,
+        reply_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Publish uploaded media through Anarchy with its six-second media limit."""
+        sender = getattr(getattr(self, "anarchy_api", None), "send_image", None)
+        if not callable(sender):
+            return {"ok": False, "status": 503, "error_code": "media_sender_unavailable"}
+
+        lock = getattr(self, "_media_upload_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._media_upload_lock = lock
+        async with lock:
+            last_upload = float(getattr(self, "_media_upload_last_at", 0.0) or 0.0)
+            wait = 6.2 - (time.monotonic() - last_upload)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._media_upload_last_at = time.monotonic()
+            try:
+                result = await sender(
+                    str(room_id),
+                    image_bytes,
+                    content_type,
+                    reply_id=reply_id,
+                    idempotency_key=idempotency_key,
+                )
+            finally:
+                # Count failed requests too: Anarchy may have received the upload
+                # even when the response was lost or rejected after processing.
+                self._media_upload_last_at = time.monotonic()
+            return result
+
+    async def _search_and_send_media(
+        self,
+        room_id: str,
+        query: str,
+        kind: str,
+        message: dict[str, Any] | None = None,
+    ) -> None:
+        normalized_query = " ".join(str(query or "").split())[:120]
+        if not normalized_query:
+            label = "imagen" if kind == "image" else "GIF"
+            await self._reply(room_id, f"Escribe qué {label} quieres buscar.", message or {})
+            return
+
+        media = await fetch_open_media(normalized_query, kind=kind)
+        if not isinstance(media, dict) or not isinstance(media.get("bytes"), bytes):
+            label = "imágenes" if kind == "image" else "GIFs"
+            await self._reply(
+                room_id,
+                f"No encontré {label} con una licencia compatible y un tamaño válido para publicar en Anarchy.",
+                message or {},
+            )
+            return
+
+        event = message if isinstance(message, dict) else {}
+        source_message_id = str(
+            event.get("messageId") or event.get("message_id") or event.get("id") or ""
+        ).strip()
+        reply_id = source_message_id if source_message_id.isdigit() else None
+        event_id = str(event.get("_stella_event_id") or event.get("eventId") or "").strip()
+        digest = hashlib.sha256(
+            f"{room_id}|{event_id}|{source_message_id}|{kind}|{normalized_query}".encode(
+                "utf-8", "replace"
+            )
+        ).hexdigest()[:40]
+        try:
+            result = await self._send_native_image(
+                str(room_id),
+                media["bytes"],
+                str(media.get("content_type") or ""),
+                reply_id=reply_id,
+                idempotency_key="media-" + digest,
+            )
+        except Exception as exc:
+            log.warning("Native %s upload/send failed (%s).", kind, type(exc).__name__)
+            result = {"ok": False, "status": 502, "error_code": "transport_error"}
+
+        if not self._media_result_ok(result):
+            status = result.get("status") if isinstance(result, dict) else None
+            code = result.get("error_code") if isinstance(result, dict) else None
+            details = []
+            if isinstance(status, int):
+                details.append(f"HTTP {status}")
+            if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", code):
+                details.append(code)
+            suffix = f" ({' · '.join(details)})" if details else ""
+            await self._reply(
+                room_id,
+                f"Encontré el contenido, pero Anarchy no permitió publicarlo como medio nativo{suffix}.",
+                event,
+            )
+            return
+
+        # Anarchy requires the photo/GIF message to contain only the image field.
+        # Credit is therefore posted as a separate ordinary chat message.
+        attribution = str(media.get("attribution") or "").strip()
+        if attribution:
+            try:
+                await self.platform.send_message(
+                    str(room_id),
+                    format_stella_text(attribution),
+                    reply_id=reply_id,
+                    idempotency_key="media-credit-" + digest,
+                )
+            except Exception as exc:
+                log.info("Media was posted but its attribution message failed (%s).", type(exc).__name__)
 
     async def _image_search(self, room_id, uid, name, args, message):
-        await self._reply(room_id, await self.services.multimedia("imagen", args), message)
+        await self._search_and_send_media(room_id, args, "image", message)
+
+    async def _gif_search(self, room_id, uid, name, args, message):
+        await self._search_and_send_media(room_id, args, "gif", message)
 
     async def _video_search(self, room_id, uid, name, args, message):
         await self._reply(room_id, await self.services.multimedia("video", args), message)
@@ -5579,7 +5714,7 @@ class StellaBot:
                     digest = hashlib.sha256(
                         key_seed.encode("utf-8", "replace")
                     ).hexdigest()[:40]
-                    image_result = await image_sender(
+                    image_result = await self._send_native_image(
                         str(room_id),
                         media["bytes"],
                         str(media.get("content_type") or "image/gif"),
