@@ -167,3 +167,71 @@ def test_community_delete_message_does_not_require_a_member_uid():
             "threadId": "48213", "messageId": "90210", "reason": "Spam"
         }
     asyncio.run(scenario())
+
+
+
+def test_public_profile_and_community_dm_routes():
+    async def scenario():
+        client = FakeClient({"kind": "community"})
+        api = AnarchyCommunityAPI(client)
+
+        profile = await api.user_profile("uid-1")
+        assert profile["ok"] is True
+        assert client.calls[-1] == ("GET", "/users/uid-1", None, None)
+
+        dm = await api.start_direct_chat("uid-1", content="Hola")
+        assert dm["ok"] is True
+        assert client.calls[-1] == (
+            "POST", "/users/uid-1/dm", {"content": "Hola"}, None,
+        )
+
+        empty = await api.start_direct_chat("uid-1")
+        assert empty["error_code"] == "empty_dm"
+
+        developer = FakeClient({"kind": "developer"})
+        denied = await AnarchyCommunityAPI(developer).start_direct_chat(
+            "uid-1", content="Hola"
+        )
+        assert denied["error_code"] == "not_community_bot"
+        assert developer.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_current_embed_fields_and_styled_buttons_are_preserved():
+    async def scenario():
+        client = FakeClient({"kind": "developer"})
+        api = AnarchyCommunityAPI(client)
+        embed = {
+            "title": "Tarjeta",
+            "description": "Descripción",
+            "url": "anarchyapp://community/12",
+            "style": "gradient",
+            "color": "#112233",
+            "color2": "#445566",
+            "imageUrl": "https://nekos.best/api/v2/hug/example.gif",
+            "thumbnailUrl": "https://example.com/thumb.webp",
+            "timestamp": "2027-01-02T12:00:00Z",
+            "author": {"name": "Stella", "iconUrl": "https://example.com/icon.webp"},
+            "footer": {"text": "Fuente", "iconUrl": "https://example.com/footer.webp"},
+        }
+        buttons = [
+            {"id": f"b{i}", "label": f"Acción {i}", "color": "#123456", "emoji": "✨"}
+            for i in range(10)
+        ]
+        result = await api.send_embed(
+            "48213", embed, content="Elige una opción", buttons=buttons
+        )
+        assert result is True
+        sent = client.calls[-1][2]
+        assert sent["embed"] == embed
+        assert sent["buttons"] == buttons
+
+        invalid = await api.send_embed(
+            "48213", {"title": "Demasiados botones"},
+            buttons=buttons + [{"id": "b10", "label": "11"}],
+        )
+        assert invalid["error_code"] == "invalid_buttons"
+        assert len(client.calls) == 1
+
+    asyncio.run(scenario())
