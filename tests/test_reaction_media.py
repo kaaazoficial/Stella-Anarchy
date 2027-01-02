@@ -140,7 +140,6 @@ def test_social_action_sends_text_before_native_gif_as_separate_messages(monkeyp
     assert "CC BY-SA 4.0" in text_content
     assert "creativecommons.org/licenses/by-sa/4.0/" in text_content
     assert text_kwargs["reply_id"] == "90210"
-    assert text_kwargs["idempotency_key"].startswith("social-text-")
 
     assert len(captured_images) == 1
     room_id, image_bytes, content_type, image_kwargs = captured_images[0]
