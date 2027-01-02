@@ -457,7 +457,8 @@ class QdrantConversationMemory:
             self._cache_context(room_id, uid, payload)
             return self._cached_context(room_id, uid) or ([], [])
         except Exception as exc:
-            log.warning("Persistent AI context load failed (%s).", type(exc).__name__)
+            if not self._record_qdrant_transport_failure(exc, "context load"):
+                log.warning("Persistent AI context load failed (%s).", type(exc).__name__)
             return [], []
 
     async def load(self, room_id: str, uid: str) -> list[dict[str, str]]:
