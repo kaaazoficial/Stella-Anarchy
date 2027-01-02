@@ -68,7 +68,8 @@ def _sections(p: str):
         ]),
         ("5. UTILIDADES Y MULTIMEDIA", [
             f"▸ {p}fecha · {p}zona <Area/Ciudad>.",
-            f"▸ {p}multimedia imagen|video|audio <búsqueda> · {p}imagen <búsqueda> · {p}video <búsqueda> · {p}audio <búsqueda>.",
+            f"▸ {p}imagen <búsqueda> · {p}gif <búsqueda> — Publica una imagen o GIF en el chat.",
+            f"▸ {p}multimedia imagen|gif|video|audio <búsqueda> · {p}video <búsqueda> · {p}audio <búsqueda>.",
             f"▸ {p}ping · {p}miuid.",
         ]),
         ("6. MEMORIA, CONTEXTO Y PRIVACIDAD", [
