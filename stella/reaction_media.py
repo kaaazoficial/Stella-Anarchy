@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 
 from stella.images import validate_avatar_image_bytes
-from stella.media_search import MAX_MEDIA_BYTES, fetch_open_media
+from stella.media_search import MAX_MEDIA_BYTES, MAX_SOURCE_GIF_BYTES, fetch_open_media
 
 # Explicit action-to-search mapping. Unsupported actions remain text-only.
 ACTION_GIF_CATEGORIES: dict[str, str] = {
@@ -112,20 +112,20 @@ async def _download_gifukai_gif(
                 declared_size = int(response.headers.get("content-length") or 0)
             except (TypeError, ValueError):
                 declared_size = 0
-            if declared_size > MAX_MEDIA_BYTES:
+            if declared_size > MAX_SOURCE_GIF_BYTES:
                 return None
             chunks: list[bytes] = []
             total = 0
             async for chunk in response.aiter_bytes():
                 total += len(chunk)
-                if total > MAX_MEDIA_BYTES:
+                if total > MAX_SOURCE_GIF_BYTES:
                     return None
                 chunks.append(chunk)
         payload = b"".join(chunks)
         if not payload.startswith((b"GIF87a", b"GIF89a")):
             return None
         image_info = validate_avatar_image_bytes(
-            payload, "image/gif", max_bytes=MAX_MEDIA_BYTES
+            payload, "image/gif", max_bytes=MAX_SOURCE_GIF_BYTES
         )
         if int(image_info.get("frames") or 1) < 2:
             return None
@@ -165,7 +165,7 @@ async def _fetch_gifukai_action_gif(action: str) -> dict[str, Any] | None:
                     declared_size = int(data.get("size_bytes") or 0)
                 except (TypeError, ValueError):
                     declared_size = 0
-                if declared_size > MAX_MEDIA_BYTES:
+                if declared_size > MAX_SOURCE_GIF_BYTES:
                     continue
                 media_url = _safe_gifukai_url(data.get("url"))
                 if not media_url:
@@ -211,13 +211,17 @@ def _convert_animated_gif_to_webp(payload: bytes) -> bytes | None:
                 if str(source.format or "").upper() != "GIF":
                     return None
                 frame_count = int(getattr(source, "n_frames", 1) or 1)
-                if frame_count < 2 or frame_count > 100:
+                if frame_count < 2 or frame_count > 60:
                     return None
                 width, height = source.size
-                if width <= 0 or height <= 0 or width * height > 20_000_000:
+                if width <= 0 or height <= 0 or width * height > 4_000_000:
                     return None
                 durations: list[int] = []
+                total_pixels = 0
                 for frame in ImageSequence.Iterator(source):
+                    total_pixels += width * height
+                    if total_pixels > 40_000_000:
+                        return None
                     rgba = frame.convert("RGBA")
                     durations.append(max(20, min(10_000, int(frame.info.get("duration", 100) or 100))))
                     frames.append(rgba.copy())
@@ -261,7 +265,7 @@ def _convert_animated_gif_to_webp(payload: bytes) -> bytes | None:
                 pass
 
 
-async def _as_animated_webp(media: dict[str, Any]) -> dict[str, Any] | None:
+async def as_animated_webp(media: dict[str, Any]) -> dict[str, Any] | None:
     payload = media.get("bytes")
     if not isinstance(payload, bytes) or not payload.startswith((b"GIF87a", b"GIF89a")):
         return None
@@ -281,13 +285,13 @@ async def fetch_action_gif(action: str) -> dict[str, Any] | None:
         return None
     gifukai_media = await _fetch_gifukai_action_gif(action)
     if gifukai_media is not None:
-        converted = await _as_animated_webp(gifukai_media)
+        converted = await as_animated_webp(gifukai_media)
         if converted is not None:
             return {**converted, "category": category}
     media = await fetch_open_media(category, kind="gif")
     if not isinstance(media, dict):
         return None
-    converted = await _as_animated_webp(media)
+    converted = await as_animated_webp(media)
     if converted is None:
         return None
     return {**converted, "category": category}

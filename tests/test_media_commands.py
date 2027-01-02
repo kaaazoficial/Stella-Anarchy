@@ -2,10 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import time
+from io import BytesIO
 from collections import deque
 from types import SimpleNamespace
 
+from PIL import Image
+
 from stella.bot import StellaBot
+
+
+def _animated_gif_bytes():
+    frames = [Image.new("RGBA", (24, 24), (255, 0, 0, 255)), Image.new("RGBA", (24, 24), (0, 0, 255, 255))]
+    output = BytesIO()
+    frames[0].save(output, format="GIF", save_all=True, append_images=frames[1:], duration=[100, 120], loop=0)
+    for frame in frames:
+        frame.close()
+    return output.getvalue()
 
 
 def _bot(monkeypatch, media, *, result=True):
@@ -69,7 +81,7 @@ def test_imagen_command_uploads_and_posts_native_image(monkeypatch):
 
 def test_gif_command_uploads_as_animated_media_without_link_fallback(monkeypatch):
     media = {
-        "bytes": b"GIF89a-animation",
+        "bytes": _animated_gif_bytes(),
         "content_type": "image/gif",
         "provider": "Wikimedia Commons",
         "attribution": "Autor: Test Artist · Licencia: CC BY-SA 4.0 · Fuente: https://commons.wikimedia.org/wiki/File:Dance.gif",
@@ -82,8 +94,8 @@ def test_gif_command_uploads_as_animated_media_without_link_fallback(monkeypatch
     ))
 
     assert len(images) == 1
-    assert images[0][2] == "image/gif"
-    assert images[0][1].startswith(b"GIF89a")
+    assert images[0][2] == "image/webp"
+    assert images[0][1].startswith(b"RIFF") and images[0][1][8:12] == b"WEBP"
     assert len(texts) == 1
     assert "CC BY-SA 4.0" in texts[0][1]
     assert "commons.wikimedia.org/wiki/File:Dance.gif" in texts[0][1]
