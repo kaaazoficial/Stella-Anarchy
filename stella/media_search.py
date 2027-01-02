@@ -295,6 +295,178 @@ async def _download(client: Any, url: str, expected_mime: str) -> bytes | None:
         return None
 
 
+OPENVERSE_API = "https://api.openverse.org/v1/images/"
+OPENVERSE_ALLOWED_LICENSES = frozenset({"cc0", "pdm", "by", "by-sa"})
+_OPENVERSE_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _safe_source_page(value: Any) -> str:
+    if not isinstance(value, str) or len(value) > 2000:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 80, 443)
+    ):
+        return ""
+    return value
+
+
+def _openverse_license(result: dict[str, Any]) -> tuple[str, str] | None:
+    """Accept only verified-looking CC0/PDM/BY/BY-SA declarations."""
+    slug = str(result.get("license") or "").strip().casefold()
+    version = str(result.get("license_version") or "").strip()
+    license_url = str(result.get("license_url") or "").strip()
+    if slug not in OPENVERSE_ALLOWED_LICENSES or not license_url:
+        return None
+    try:
+        parsed = urlsplit(license_url)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname not in {"creativecommons.org", "www.creativecommons.org"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+
+    if slug == "cc0":
+        if version != "1.0" or parsed.path.rstrip("/") != "/publicdomain/zero/1.0":
+            return None
+        return "CC0 1.0", license_url
+    if slug == "pdm":
+        if version not in {"", "1.0"} or parsed.path.rstrip("/") != "/publicdomain/mark/1.0":
+            return None
+        return "Public Domain Mark 1.0", license_url
+    if version not in {"2.0", "2.5", "3.0", "4.0"}:
+        return None
+    expected = f"/licenses/{'by-sa' if slug == 'by-sa' else 'by'}/{version}"
+    if parsed.path.rstrip("/") != expected:
+        return None
+    return ("CC BY-SA " if slug == "by-sa" else "CC BY ") + version, license_url
+
+
+async def _download_openverse_thumbnail(client: Any, identifier: str) -> tuple[bytes, str] | None:
+    """Download only the Openverse-hosted 600px thumbnail, never a third-party URL."""
+    if not _OPENVERSE_UUID_RE.fullmatch(identifier):
+        return None
+    thumbnail_url = f"https://api.openverse.org/v1/images/{identifier}/thumb/"
+    try:
+        async with client.stream(
+            "GET", thumbnail_url,
+            headers={"Accept": "image/jpeg, image/png, image/webp"},
+        ) as response:
+            if response.status_code != 200:
+                return None
+            mime = str(response.headers.get("content-type") or "")
+            mime = mime.split(";", 1)[0].strip().casefold()
+            if mime not in _IMAGE_MIMES:
+                return None
+            try:
+                declared_size = int(response.headers.get("content-length") or 0)
+            except (TypeError, ValueError):
+                declared_size = 0
+            if declared_size > MAX_MEDIA_BYTES:
+                return None
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > MAX_MEDIA_BYTES:
+                    return None
+                chunks.append(chunk)
+        payload = b"".join(chunks)
+        validate_avatar_image_bytes(payload, mime, max_bytes=MAX_MEDIA_BYTES)
+        return payload, mime
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
+        return None
+
+
+async def _fetch_openverse_image(client: Any, query: str) -> dict[str, Any] | None:
+    """Use Openverse only as a low-volume fallback for still images."""
+    search_query = " ".join(str(query or "").split())[:120]
+    if not search_query:
+        return None
+    params = {
+        "q": search_query,
+        "license": "cc0,pdm,by,by-sa",
+        "extension": "jpg,jpeg,png,webp",
+        "mature": "false",
+        "page_size": 10,
+        "filter_dead": "true",
+    }
+    try:
+        response = await client.get(OPENVERSE_API, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(results, list):
+            return None
+
+        for item in results[:10]:
+            if not isinstance(item, dict) or item.get("mature") is True:
+                continue
+            license_info = _openverse_license(item)
+            if not license_info:
+                continue
+            license_name, license_url = license_info
+            source_url = _safe_source_page(item.get("foreign_landing_url"))
+            if not source_url:
+                continue
+            artist = re.sub(
+                r"[\x00-\x1f\x7f]", " ",
+                " ".join(str(item.get("creator") or "").split()),
+            )[:160].strip()
+            if license_name.startswith("CC BY") and not artist:
+                continue
+
+            identifier = str(item.get("id") or "").strip()
+            downloaded = await _download_openverse_thumbnail(client, identifier)
+            if not downloaded:
+                continue
+            image_bytes, content_type = downloaded
+            title = _plain_metadata(item.get("title"), 180) or "Imagen"
+            attribution = []
+            if artist:
+                attribution.append(f"Autor: {artist}")
+            attribution.extend((
+                f"Licencia: {license_name}",
+                f"Fuente: {source_url}",
+                "Catálogo Openverse (no afiliado ni avalado por Openverse)",
+                f"Licencia: {license_url}",
+            ))
+            return {
+                "bytes": image_bytes,
+                "content_type": content_type,
+                "kind": "image",
+                "title": title,
+                "artist": artist,
+                "license": license_name,
+                "license_url": license_url,
+                "source_url": source_url,
+                "attribution": " · ".join(attribution),
+                "provider": "Openverse",
+                "query": search_query,
+            }
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
+        return None
+    return None
+
+
 async def fetch_open_media(query: str, kind: str = "image") -> dict[str, Any] | None:
     """Find a real image or animated GIF and prepare it for native Anarchy upload."""
     normalized_kind = str(kind or "").strip().casefold()
@@ -391,6 +563,8 @@ async def fetch_open_media(query: str, kind: str = "image") -> dict[str, Any] | 
                     }
                 if checked >= MAX_CANDIDATES:
                     break
+            if normalized_kind == "image":
+                return await _fetch_openverse_image(client, search_terms[0])
     except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
         return None
     return None
