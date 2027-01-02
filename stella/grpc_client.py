@@ -15,7 +15,7 @@ import re
 import socket
 import ssl
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 # Render's resolver can leave c-ares AAAA lookups pending. Prefer the host
 # resolver, which follows the platform's getaddrinfo configuration.
@@ -203,7 +203,7 @@ def _lookup_a_records_over_doh(hostname: str) -> tuple[list[str], str]:
     the resolver's hostname; the resulting gRPC connection separately verifies
     Anarchy's original hostname.
     """
-    query = urllib.parse.urlencode({"name": hostname, "type": "A"})
+    query = urlencode({"name": hostname, "type": "A"})
     resolvers = (
         ("1.1.1.1", "cloudflare-dns.com"),
         ("8.8.8.8", "dns.google"),
