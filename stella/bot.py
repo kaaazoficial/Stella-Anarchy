@@ -125,7 +125,7 @@ ECONOMY_COMMANDS = frozenset({
     "quitarpuntos", "quitarbanco", "ruleta", "apostar", "aceptarapuesta",
     "rechazarapuesta", "misapuestas", "diario", "daily", "recompensadiaria",
     "trabajar", "trabajo", "pagar", "transferir", "regalo", "muro", "tienda",
-    "titulo", "titulopersonalizado",
+    "titulo", "titulopersonalizado", "estadoeconomia",
 })
 
 
@@ -3244,7 +3244,7 @@ class StellaBot:
             "puntos": self._points, "saldo": self._points, "cartera": self._points,
             "ranking": self._ranking, "banco": self._bank,
             "movimientos": self._movements, "historialpuntos": self._movements,
-            "economia": self._economy_admin,
+            "economia": self._economy_admin, "estadoeconomia": self._economy_storage_status,
             "regalarpuntos": self._give_points, "darpuntos": self._give_points,
             "darmepuntos": self._give_self_points, "quitarpuntos": self._remove_points,
             "quitarbanco": self._remove_bank_points,
@@ -4460,6 +4460,36 @@ class StellaBot:
                 value = f"{abs(int(row['bank_delta'])):,}".replace(",", ".")
                 changes.append(f"Banco {'+' if int(row['bank_delta']) > 0 else '-'}{value}")
             lines.append(f"• {stamp} · {row['summary']} · {' / '.join(changes) or 'Sin variación visible'}")
+        await self._reply(room_id, "\n".join(lines), message)
+
+    async def _economy_storage_status(self, room_id, uid, name, args, message):
+        """Show the Qdrant endpoint and pending economy sync state to the owner only."""
+        authorized = self._is_owner(uid)
+        _audit_admin_operation("economy_storage_status", room_id, authorized)
+        if not authorized:
+            await self._reply(room_id, "Este diagnóstico está reservado al propietario de Stella.", message)
+            return
+        memory = getattr(self.store, "economy_memory", None)
+        diagnostics = getattr(memory, "diagnostics", {}) if memory is not None else {}
+        try:
+            outbox = await asyncio.to_thread(self.store.economy_sync_stats)
+        except Exception as exc:
+            outbox = {"pending": -1, "max_attempts": -1}
+            log.warning("Economy outbox status query failed (%s).", type(exc).__name__)
+        host = str(diagnostics.get("endpoint_host") or "no configurado")
+        scheme = str(diagnostics.get("endpoint_scheme") or "")
+        collection = str(diagnostics.get("collection") or "no configurada")
+        ready = bool(diagnostics.get("ready"))
+        last_error = str(diagnostics.get("last_error") or "ninguno")
+        lines = [
+            "🔧 SINCRONIZACIÓN DE ECONOMÍA",
+            f"Qdrant: {'conectado' if ready else 'pendiente / sin conexión'}",
+            f"Endpoint: {scheme}://{host}" if scheme else f"Host: {host}",
+            f"Colección: {collection}",
+            f"Registros pendientes: {outbox['pending']}",
+            f"Máximo de reintentos: {outbox['max_attempts']}",
+            f"Último error: {last_error}",
+        ]
         await self._reply(room_id, "\n".join(lines), message)
 
     async def _economy_admin(self, room_id, uid, name, args, message):
