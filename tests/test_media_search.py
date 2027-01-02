@@ -69,10 +69,12 @@ class _CommonsClient:
         return None
 
     async def get(self, url, *, params):
-        assert url == media_search.COMMONS_API
-        self.search_params.append(params)
-        payload = self.payloads.get(params.get("gsrsearch"), self.payload)
-        return _SearchResponse(payload)
+        if url == media_search.COMMONS_API:
+            self.search_params.append(params)
+            payload = self.payloads.get(params.get("gsrsearch"), self.payload)
+            return _SearchResponse(payload)
+        assert url == media_search.OPENVERSE_API
+        return _SearchResponse({"results": []})
 
     def stream(self, method, url, *, headers):
         self.downloads.append((method, url, headers))
