@@ -4990,7 +4990,6 @@ class StellaBot:
                 "acento": ("accentColor", value),
                 "animacion": ("coverAnimation", None if value == "-" else value.casefold()),
                 "prefijo": ("commandPrefix", value),
-                "portada": ("cover", None) if value == "-" else ("cover", value),
             }
             if field == "galeria":
                 if value == "-":
@@ -5008,6 +5007,11 @@ class StellaBot:
                             item["caption"] = caption.strip() or None
                         profile_value.append(item)
                 key, profile_value = "gallery", profile_value
+            elif field == "portada":
+                if value != "-":
+                    await self._reply(room_id, f"Para subir una portada usa {prefix}avatarbot portada URL. Para quitarla: {prefix}anarchy botperfil portada|-.", message)
+                    return
+                key, profile_value = "cover", None
             elif field in fields:
                 key, profile_value = fields[field]
             else:
