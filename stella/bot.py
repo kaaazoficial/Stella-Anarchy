@@ -3930,7 +3930,10 @@ class StellaBot:
         result = await uploader(content, mime) if callable(uploader) else {"ok": False, "status": 503}
         if result.get("ok"):
             label = {"icono": "Icono", "portada": "Portada", "galeria": "Imagen de galería"}[target]
-            await self._reply(room_id, f"{label} de Stella actualizado ({details['format']} · {details['width']}×{details['height']}).", message)
+            added = result.get("data", {}).get("added", {}) if isinstance(result.get("data"), dict) else {}
+            ref_id = str(added.get("refId") or "").strip() if isinstance(added, dict) else ""
+            suffix = f" · refId: {ref_id}" if target == "galeria" and ref_id else ""
+            await self._reply(room_id, f"{label} de Stella actualizado ({details['format']} · {details['width']}×{details['height']}){suffix}.", message)
         else:
             await self._reply(room_id, f"Anarchy no aceptó la imagen del perfil (HTTP {result.get('status')}). No se aplicaron cambios.", message)
 
@@ -4951,6 +4954,75 @@ class StellaBot:
             return
 
         if action in {"botperfil", "perfilbot", "profile-bot"}:
+            if not self._is_admin(uid):
+                await self._reply(room_id, "Solo el propietario o un administrador puede consultar o modificar el perfil de Stella.", message)
+                return
+            if not rest:
+                result = await api.get_profile_settings() if api is not None else None
+                if not isinstance(result, dict) or not result.get("ok"):
+                    await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude leer el perfil de Stella."), message)
+                    return
+                data = result.get("data") if isinstance(result.get("data"), dict) else {}
+                profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+                gallery = profile.get("gallery") if isinstance(profile.get("gallery"), list) else []
+                gallery_lines = [
+                    f"{item.get('refId', '—')}: {safe_display_name(item.get('caption'), fallback='sin pie', max_length=80)}"
+                    for item in gallery[:15] if isinstance(item, dict)
+                ]
+                await self._reply(
+                    room_id,
+                    "✦ PERFIL OFICIAL DE STELLA ✦\n"
+                    f"Biografía: {safe_display_name(profile.get('bio'), fallback='vacía', max_length=350)}\n"
+                    f"Fondo: {profile.get('backgroundColor') or 'predeterminado'} · Acento: {profile.get('accentColor') or 'predeterminado'}\n"
+                    f"Animación: {profile.get('coverAnimation') or 'ninguna'} · Portada: {'configurada' if profile.get('cover') else 'sin portada'}\n"
+                    "Galería:\\n" + ("\\n".join(gallery_lines) if gallery_lines else "vacía"),
+                    message,
+                )
+                return
+            field, separator, value = rest.partition("|")
+            field = field.strip().casefold()
+            value = value.strip()
+            fields = {
+                "nombre": ("name", value),
+                "estado": ("status", None if value == "-" else value),
+                "bio": ("bio", None if value == "-" else value),
+                "fondo": ("backgroundColor", value),
+                "acento": ("accentColor", value),
+                "animacion": ("coverAnimation", None if value == "-" else value.casefold()),
+                "prefijo": ("commandPrefix", value),
+                "portada": ("cover", None) if value == "-" else ("cover", value),
+            }
+            if field == "galeria":
+                if value == "-":
+                    profile_value = []
+                else:
+                    profile_value = []
+                    for entry in value.split(";"):
+                        ref_id, caption_sep, caption = entry.partition(":")
+                        ref_id = ref_id.strip()
+                        if not ref_id:
+                            await self._reply(room_id, "Cada imagen de galería necesita su refId.", message)
+                            return
+                        item = {"refId": ref_id}
+                        if caption_sep:
+                            item["caption"] = caption.strip() or None
+                        profile_value.append(item)
+                key, profile_value = "gallery", profile_value
+            elif field in fields:
+                key, profile_value = fields[field]
+            else:
+                await self._reply(room_id, f"Uso: {prefix}anarchy botperfil campo|valor. Campos: nombre, estado, bio, fondo, acento, animacion, prefijo, portada|- y galeria|refId:pie;refId2:pie2. Usa - para vaciar los campos que lo permiten.", message)
+                return
+            if not separator or (isinstance(profile_value, str) and profile_value == ""):
+                await self._reply(room_id, "Indica un valor válido después de |. Para retirar la portada usa portada|- y para limpiar la galería galeria|-.", message)
+                return
+            result = await api.update_profile(**{key: profile_value}) if api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                await self._reply(room_id, f"Perfil de Stella actualizado: {field}.", message)
+            else:
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, f"Anarchy no aceptó la actualización del perfil (HTTP {result.get('status') if isinstance(result, dict) else '—'})."), message)
+            return
             if not self._is_admin(uid):
                 await self._reply(room_id, "Solo el propietario o un administrador puede modificar el perfil de Stella.", message)
                 return
