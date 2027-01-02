@@ -98,16 +98,48 @@ def test_wall_comment_uses_official_route():
     asyncio.run(scenario())
 
 
-def test_image_upload_and_send_only_uses_anarchy_hosted_media():
+def test_image_upload_and_send_accepts_anarchy_media_cdn_and_posts_native_image():
     async def scenario():
         client = FakeClient({"kind": "developer"})
+        # Anarchy's media.url is hosted on its own domain, which may be a CDN
+        # subdomain rather than the API hostname.
+        client.upload_bytes = async_upload_with_url(
+            client, "https://cdn.anarchyapps.org/media/fake.webp"
+        )
         api = AnarchyCommunityAPI(client)
         result = await api.send_image("48213", b"fake-image", "image/png")
         assert result is True
         assert client.calls[0] == ("POST", "/media", "image/png", 10)
         assert client.calls[1][0:2] == ("RICH", "48213")
-        assert client.calls[1][2]["image"].startswith("https://api.anarchyapps.org/media/")
+        assert client.calls[1][2] == {
+            "image": "https://cdn.anarchyapps.org/media/fake.webp",
+            "reply_id": None,
+            "idempotency_key": client.calls[1][2]["idempotency_key"],
+        }
     asyncio.run(scenario())
+
+
+def async_upload_with_url(client, url):
+    async def upload(path, content, content_type, *, method="PUT"):
+        client.calls.append((method, path, content_type, len(content)))
+        return {"ok": True, "status": 200, "data": {"media": {"url": url}}}
+    return upload
+
+
+def test_image_host_validation_rejects_external_and_lookalike_hosts():
+    client = FakeClient({"kind": "developer"})
+    for url in (
+        "https://images.example.com/media/photo.webp",
+        "https://api.anarchyapps.org.evil.com/media/photo.webp",
+        "http://api.anarchyapps.org/media/photo.webp",
+        "https://api.anarchyapps.org/not-media/photo.webp",
+        "https://user@api.anarchyapps.org/media/photo.webp",
+        "https://cdn.anarchyapps.org/media/photo.webp?redirect=https://evil.com",
+    ):
+        assert not AnarchyCommunityAPI._image_hosted_by_anarchy(client, url)
+    assert AnarchyCommunityAPI._image_hosted_by_anarchy(
+        client, "https://cdn.anarchyapps.org/media/photo.webp"
+    )
 
 
 def test_embed_validates_fields_and_sends_buttons_with_rich_payload():

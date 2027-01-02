@@ -53,16 +53,38 @@ class AnarchyCommunityAPI:
 
     @staticmethod
     def _image_hosted_by_anarchy(client: Any, image_url: Any) -> bool:
-        if not isinstance(image_url, str) or not image_url.startswith("https://"):
+        """Accept Anarchy's media host, including its first-party CDN subdomains.
+
+        The API documents media.url as an address hosted by Anarchy, but does
+        not promise that its hostname is identical to the API hostname. Keep
+        the trust boundary on the official anarchyapps.org domain and require
+        the server-managed /media/ path; never accept arbitrary HTTPS images.
+        """
+        if not isinstance(image_url, str) or len(image_url) > 2048:
             return False
         try:
-            expected_host = urlsplit(str(getattr(client, "api_base", ""))).netloc.casefold()
+            base = urlsplit(str(getattr(client, "api_base", "")))
             parsed = urlsplit(image_url)
+            base_host = (base.hostname or "").casefold().rstrip(".")
+            media_host = (parsed.hostname or "").casefold().rstrip(".")
+            try:
+                port = parsed.port
+            except ValueError:
+                return False
+            trusted_hosts = {
+                host for host in (base_host, "anarchyapps.org")
+                if host and (host == "anarchyapps.org" or host.endswith(".anarchyapps.org"))
+            }
             return bool(
-                expected_host
-                and parsed.scheme == "https"
-                and parsed.netloc.casefold() == expected_host
+                parsed.scheme == "https"
+                and media_host
+                and (media_host in trusted_hosts or media_host.endswith(".anarchyapps.org"))
+                and parsed.username is None
+                and parsed.password is None
+                and port in (None, 443)
                 and parsed.path.startswith("/media/")
+                and not parsed.query
+                and not parsed.fragment
             )
         except (TypeError, ValueError):
             return False
