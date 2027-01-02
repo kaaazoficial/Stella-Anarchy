@@ -4842,7 +4842,9 @@ class StellaBot:
                 return
             data = result.get("data") if isinstance(result.get("data"), dict) else {}
             bot_data = data.get("bot") if isinstance(data.get("bot"), dict) else data
-            webhook = bot_data.get("webhook") if isinstance(bot_data.get("webhook"), dict) else {}
+            webhook = data.get("webhook") if isinstance(data.get("webhook"), dict) else {}
+            if not webhook and isinstance(bot_data.get("webhook"), dict):
+                webhook = bot_data["webhook"]
             await self._reply(
                 room_id,
                 "✦ IDENTIDAD ANARCHY DE STELLA ✦\n"
