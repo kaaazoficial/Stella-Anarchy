@@ -301,6 +301,40 @@ class AnarchyCommunityAPI:
                 return False
         return True
 
+    @staticmethod
+    def _validate_buttons(buttons: Any) -> bool:
+        if buttons is None:
+            return True
+        if not isinstance(buttons, list) or not 1 <= len(buttons) <= 10:
+            return False
+        for button in buttons:
+            if not isinstance(button, dict) or set(button) - {"id", "label", "color", "emoji"}:
+                return False
+            button_id = button.get("id")
+            label = button.get("label")
+            if (
+                not isinstance(button_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", button_id)
+                or not isinstance(label, str)
+                or not 1 <= len(label) <= 40
+                or any(ord(char) < 32 for char in label)
+            ):
+                return False
+            color = button.get("color")
+            if color is not None and (
+                not isinstance(color, str) or not _HEX_COLOR_RE.fullmatch(color)
+            ):
+                return False
+            emoji = button.get("emoji")
+            if emoji is not None and (
+                not isinstance(emoji, str)
+                or not 1 <= len(emoji) <= 8
+                or any(char in emoji for char in "<>\\r\\n")
+                or any(ord(char) < 32 for char in emoji)
+            ):
+                return False
+        return True
+
     async def send_embed(
         self,
         thread_id: str,
@@ -317,6 +351,8 @@ class AnarchyCommunityAPI:
         room = str(thread_id or "").strip()
         if not room or not self._validate_embed(embed):
             return self._invalid("invalid_embed")
+        if not self._validate_buttons(buttons):
+            return self._invalid("invalid_buttons")
         if content is not None and (not isinstance(content, str) or len(content) > 2000):
             return self._invalid("invalid_content")
         if reply_id is not None and not str(reply_id).strip().isdigit():
