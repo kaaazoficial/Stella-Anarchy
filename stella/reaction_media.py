@@ -58,7 +58,18 @@ ACTION_GIF_CATEGORIES: dict[str, str] = {
     "despedir": "wave",
     "recibir": "wave",
     "agradecer": "smile",
-    "dedicar": "blowkiss",
+    "dedicar": "smile",
+    "ayudar": "hug",
+    "proteger": "carry",
+    "regalar": "happy",
+    "curar": "hug",
+    "reganar": "angry",
+    "ignorar": "lurk",
+    "invitar": "wave",
+    "pasear": "run",
+    "escuchar": "nod",
+    "disculparse": "shrug",
+    "cantar": "dance",
 }
 
 # Categories documented by NEKOSBEST's current v2 GIF catalogue.
