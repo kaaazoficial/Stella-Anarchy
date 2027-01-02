@@ -33,7 +33,7 @@ from stella.reaction_media import fetch_action_gif
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
 from stella.storage import Store
-from stella.shared_state import QdrantSharedState
+from stella.shared_state import QdrantSharedState, QdrantTemporarilyUnavailable
 from stella.extra_commands import calculate, datetime_text, CalculationError
 from stella.help import (
     build_commands_help_text, build_commands_help_blocks,
@@ -1475,10 +1475,11 @@ class StellaBot:
             if last_silenced and expiry_at and expiry_at <= int(time.time()):
                 last_silenced = False
             self._cache_global_chat_silence(last_silenced, expiry_at)
-            log.warning(
-                "Shared chat-silence state unavailable (%s); using last verified state=%s.",
-                type(exc).__name__, "muted" if last_silenced else "active",
-            )
+            if not isinstance(exc, QdrantTemporarilyUnavailable):
+                log.warning(
+                    "Shared chat-silence state unavailable (%s); using last verified state=%s.",
+                    type(exc).__name__, "muted" if last_silenced else "active",
+                )
             return last_silenced
 
     @staticmethod
@@ -1563,10 +1564,11 @@ class StellaBot:
             # Do not forget a previously verified mute during a Qdrant outage.
             silenced = bool(cached[1]) if cached is not None else False
             self._cache_room_chat_silence(thread_id, silenced)
-            log.warning(
-                "Room chat-silence state unavailable (%s); using last verified state=%s.",
-                type(exc).__name__, "muted" if silenced else "active",
-            )
+            if not isinstance(exc, QdrantTemporarilyUnavailable):
+                log.warning(
+                    "Room chat-silence state unavailable (%s); using last verified state=%s.",
+                    type(exc).__name__, "muted" if silenced else "active",
+                )
             return silenced
 
     async def _set_room_chat_silence(self, room_id: str, uid: str, silenced: bool) -> bool:
@@ -4871,8 +4873,38 @@ class StellaBot:
             parts = raw_args.split(maxsplit=1)
             action = parts[0].casefold().replace("_", "-") if parts else "ayuda"
             rest = parts[1].strip() if len(parts) > 1 else ""
+        standalone_command = command_name in command_actions
+        if standalone_command and rest:
+            legacy_prefixes = {
+                "perfil": {"perfil", "profile"},
+                "muro": {"muro", "wall"},
+                "muro-respuestas": {"muro-respuestas", "wall-replies", "respuestas-muro"},
+                "dm": {"dm", "privado", "mensaje-privado"},
+                "muro-comentar": {"muro-comentar", "wall-comment", "comentar-muro"},
+                "muro-responder": {"muro-responder", "wall-reply"},
+                "muro-borrar": {"muro-borrar", "wall-delete-own"},
+                "moderacion": {"moderacion", "moderation"},
+                "advertir": {"advertir", "warn"},
+                "silenciar": {"silenciar", "silence"},
+                "desilenciar": {"desilenciar", "unsilence"},
+                "expulsar": {"expulsar", "kick"},
+                "banear": {"banear", "ban"},
+                "desbanear": {"desbanear", "unban"},
+                "eliminar-mensaje": {"eliminar-mensaje", "delete-message"},
+                "eliminar-comentario": {"eliminar-comentario", "delete-comment"},
+                "recipient": {"recipient", "destinatario", "limite-destinatario"},
+                "grant": {"grant", "otorgar"},
+                "gift": {"gift", "regalo"},
+            }
+            first, separator, tail = rest.partition(" ")
+            aliases = legacy_prefixes.get(action, set())
+            if separator and first.casefold().replace("_", "-") in aliases:
+                rest = tail.strip()
         prefix = getattr(getattr(self, "settings", None), "command_prefix", "!") or "!"
         display_command = f"{prefix}{command_name or 'anarchy'}"
+
+        def usage_subcommand(subcommand: str) -> str:
+            return "" if standalone_command else f"{subcommand} "
         api = getattr(self, "anarchy_api", None)
         community_api = getattr(self, "community_api", None)
 
@@ -4959,7 +4991,7 @@ class StellaBot:
             except ValueError:
                 limit = 0
             if mode not in {"fallos", "errores", "failures", "lista"} or not 1 <= limit <= 50:
-                await self._reply(room_id, f"Uso: {display_command} webhook prueba | fallos [1-50].", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('webhook')}prueba | fallos [1-50].", message)
                 return
             result = await api.webhook_failures(limit=limit) if api is not None else None
             if not isinstance(result, dict) or not result.get("ok"):
@@ -5075,7 +5107,7 @@ class StellaBot:
             elif field in fields:
                 key, profile_value = fields[field]
             else:
-                await self._reply(room_id, f"Uso: {display_command} botperfil campo|valor. Campos: nombre, estado, bio, fondo, acento, animacion, prefijo, portada|- y galeria|refId:pie;refId2:pie2. Usa - para vaciar los campos que lo permiten.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('botperfil')}campo|valor. Campos: nombre, estado, bio, fondo, acento, animacion, prefijo, portada|- y galeria|refId:pie;refId2:pie2. Usa - para vaciar los campos que lo permiten.", message)
                 return
             if not separator or (isinstance(profile_value, str) and profile_value == ""):
                 await self._reply(room_id, "Indica un valor válido después de |. Para retirar la portada usa portada|- y para limpiar la galería galeria|-.", message)
@@ -5103,7 +5135,7 @@ class StellaBot:
                 "prefijo": ("commandPrefix", value),
             }
             if not separator or field not in fields:
-                await self._reply(room_id, f"Uso: {display_command} botperfil nombre|texto, estado|texto, bio|texto, fondo|#RRGGBB, acento|#RRGGBB, animacion|none/slow/blur o prefijo|!. Usa - para vaciar estado, bio o animación.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('botperfil')}nombre|texto, estado|texto, bio|texto, fondo|#RRGGBB, acento|#RRGGBB, animacion|none/slow/blur o prefijo|!. Usa - para vaciar estado, bio o animación.", message)
                 return
             key, profile_value = fields[field]
             if profile_value == "":
@@ -5118,7 +5150,16 @@ class StellaBot:
             return
 
         if action in {"perfil", "profile"}:
-            target = self._mentioned_user({**message, "content": rest})
+            target_message = {**message, "content": rest}
+            target = self._mentioned_user(target_message)
+            if target is None and self._has_recipient_target_intent(target_message):
+                await self._reply(
+                    room_id,
+                    "No pude verificar a quién corresponde esa mención o respuesta. "
+                    "Selecciona una mención nativa de Anarchy o responde a un mensaje cuyo autor pueda verificarse.",
+                    message,
+                )
+                return
             target_uid, target_name = target if target else (uid, name)
             result = await api.user_profile(target_uid) if api is not None else None
             if not isinstance(result, dict) or not result.get("ok"):
@@ -5148,7 +5189,16 @@ class StellaBot:
             return
 
         if action in {"muro", "wall"}:
-            target = self._mentioned_user({**message, "content": rest})
+            target_message = {**message, "content": rest}
+            target = self._mentioned_user(target_message)
+            if target is None and self._has_recipient_target_intent(target_message):
+                await self._reply(
+                    room_id,
+                    "No pude verificar a quién corresponde esa mención o respuesta. "
+                    "Selecciona una mención nativa de Anarchy o responde a un mensaje cuyo autor pueda verificarse.",
+                    message,
+                )
+                return
             target_uid, target_name = target if target else (uid, name)
             result = await community_api.wall(target_uid, limit=10) if community_api is not None else None
             if not isinstance(result, dict) or not result.get("ok"):
@@ -5179,7 +5229,7 @@ class StellaBot:
             before, separator, text_body = rest.partition("|")
             target = self._mentioned_user({**message, "content": before})
             if not target or not separator or not text_body.strip():
-                await self._reply(room_id, f"Uso: {display_command} dm @usuario | mensaje. Anarchy seguirá respetando bloqueos, privacidad y controles parentales.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('dm')}@usuario | mensaje. Anarchy seguirá respetando bloqueos, privacidad y controles parentales.", message)
                 return
             result = await community_api.start_direct_chat(target[0], content=text_body.strip()) if community_api is not None else None
             if not isinstance(result, dict) or not result.get("ok"):
@@ -5195,7 +5245,7 @@ class StellaBot:
         if action in {"muro-respuestas", "wall-replies", "respuestas-muro"}:
             comment_id = rest.strip()
             if not comment_id:
-                await self._reply(room_id, f"Uso: {display_command} muro-respuestas ID_COMENTARIO.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('muro-respuestas')}ID_COMENTARIO.", message)
                 return
             result = await community_api.wall_replies(comment_id, limit=10) if community_api is not None else None
             if not isinstance(result, dict) or not result.get("ok"):
@@ -5224,7 +5274,7 @@ class StellaBot:
             before, separator, text_body = rest.partition("|")
             target = self._mentioned_user({**message, "content": before})
             if not target or not separator or not text_body.strip():
-                await self._reply(room_id, f"Uso: {display_command} muro-comentar @usuario | texto.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('muro-comentar')}@usuario | texto.", message)
                 return
             result = await community_api.comment_wall(target[0], text_body.strip()) if community_api is not None else None
             await self._reply(room_id, "Comentario publicado en el muro de " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude publicar en ese muro."), message)
@@ -5238,7 +5288,7 @@ class StellaBot:
             target = self._mentioned_user({**message, "content": before})
             comment_match = re.search(r"([A-Za-z0-9_-]{6,128})\s*$", before)
             if not target or not separator or not text_body.strip() or not comment_match:
-                await self._reply(room_id, f"Uso: {display_command} muro-responder @usuario ID_COMENTARIO | texto.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('muro-responder')}@usuario ID_COMENTARIO | texto.", message)
                 return
             result = await community_api.comment_wall(target[0], text_body.strip(), reply_to=comment_match.group(1)) if community_api is not None else None
             await self._reply(room_id, "Respuesta publicada en el muro de " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude responder a ese comentario."), message)
@@ -5249,6 +5299,13 @@ class StellaBot:
                 await self._reply(room_id, "Solo el staff verificado puede borrar comentarios de Stella.", message)
                 return
             comment_id = rest.strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", comment_id):
+                await self._reply(
+                    room_id,
+                    f"Uso: {display_command} {usage_subcommand('muro-borrar')}ID_COMENTARIO.",
+                    message,
+                )
+                return
             result = await community_api.delete_own_wall_comment(comment_id) if community_api is not None else None
             await self._reply(room_id, "Comentario propio eliminado." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude eliminar ese comentario propio."), message)
             return
@@ -5306,7 +5363,7 @@ class StellaBot:
                 return
             target = self._mentioned_user({**message, "content": rest})
             if not target:
-                await self._reply(room_id, f"Uso: {display_command} recipient @usuario.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('recipient')}@usuario.", message)
                 return
             result = await community_api.wallet_recipient(target[0]) if community_api is not None else None
             if not isinstance(result, dict) or not result.get("ok"):
@@ -5324,7 +5381,7 @@ class StellaBot:
             target = self._mentioned_user({**message, "content": before})
             amounts = re.findall(r"(?<!\w)(\d{1,9})\s*$", before)
             if not target or not amounts or not separator or not reason.strip():
-                await self._reply(room_id, f"Uso: {display_command} grant @usuario cantidad | motivo.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('grant')}@usuario cantidad | motivo.", message)
                 return
             request_seed = str(message.get("_stella_event_id") or message.get("eventId") or uuid.uuid4().hex)
             request_id = "stella-" + re.sub(r"[^A-Za-z0-9_.:-]", "", request_seed)
@@ -5345,7 +5402,7 @@ class StellaBot:
             target = self._mentioned_user({**message, "content": before})
             tokens = before.split()
             if not target or len(tokens) < 3 or not separator:
-                await self._reply(room_id, f"Uso: {display_command} gift @usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('gift')}@usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
                 return
             product_match = re.search(r"product:([A-Za-z0-9_-]{1,80})\s+(\d{1,9})\s*$", before, re.I)
             item_match = re.search(r"item:([A-Za-z0-9_-]{1,80}):([A-Za-z0-9_-]{1,40})\s+(\d{1,9})\s*$", before, re.I)
@@ -5356,7 +5413,7 @@ class StellaBot:
             elif item_match:
                 result = await community_api.gift(target[0], int(item_match.group(3)), request_id, object_id=item_match.group(1), object_type=item_match.group(2), reason=reason.strip()[:140]) if community_api is not None else None
             else:
-                await self._reply(room_id, f"Uso: {display_command} gift @usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('gift')}@usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
                 return
             await self._reply(room_id, "Regalo procesado por Anarchy para " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no pudo completar el regalo."), message)
             return
@@ -5376,7 +5433,7 @@ class StellaBot:
             if action in {"moderacion", "moderation"}:
                 target = self._mentioned_user({**message, "content": rest})
                 if not target:
-                    await self._reply(room_id, f"Uso: {display_command} moderacion @usuario.", message)
+                    await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('moderacion')}@usuario.", message)
                     return
                 result = await community_api.member_moderation(target[0]) if community_api is not None else None
                 member = result.get("data", {}).get("member", {}) if isinstance(result, dict) else {}
@@ -5396,7 +5453,7 @@ class StellaBot:
             if action in {"eliminar-mensaje", "eliminar-comentario"}:
                 identifier = before.strip()
                 if not separator or not reason.strip():
-                    await self._reply(room_id, f"Uso: {display_command} {action} ID | motivo.", message)
+                    await self._reply(room_id, f"Uso: {display_command} {usage_subcommand(action)}ID | motivo.", message)
                     return
                 if action == "eliminar-mensaje":
                     result = await community_api.moderate("delete_message", thread_id=str(room_id), message_id=identifier, reason=reason.strip()) if community_api is not None else None
@@ -5406,14 +5463,14 @@ class StellaBot:
                 return
             target = self._mentioned_user({**message, "content": before})
             if not target:
-                await self._reply(room_id, f"Uso: {display_command} {action} @usuario | motivo.", message)
+                await self._reply(room_id, f"Uso: {display_command} {usage_subcommand(action)}@usuario | motivo.", message)
                 return
             api_action = moderation_actions[action]
             duration_seconds = None
             if api_action == "silence":
                 duration_match = re.search(r"(?<!\w)(\d{1,5})(s|m|h|d)\s*$", before, re.I)
                 if not duration_match:
-                    await self._reply(room_id, f"Uso: {display_command} silenciar @usuario 30m | motivo (60 segundos a 30 días).", message)
+                    await self._reply(room_id, f"Uso: {display_command} {usage_subcommand('silenciar')}@usuario 30m | motivo (60 segundos a 30 días).", message)
                     return
                 amount = int(duration_match.group(1))
                 unit = duration_match.group(2).casefold()
