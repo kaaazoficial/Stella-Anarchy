@@ -8,6 +8,7 @@ import os
 import random
 import re
 import time
+import uuid
 import unicodedata
 import httpx
 from collections import OrderedDict, defaultdict, deque
@@ -4889,7 +4890,8 @@ class StellaBot:
                 await self._reply(room_id, self._anarchy_api_error(error, "No pude iniciar el mensaje privado."), message)
                 return
             data = result.get("data") if isinstance(result.get("data"), dict) else {}
-            thread = str(data.get("threadId") or (data.get("thread") or {}).get("threadId") if isinstance(data.get("thread"), dict) else data.get("threadId") or "")
+            nested_thread = data.get("thread") if isinstance(data.get("thread"), dict) else {}
+            thread = str(data.get("threadId") or nested_thread.get("threadId") or "")
             await self._reply(room_id, "Conversación privada abierta con " + safe_display_name(target[1]) + (f". Sala: {thread}" if thread else "") + ".", message)
             return
 
@@ -5045,7 +5047,7 @@ class StellaBot:
             "banear": "ban", "ban": "ban",
             "desbanear": "unban", "unban": "unban",
         }
-        if action in {"moderacion", "moderation", *moderation_actions.keys()}:
+        if action in {"moderacion", "moderation", "eliminar-mensaje", "eliminar-comentario", *moderation_actions.keys()}:
             if not self._is_community_staff(uid, message):
                 await self._reply(room_id, "Solo el staff verificado puede consultar o ejecutar acciones de moderación.", message)
                 return
@@ -5727,7 +5729,12 @@ class StellaBot:
                 str(counter.get("action") or ""), "devuelve el golpe"
             )
             counter_text = f"🥊 @{counter_target} {counter_verb} a @{counter_sender}."
-            await self.platform.send_message(str(room_id), format_stella_text(counter_text), reply_id=message_id)
+            await self._send_social_action_reply(
+                str(room_id),
+                counter_text,
+                str(counter.get("action") or ""),
+                {"messageId": message_id, "eventId": event.get("eventId")},
+            )
             audit_event("chat.social_counter.used", room_id=str(room_id), message_id=message_id, actor_uid=actor_uid)
             return True
         if button_id not in {"social_accept", "social_reject"}:
