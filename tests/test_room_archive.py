@@ -58,12 +58,23 @@ class FakeQdrant:
                     point["payload"].pop(key, None)
             return httpx.Response(200, request=request, json={"result": {"status": "completed"}})
         if "/points/delete" in url:
-            cutoff = json["filter"]["must"][0]["range"]["lt"]
-            expired = [
-                point_id for point_id, point in self.points.items()
-                if int(point["payload"].get("occurred_at_ms") or 0) < cutoff
-            ]
-            for point_id in expired:
+            clauses = json["filter"]["must"]
+            if clauses and "range" in clauses[0]:
+                cutoff = clauses[0]["range"]["lt"]
+                selected = [
+                    point_id for point_id, point in self.points.items()
+                    if int(point["payload"].get("occurred_at_ms") or 0) < cutoff
+                ]
+            else:
+                selected = []
+                for point_id, point in self.points.items():
+                    payload = point["payload"]
+                    if all(
+                        str(payload.get(clause["key"]) or "") == str(clause["match"]["value"])
+                        for clause in clauses
+                    ):
+                        selected.append(point_id)
+            for point_id in selected:
                 self.points.pop(point_id, None)
             return httpx.Response(200, request=request, json={"result": {"status": "completed"}})
         if url.endswith("/points/scroll"):
@@ -455,5 +466,68 @@ def test_archive_outbox_survives_archive_instance_restart(monkeypatch, tmp_path)
         assert await restored.flush_pending() == 1
         assert restored.pending_count == 0
         await restored.close()
+
+    asyncio.run(scenario())
+
+
+
+def test_message_deletion_purges_pending_and_persisted_archive_copies(monkeypatch):
+    async def scenario():
+        archive, fake = _archive(monkeypatch)
+
+        # First message is already persisted remotely.
+        assert await archive.enqueue_event(
+            "room-191",
+            "chat.message.in",
+            event_time=_event_time(),
+            source_event_id="message-event-1",
+            actor_name="Miembro",
+            message_id="90210",
+            content="Texto que debe desaparecer",
+            metadata={"webhook_event": {"type": "message"}},
+        )
+        assert await archive.flush_pending() == 1
+        assert any(
+            point["payload"].get("message_id") == "90210"
+            for point in fake.points.values()
+        )
+
+        # A second version is still queued locally when Anarchy reports deletion.
+        assert await archive.enqueue_event(
+            "room-191",
+            "chat.message.edited",
+            event_time=_event_time(offset_seconds=1),
+            source_event_id="edit-event-1",
+            actor_name="Miembro",
+            message_id="90210",
+            content="Texto editado que también debe desaparecer",
+        )
+        assert await archive.recent_room_context("room-191")
+        assert await archive.enqueue_deletion(
+            "room-191",
+            "90210",
+            event_time=_event_time(offset_seconds=2),
+            source_event_id="delete-event-1",
+        )
+
+        # Deleted text is removed from local context immediately.
+        assert all(
+            item.get("message_id") != "90210"
+            for item in await archive.recent_room_context("room-191")
+        )
+        # The pending edit is removed and only the deletion tombstone remains.
+        assert archive.pending_count == 1
+        assert await archive.flush_pending() == 1
+        assert not any(
+            point["payload"].get("message_id") == "90210"
+            and point["payload"].get("event_type") != "chat.message.deleted"
+            for point in fake.points.values()
+        )
+        assert any(
+            point["payload"].get("message_id") == "90210"
+            and point["payload"].get("event_type") == "chat.message.deleted"
+            and not point["payload"].get("content")
+            for point in fake.points.values()
+        )
 
     asyncio.run(scenario())
