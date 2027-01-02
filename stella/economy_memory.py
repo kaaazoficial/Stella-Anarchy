@@ -16,7 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -93,6 +93,8 @@ class QdrantEconomyMemory:
             "embedding_model": self.embedding_model,
             "embedding_dimensions": self.embedding_dimensions,
             "restore_mode": self.last_restore_mode,
+            "endpoint_scheme": urlsplit(self.url).scheme if self.url else "",
+            "endpoint_host": urlsplit(self.url).hostname if self.url else "",
             "last_error": self.last_error[:160],
         }
 
@@ -280,7 +282,7 @@ class QdrantEconomyMemory:
             operation_id,
         )
 
-    def persist(
+    def prepare_records(
         self,
         db,
         *,
@@ -288,10 +290,8 @@ class QdrantEconomyMemory:
         wager_ids: list[int] | tuple[int, ...] = (),
         event: dict[str, Any] | None = None,
         operation: dict[str, Any] | None = None,
-    ) -> None:
-        """Persist an exact snapshot and append the matching immutable transaction record."""
-        if not self.ready:
-            raise RuntimeError("Qdrant economy persistence has not completed startup restore")
+    ) -> list[dict[str, Any]]:
+        """Build deterministic Qdrant records without performing network I/O."""
         records: dict[str, dict[str, Any]] = {}
         for uid in dict.fromkeys(str(value) for value in user_ids if str(value)):
             record = self._user_record(db, uid)
@@ -301,20 +301,74 @@ class QdrantEconomyMemory:
             record = self._wager_record(db, wager_id)
             if record:
                 records[record["id"]] = record
-        transaction_record = None
         if event is not None:
-            transaction_record, _ = self._transaction_record(event)
-            records[transaction_record["id"]] = transaction_record
+            record, _ = self._transaction_record(event)
+            records[record["id"]] = record
         if operation is not None:
             record = self._operation_record(operation)
             records[record["id"]] = record
+        return list(records.values())
 
-        self._upsert(list(records.values()))
-        if transaction_record is not None and self.gemini_key:
-            # Embedding is auxiliary: never block a confirmed ledger write on Gemini latency.
-            self._semantic_executor.submit(
-                self._index_semantic_event, transaction_record["payload"]
+    def persist(
+        self,
+        db,
+        *,
+        user_ids: list[str] | tuple[str, ...] = (),
+        wager_ids: list[int] | tuple[int, ...] = (),
+        event: dict[str, Any] | None = None,
+        operation: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist records directly; normal economy mutations use SQLite's retry outbox."""
+        if not self.ready:
+            raise RuntimeError("Qdrant economy persistence has not completed startup restore")
+        records = self.prepare_records(
+            db, user_ids=user_ids, wager_ids=wager_ids, event=event, operation=operation
+        )
+        self._upsert(records)
+        if event is not None and self.gemini_key:
+            transaction_record = next(
+                (
+                    record for record in records
+                    if record.get("payload", {}).get("kind") == "transaction"
+                ),
+                None,
             )
+            if transaction_record is not None:
+                # Embedding is auxiliary: never block a confirmed ledger write on Gemini latency.
+                self._semantic_executor.submit(
+                    self._index_semantic_event, transaction_record["payload"]
+                )
+
+    def sync_outbox(self, store, *, limit: int = 100, force: bool = False) -> int:
+        """Retry queued exact economy records; acknowledge only after Qdrant accepts them."""
+        pending = store.pending_economy_sync(limit=limit, force=force)
+        if not pending:
+            return 0
+        try:
+            if not self.configured:
+                raise RuntimeError("Qdrant economy persistence is not configured")
+            records = [json.loads(str(row["record_json"])) for row in pending]
+            if any(not isinstance(record, dict) or not record.get("id") for record in records):
+                raise ValueError("Invalid economy outbox record")
+            self._ensure_collection()
+            self._upsert(records)
+        except Exception as exc:
+            self.last_error = type(exc).__name__
+            for row in pending:
+                try:
+                    store.retry_economy_sync(str(row["point_id"]), self.last_error)
+                except Exception:
+                    log.exception("Could not schedule an economy outbox retry.")
+            raise
+
+        store.complete_economy_sync([str(row["point_id"]) for row in pending])
+        self.last_error = ""
+        if self.gemini_key:
+            for record in records:
+                payload = record.get("payload")
+                if isinstance(payload, dict) and payload.get("kind") == "transaction":
+                    self._semantic_executor.submit(self._index_semantic_event, payload)
+        return len(records)
 
     def _scroll_all(self) -> list[dict[str, Any]]:
         points: list[dict[str, Any]] = []
