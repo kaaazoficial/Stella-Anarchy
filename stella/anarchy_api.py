@@ -75,10 +75,7 @@ class AnarchyCommunityAPI:
         return await self.client.request("POST", "/events/test")
 
     async def get_profile(self) -> dict[str, Any]:
-        """Return the cached startup identity unless a fresh API read is explicitly requested."""
-        identity = await self._identity()
-        if identity:
-            return {"ok": True, "status": 200, "data": {"bot": identity}}
+        """Read the current bot and profile from the official GET /me route."""
         return await self.client.request("GET", "/me")
 
     async def update_profile(self, **fields: Any) -> dict[str, Any]:
