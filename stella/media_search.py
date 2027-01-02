@@ -25,7 +25,7 @@ MAX_CANDIDATES = 5
 _IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
 _GIF_MIMES = frozenset({"image/gif"})
 _LICENSE_RE = re.compile(
-    r"^(?:CC0 1\\.0|Public domain|CC BY(?:-SA)? (?:2\\.0|2\\.5|3\\.0|4\\.0))$",
+    r"^(?:CC0 1\.0|Public domain|CC BY(?:-SA)? (?:2\.0|2\.5|3\.0|4\.0))$",
     re.IGNORECASE,
 )
 
@@ -48,7 +48,7 @@ def _license(extmetadata: Any) -> tuple[str, str] | None:
     if isinstance(raw_url, dict):
         raw_url = raw_url.get("value", "")
     raw_url = str(raw_url or "").strip()
-    match = re.search(r"""href\\s*=\\s*["']([^"']+)["']""", raw_url, re.IGNORECASE)
+    match = re.search(r"""href\s*=\s*["']([^"']+)["']""", raw_url, re.IGNORECASE)
     license_url = html.unescape(match.group(1) if match else raw_url)
     if license_url:
         parsed = urlsplit(license_url)
@@ -68,8 +68,8 @@ def _safe_artist(extmetadata: Any) -> str:
     if not isinstance(extmetadata, dict):
         return ""
     value = _plain_metadata(extmetadata.get("Artist")) or _plain_metadata(extmetadata.get("Credit"))
-    value = re.sub(r"[\\x00-\\x1f\\x7f]", " ", value)
-    return re.sub(r"[@*_\\x60~\\[\\]{}|]", "", value)[:160].strip()
+    value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    return re.sub(r"[@*_\x60~\[\]{}|]", "", value)[:160].strip()
 
 
 def _valid_commons_url(value: Any, kind: str) -> str | None:
