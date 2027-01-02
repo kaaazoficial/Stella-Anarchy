@@ -27,6 +27,7 @@ from stella.config import Settings, _uid_set
 from stella.language import split_arguments
 from stella.moderation import inspect_links, sanitize_reason
 from stella.platform import AnarchyClient
+from stella.anarchy_api import AnarchyCommunityAPI
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
 from stella.storage import Store
@@ -686,6 +687,7 @@ class StellaBot:
         self.settings = settings
         self.store = store
         self.platform = platform
+        self.anarchy_api = AnarchyCommunityAPI(platform)
         self.room_archive = RoomArchive()
         self.platform.room_archive = self.room_archive
         self.shared_state = QdrantSharedState()
@@ -704,6 +706,7 @@ class StellaBot:
             if community_token and community_token != settings.bot_token
             else platform
         )
+        self.community_api = AnarchyCommunityAPI(self.voice_platform)
         self.voice = MusicVoice(self.voice_platform)
         self.voice_platform.room_archive = self.room_archive
         self.voice.ai = self.ai
