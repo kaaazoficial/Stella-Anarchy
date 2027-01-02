@@ -5243,7 +5243,14 @@ class StellaBot:
                         return
             except Exception as exc:
                 log.info("Social GIF lookup/send fell back to text (%s).", type(exc).__name__)
-        await self._reply(room_id, rendered, event)
+        reply_id = (
+            event.get("messageId") or event.get("message_id") or event.get("id")
+        )
+        await self.platform.send_message(
+            str(room_id),
+            format_stella_text(rendered),
+            reply_id=str(reply_id) if reply_id else None,
+        )
 
     async def _interaction_help(self, room_id, uid, name, args, message):
         prefix = getattr(self.settings, "command_prefix", "!") or "!"
