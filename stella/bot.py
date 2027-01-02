@@ -4850,7 +4850,8 @@ class StellaBot:
                 f"Leer todos los mensajes: {'sí' if bot_data.get('readAllMessages') is True else 'no'}\n"
                 f"Moderación: {'habilitada' if bot_data.get('canModerate') is True else 'no habilitada'} · Billetera: {'habilitada' if bot_data.get('canUseWallet') is True else 'no habilitada'}\n"
                 f"Modo de eventos: {bot_data.get('eventsMode', '—')} · Prefijo: {bot_data.get('commandPrefix', '—')}\n"
-                f"Webhook: {webhook.get('status') or webhook.get('state') or 'sin estado informado'}",
+                f"Webhook pausado: {'sí' if webhook.get('paused') is True else 'no'} · Fallos consecutivos: {webhook.get('failureStreak', 0)}\n"
+                f"Último fallo: {safe_display_name(webhook.get('lastFailureReason'), fallback='ninguno', max_length=120)}",
                 message,
             )
             return
@@ -4864,8 +4865,26 @@ class StellaBot:
             tail = subparts[1].strip() if len(subparts) > 1 else ""
             if mode in {"prueba", "probar", "test"}:
                 result = await api.test_event_delivery() if api is not None else None
-                if isinstance(result, dict) and result.get("ok"):
-                    response = "Prueba de entrega solicitada a Anarchy. El evento ping no publica mensajes en las salas."
+                delivery = (
+                    result.get("data", {}).get("delivery")
+                    if isinstance(result, dict) and isinstance(result.get("data"), dict)
+                    else None
+                )
+                if isinstance(result, dict) and result.get("ok") and isinstance(delivery, dict):
+                    if delivery.get("ok") is True:
+                        response = (
+                            "✓ Entrega del webhook confirmada por Anarchy. "
+                            f"Vía: {delivery.get('via', '—')} · Intentos: {delivery.get('attempts', '—')} · "
+                            f"HTTP: {delivery.get('status', '—')} · Tiempo: {delivery.get('durationMs', '—')} ms."
+                        )
+                    else:
+                        response = (
+                            "⚠ Anarchy aceptó la solicitud de prueba, pero la entrega del ping falló. "
+                            f"Motivo: {safe_display_name(delivery.get('reason') or delivery.get('detail'), fallback='sin detalle', max_length=180)} · "
+                            f"Intentos: {delivery.get('attempts', '—')} · HTTP: {delivery.get('status', '—')}."
+                        )
+                elif isinstance(result, dict) and result.get("ok"):
+                    response = "Anarchy aceptó la prueba, pero no devolvió el resultado de entrega esperado."
                 else:
                     response = self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", f"Anarchy rechazó la prueba del webhook (HTTP {result.get('status') if isinstance(result, dict) else '—'}).")
                 await self._reply(room_id, response, message)
@@ -4882,17 +4901,21 @@ class StellaBot:
                 await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar el historial de fallos del webhook."), message)
                 return
             data = result.get("data") if isinstance(result.get("data"), dict) else {}
-            failures = data.get("failures") if isinstance(data.get("failures"), list) else data.get("items")
+            failures = data.get("failureList")
+            if not isinstance(failures, list):
+                failures = data.get("failures") if isinstance(data.get("failures"), list) else data.get("items")
             failures = failures if isinstance(failures, list) else []
             lines = ["✦ DIAGNÓSTICO DEL WEBHOOK · FALLOS RECIENTES ✦"]
             for item in failures[:limit]:
                 if not isinstance(item, dict):
                     continue
                 lines.append(
-                    f"Evento: {str(item.get('eventId') or item.get('id') or '—')[:48]} · "
-                    f"HTTP: {item.get('status') or item.get('statusCode') or '—'} · "
-                    f"Código: {str(item.get('errorCode') or item.get('code') or item.get('error') or '—')[:90]} · "
-                    f"Fecha: {str(item.get('createdAt') or item.get('timestamp') or '—')[:48]}"
+                    f"Evento: {str(item.get('eventId') or '—')[:48]} · "
+                    f"Tipo: {str(item.get('type') or '—')[:35]} · "
+                    f"HTTP: {item.get('status') or '—'} · "
+                    f"Motivo: {safe_display_name(item.get('reason'), fallback='sin detalle', max_length=100)} · "
+                    f"Intentos: {item.get('attempts', '—')} · "
+                    f"Fecha: {str(item.get('time') or '—')[:48]}"
                 )
             if not failures:
                 lines.append("Anarchy no devolvió fallos recientes.")
@@ -4912,8 +4935,13 @@ class StellaBot:
                     continue
                 thread = str(item.get("threadId") or item.get("id") or "—")
                 title = safe_display_name(item.get("title") or item.get("name"), fallback="Sala activa", max_length=70)
-                media = "vídeo" if item.get("videoEnabled") or item.get("hasVideo") else "voz"
-                lines.append(f"• {title} · {media} · ID: {thread[:80]}")
+                channel_type = str(item.get("channelType") or "voice").casefold()
+                media = "vídeo" if channel_type == "video" else "voz"
+                participant_count = item.get("participantCount", "—")
+                joined = " · Stella ya está dentro" if item.get("joined") is True else ""
+                lines.append(
+                    f"• {title} · {media} · {participant_count} participante(s){joined} · ID: {thread[:80]}"
+                )
             if not rooms:
                 lines.append("No hay salas de voz/vídeo activas disponibles.")
             lines.append(f"Para conectar a la sala de este chat: {prefix}join.")
