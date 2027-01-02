@@ -58,13 +58,23 @@ def _metadata_text(metadata: Any) -> str:
     return " ".join(plain.split())[:300]
 
 
+def _metadata_url(metadata: Any) -> str:
+    if isinstance(metadata, dict):
+        metadata = metadata.get("value", "")
+    if not isinstance(metadata, str):
+        return ""
+    match = re.search(r"""href\\s*=\\s*["']([^"']+)["']""", metadata, re.IGNORECASE)
+    candidate = html.unescape(match.group(1) if match else metadata.strip())
+    return candidate if candidate.startswith("https://") else ""
+
+
 def _license_metadata(extmetadata: Any) -> tuple[str, str] | None:
     if not isinstance(extmetadata, dict):
         return None
     short_name = _metadata_text(extmetadata.get("LicenseShortName"))
     if not _LICENSE_RE.fullmatch(short_name):
         return None
-    license_url = _metadata_text(extmetadata.get("LicenseUrl"))
+    license_url = _metadata_url(extmetadata.get("LicenseUrl"))
     if license_url:
         parsed = urlsplit(license_url)
         if parsed.scheme != "https" or parsed.hostname not in {
