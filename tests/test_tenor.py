@@ -186,3 +186,5 @@ def test_register_share_uses_the_same_client_key_and_gif_id(monkeypatch):
     assert params["id"] == "gif-123"
     assert params["q"] == "perro feliz"
     assert params["client_key"] == "stella_anarchy"
+    assert params["locale"] == "es_CL"
+    assert params["country"] == "CL"
