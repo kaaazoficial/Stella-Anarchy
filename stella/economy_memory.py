@@ -84,6 +84,14 @@ class QdrantEconomyMemory:
 
     @property
     def diagnostics(self) -> dict[str, Any]:
+        endpoint_scheme = endpoint_host = ""
+        if self.url:
+            try:
+                endpoint = urlsplit(self.url)
+                endpoint_scheme = endpoint.scheme
+                endpoint_host = endpoint.hostname or ""
+            except ValueError:
+                pass
         return {
             "configured": self.configured,
             "ready": self.ready,
@@ -93,8 +101,8 @@ class QdrantEconomyMemory:
             "embedding_model": self.embedding_model,
             "embedding_dimensions": self.embedding_dimensions,
             "restore_mode": self.last_restore_mode,
-            "endpoint_scheme": urlsplit(self.url).scheme if self.url else "",
-            "endpoint_host": urlsplit(self.url).hostname if self.url else "",
+            "endpoint_scheme": endpoint_scheme,
+            "endpoint_host": endpoint_host,
             "last_error": self.last_error[:160],
         }
 
