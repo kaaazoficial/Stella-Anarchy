@@ -237,6 +237,19 @@ def test_public_profile_and_community_dm_routes():
     asyncio.run(scenario())
 
 
+def test_thumbnail_alone_does_not_satisfy_anarchy_embed_requirements():
+    async def scenario():
+        client = FakeClient({"kind": "developer"})
+        api = AnarchyCommunityAPI(client)
+        result = await api.send_embed(
+            "48213", {"thumbnailUrl": "https://example.com/thumbnail.webp"}
+        )
+        assert result["error_code"] == "invalid_embed"
+        assert client.calls == []
+
+    asyncio.run(scenario())
+
+
 def test_current_embed_fields_and_styled_buttons_are_preserved():
     async def scenario():
         client = FakeClient({"kind": "developer"})
