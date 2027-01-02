@@ -250,7 +250,7 @@ class AnarchyCommunityAPI:
         }:
             return False
         if not any(embed.get(key) for key in (
-            "title", "description", "fields", "image", "imageUrl", "thumbnailUrl"
+            "title", "description", "fields", "image", "imageUrl"
         )):
             return False
         if len(str(embed.get("title") or "")) > 256 or len(str(embed.get("description") or "")) > 2000:
