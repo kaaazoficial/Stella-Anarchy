@@ -120,7 +120,7 @@ def test_image_search_downloads_and_validates_a_commons_thumbnail(monkeypatch):
     assert result["artist"] == "Test Artist"
     assert "CC BY 4.0" in result["attribution"]
     assert "commons.wikimedia.org/wiki/File:Test.png" in result["source_url"]
-    assert client.search_params[0]["iiurlwidth"] == 500
+    assert client.search_params[0]["iiurlwidth"] == 320
     assert client.search_params[0]["gsrsearch"] == "gatos"
     assert client.downloads == [("GET", thumb_url, {"Accept": "image/png, application/octet-stream"})]
 
