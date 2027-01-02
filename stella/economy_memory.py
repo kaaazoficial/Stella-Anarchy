@@ -74,7 +74,10 @@ class QdrantEconomyMemory:
         if not self.configured:
             return "Qdrant de economía sin configurar"
         if not self.ready:
-            return "Qdrant de economía pendiente de restauración"
+            detail = f" ({self.last_error})" if self.last_error else ""
+            return f"Qdrant de economía pendiente de restauración{detail}"
+        if self.last_error:
+            return f"Qdrant conectado previamente; sincronización en reintento ({self.last_error})"
         semantic = (
             "Gemini Embedding indexado"
             if self.gemini_key and self.semantic_ready
