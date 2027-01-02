@@ -205,12 +205,12 @@ def _lookup_a_records_over_doh(hostname: str) -> tuple[list[str], str]:
     """
     query = urlencode({"name": hostname, "type": "A"})
     resolvers = (
-        ("1.1.1.1", "cloudflare-dns.com"),
-        ("8.8.8.8", "dns.google"),
+        ("1.1.1.1", "cloudflare-dns.com", "/dns-query"),
+        ("8.8.8.8", "dns.google", "/resolve"),
     )
     failures: list[str] = []
 
-    for resolver_ip, resolver_host in resolvers:
+    for resolver_ip, resolver_host, resolver_path in resolvers:
         class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             def connect(self) -> None:
                 raw_socket = socket.create_connection((resolver_ip, self.port), self.timeout)
@@ -224,7 +224,7 @@ def _lookup_a_records_over_doh(hostname: str) -> tuple[list[str], str]:
         try:
             connection.request(
                 "GET",
-                f"/dns-query?{query}",
+                f"{resolver_path}?{query}",
                 headers={"Accept": "application/dns-json"},
             )
             response = connection.getresponse()
