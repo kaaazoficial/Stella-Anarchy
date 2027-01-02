@@ -591,16 +591,17 @@ class AnarchyCommunityAPI:
         )
 
     async def live_rooms(self) -> dict[str, Any]:
-        return await self._community("GET", "/live-rooms")
+        """List live rooms; the current API reference allows both bot kinds."""
+        return await self.client.request("GET", "/live-rooms")
 
     async def join_live_room(self, thread_id: str) -> dict[str, Any]:
         room = str(thread_id or "").strip()
         if not room:
             return self._invalid("invalid_thread_id")
-        return await self._community("POST", f"/live-rooms/{quote(room, safe='')}/join")
+        return await self.client.request("POST", f"/live-rooms/{quote(room, safe='')}/join")
 
     async def leave_live_room(self, thread_id: str) -> dict[str, Any]:
         room = str(thread_id or "").strip()
         if not room:
             return self._invalid("invalid_thread_id")
-        return await self._community("POST", f"/live-rooms/{quote(room, safe='')}/leave")
+        return await self.client.request("POST", f"/live-rooms/{quote(room, safe='')}/leave")
