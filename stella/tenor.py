@@ -266,6 +266,8 @@ async def register_tenor_share(tenor_id: str, query: str) -> bool:
         "client_key": os.getenv("TENOR_CLIENT_KEY", TENOR_CLIENT_KEY).strip() or TENOR_CLIENT_KEY,
         "id": safe_id,
         "q": search_query,
+        "locale": os.getenv("TENOR_LOCALE", TENOR_LOCALE).strip() or TENOR_LOCALE,
+        "country": os.getenv("TENOR_COUNTRY", TENOR_COUNTRY).strip() or TENOR_COUNTRY,
     }
     try:
         async with httpx.AsyncClient(
