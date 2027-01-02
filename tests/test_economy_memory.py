@@ -80,6 +80,7 @@ def test_qdrant_economy_bootstraps_and_restores_exact_unbounded_balances(tmp_pat
     ) == ("ok", updated_balance)
     work_status, _, work_paid, _, _ = source.claim_work_reward("member-1", 350, 60, 50_000)
     assert (work_status, work_paid) == ("ok", 350)
+    assert memory.sync_outbox(source) > 0
     assert any(
         point["payload"].get("kind") == "transaction"
         and point["payload"].get("operation_id") == "grant-live-1"
