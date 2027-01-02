@@ -13,13 +13,12 @@ def _bot(monkeypatch, media, *, result=True):
     sent_text = []
     replies = []
 
-    async def fetch_image(query, *, kind):
-        assert query == "gatos"
-        assert kind == "image"
-        return media
-
-    async def fetch_gif(query):
-        assert query == "gifs de baile"
+    async def fetch_media(query, *, kind):
+        if kind == "image":
+            assert query == "gatos"
+        else:
+            assert query == "gifs de baile"
+            assert kind == "gif"
         return media
 
 
@@ -34,17 +33,8 @@ def _bot(monkeypatch, media, *, result=True):
     async def reply(room, content, message):
         replies.append((room, content, message))
 
-    monkeypatch.setattr("stella.bot.fetch_open_media", fetch_image)
-    monkeypatch.setattr("stella.bot.fetch_tenor_gif", fetch_gif)
-    monkeypatch.setattr("stella.bot.tenor_is_configured", lambda: True)
+    monkeypatch.setattr("stella.bot.fetch_open_media", fetch_media)
     bot = object.__new__(StellaBot)
-    bot._tenor_shares = []
-
-    async def register_share(tenor_id, query):
-        bot._tenor_shares.append((tenor_id, query))
-        return True
-
-    monkeypatch.setattr("stella.bot.register_tenor_share", register_share)
     bot.anarchy_api = SimpleNamespace(send_image=send_image)
     bot.platform = SimpleNamespace(send_message=send_text)
     bot._media_upload_lock = asyncio.Lock()
@@ -81,10 +71,8 @@ def test_gif_command_uploads_as_animated_media_without_link_fallback(monkeypatch
     media = {
         "bytes": b"GIF89a-animation",
         "content_type": "image/gif",
-        "provider": "Tenor",
-        "tenor_id": "gif-90211",
-        "query": "gifs de baile",
-        "attribution": "Via Tenor · https://tenor.com/view/dance-gif-90211",
+        "provider": "Wikimedia Commons",
+        "attribution": "Autor: Test Artist · Licencia: CC BY-SA 4.0 · Fuente: https://commons.wikimedia.org/wiki/File:Dance.gif",
     }
     bot, images, texts, replies = _bot(monkeypatch, media)
 
@@ -97,9 +85,8 @@ def test_gif_command_uploads_as_animated_media_without_link_fallback(monkeypatch
     assert images[0][2] == "image/gif"
     assert images[0][1].startswith(b"GIF89a")
     assert len(texts) == 1
-    assert "Via Tenor" in texts[0][1]
-    assert "tenor.com/view/dance-gif-90211" in texts[0][1]
-    assert bot._tenor_shares == [("gif-90211", "gifs de baile")]
+    assert "CC BY-SA 4.0" in texts[0][1]
+    assert "commons.wikimedia.org/wiki/File:Dance.gif" in texts[0][1]
     assert replies == []
 
 
@@ -168,29 +155,22 @@ def test_native_media_sender_enforces_anarchy_hourly_upload_limit():
     assert calls == []
 
 
-def test_gif_command_explains_existing_tenor_key_requirement(monkeypatch):
-    uploads = []
-    replies = []
-
-    async def fetch_gif(_query):
-        raise AssertionError("Tenor search must not run without an API key")
-
-    async def reply(room, content, message):
-        replies.append((room, content, message))
-
-    monkeypatch.setattr("stella.bot.tenor_is_configured", lambda: False)
-    monkeypatch.setattr("stella.bot.fetch_tenor_gif", fetch_gif)
-    bot = object.__new__(StellaBot)
-    bot._reply = reply
-    bot.anarchy_api = SimpleNamespace(
-        send_image=lambda *args, **kwargs: uploads.append((args, kwargs))
-    )
+def test_gif_command_needs_no_external_api_key(monkeypatch):
+    media = {
+        "bytes": b"GIF89a-animation",
+        "content_type": "image/gif",
+        "attribution": "Licencia: CC0 1.0 · Fuente: https://commons.wikimedia.org/wiki/File:Dog.gif",
+    }
+    monkeypatch.delenv("TENOR_API_KEY", raising=False)
+    bot, images, texts, replies = _bot(monkeypatch, media)
 
     asyncio.run(bot._gif_search(
-        "room-3", "member", "Miembro", "perro", {"messageId": "90214"}
+        "room-3", "member", "Miembro", "gifs de baile",
+        {"messageId": "90214", "_stella_event_id": "event-3"},
     ))
 
-    assert uploads == []
-    assert len(replies) == 1
-    assert "TENOR_API_KEY" in replies[0][1]
-    assert "clave existente" in replies[0][1]
+    assert len(images) == 1
+    assert images[0][2] == "image/gif"
+    assert images[0][1].startswith(b"GIF89a")
+    assert len(texts) == 1
+    assert replies == []
