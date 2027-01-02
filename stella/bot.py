@@ -2619,7 +2619,7 @@ class StellaBot:
             )
         )
         prefixed_named_call = re.search(
-            r"(?<!\w)@?(?:stella|stell|stela)(?!\w)\s*([-!/ ]\s*.+)$",
+            r"(?<!\w)@?(?:stella|stell|stela)(?!\w)\s*([-!/]\s*.+)$",
             content,
             flags=re.IGNORECASE,
         )
