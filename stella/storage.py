@@ -5,6 +5,7 @@ import json
 import sys
 import time
 import unicodedata
+import re
 import uuid
 from datetime import date
 from pathlib import Path
