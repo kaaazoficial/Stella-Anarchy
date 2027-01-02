@@ -1,7 +1,8 @@
-"""Small, allowlisted SFW GIF lookup for Stella's social interactions.
+"""Allowlisted SFW GIF lookup and native Anarchy media upload support.
 
-NEKOSBEST serves the GIF itself from its own domain. Stella only places that
-HTTPS URL in Anarchy's embed; it does not download, cache, or re-host media.
+NEKOSBEST supplies the animation. Stella downloads only verified GIF bytes
+from its allowlisted host, enforces Anarchy's 512 KiB limit, and hands those
+bytes to Anarchy's /media endpoint. The chat never hotlinks the provider URL.
 """
 from __future__ import annotations
 
@@ -13,6 +14,8 @@ import httpx
 API_BASE = "https://nekos.best/api/v2"
 USER_AGENT = "Stella-Anarchy (https://github.com/kaaazoficial/Stella-Anarchy)"
 TIMEOUT_SECONDS = 5.0
+MAX_GIF_BYTES = 512 * 1024
+_ALLOWED_DOWNLOAD_TYPES = frozenset({"image/gif", "application/octet-stream"})
 
 # Explicit action-to-category mapping. Unsupported actions remain text-only;
 # they are never mapped to an unrelated or suggestive animation.
@@ -111,8 +114,42 @@ def _valid_media_url(value: Any) -> str | None:
     return value
 
 
-async def fetch_action_gif(action: str) -> dict[str, str] | None:
-    """Fetch one metadata record for an allowlisted action, never the GIF bytes."""
+async def _download_gif(client: Any, media_url: str) -> bytes | None:
+    """Download a GIF without redirects and stop as soon as it exceeds 512 KiB."""
+    try:
+        async with client.stream(
+            "GET", media_url, headers={"Accept": "image/gif, application/octet-stream"}
+        ) as response:
+            response.raise_for_status()
+            content_type = str(response.headers.get("content-type") or "")
+            content_type = content_type.split(";", 1)[0].strip().casefold()
+            if content_type not in _ALLOWED_DOWNLOAD_TYPES:
+                return None
+            try:
+                content_length = int(response.headers.get("content-length") or 0)
+            except (TypeError, ValueError):
+                content_length = 0
+            if content_length > MAX_GIF_BYTES:
+                return None
+
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > MAX_GIF_BYTES:
+                    return None
+                chunks.append(chunk)
+
+        payload = b"".join(chunks)
+        if not payload.startswith((b"GIF87a", b"GIF89a")):
+            return None
+        return payload
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError):
+        return None
+
+
+async def fetch_action_gif(action: str) -> dict[str, Any] | None:
+    """Fetch one allowlisted animated GIF as verified bytes, not an external URL."""
     category = gif_category_for_action(action)
     if not category:
         return None
@@ -125,21 +162,27 @@ async def fetch_action_gif(action: str) -> dict[str, str] | None:
             response = await client.get(f"{API_BASE}/{category}")
             response.raise_for_status()
             payload = response.json()
-    except (httpx.HTTPError, ValueError, TypeError):
+
+            results = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+                return None
+            item = results[0]
+            media_url = _valid_media_url(item.get("url"))
+            if not media_url:
+                return None
+
+            gif_bytes = await _download_gif(client, media_url)
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError):
         return None
 
-    results = payload.get("results") if isinstance(payload, dict) else None
-    if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+    if not gif_bytes:
         return None
-    item = results[0]
-    media_url = _valid_media_url(item.get("url"))
-    if not media_url:
-        return None
-    anime_name = item.get("anime_name")
     return {
         "url": media_url,
+        "bytes": gif_bytes,
+        "content_type": "image/gif",
         "category": category,
-        "anime_name": str(anime_name or "").strip()[:100],
+        "anime_name": str(item.get("anime_name") or "").strip()[:100],
         "provider": "NEKOSBEST",
         "provider_url": "https://nekos.best/",
     }
