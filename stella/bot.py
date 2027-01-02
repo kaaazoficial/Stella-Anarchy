@@ -4480,15 +4480,21 @@ class StellaBot:
         scheme = str(diagnostics.get("endpoint_scheme") or "")
         collection = str(diagnostics.get("collection") or "no configurada")
         ready = bool(diagnostics.get("ready"))
-        last_error = str(diagnostics.get("last_error") or "ninguno")
+        last_error = str(diagnostics.get("last_error") or "")
+        if not ready:
+            connection_state = "pendiente / sin conexión"
+        elif last_error:
+            connection_state = f"reintentando sincronización ({last_error})"
+        else:
+            connection_state = "activo"
         lines = [
             "🔧 SINCRONIZACIÓN DE ECONOMÍA",
-            f"Qdrant: {'conectado' if ready else 'pendiente / sin conexión'}",
+            f"Qdrant: {connection_state}",
             f"Endpoint: {scheme}://{host}" if scheme else f"Host: {host}",
             f"Colección: {collection}",
             f"Registros pendientes: {outbox['pending']}",
             f"Máximo de reintentos: {outbox['max_attempts']}",
-            f"Último error: {last_error}",
+            f"Último error: {last_error or 'ninguno'}",
         ]
         await self._reply(room_id, "\n".join(lines), message)
 
