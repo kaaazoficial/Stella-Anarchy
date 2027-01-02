@@ -63,7 +63,7 @@ def _metadata_url(metadata: Any) -> str:
         metadata = metadata.get("value", "")
     if not isinstance(metadata, str):
         return ""
-    match = re.search(r"""href\\s*=\\s*["']([^"']+)["']""", metadata, re.IGNORECASE)
+    match = re.search(r"""href\s*=\s*["']([^"']+)["']""", metadata, re.IGNORECASE)
     candidate = html.unescape(match.group(1) if match else metadata.strip())
     return candidate if candidate.startswith("https://") else ""
 
