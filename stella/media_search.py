@@ -8,6 +8,7 @@ fallback, rather than requiring a literal "animated GIF" phrase in the title.
 from __future__ import annotations
 
 import html
+import logging
 import re
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -19,6 +20,7 @@ from stella.images import validate_avatar_image_bytes
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 COMMONS_PAGE_BASE = "https://commons.wikimedia.org/wiki/"
 USER_AGENT = "Stella-Anarchy/1.0 (https://github.com/kaaazoficial/Stella-Anarchy)"
+log = logging.getLogger("stella.media_search")
 TIMEOUT_SECONDS = 9.0
 MAX_MEDIA_BYTES = 512 * 1024
 # Source GIFs may be larger than Anarchy's upload cap: Stella converts them
@@ -466,7 +468,8 @@ async def _fetch_openverse_image(client: Any, query: str) -> dict[str, Any] | No
                 "provider": "Openverse",
                 "query": search_query,
             }
-    except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError):
+    except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError) as exc:
+        log.warning("Openverse image search failed (%s).", type(exc).__name__)
         return None
     return None
 
@@ -492,7 +495,7 @@ async def fetch_open_media(query: str, kind: str = "image") -> dict[str, Any] | 
         "iiprop": "url|size|mime|extmetadata",
     }
     if normalized_kind == "image":
-        params_base["iiurlwidth"] = 500
+        params_base["iiurlwidth"] = 320
 
     try:
         async with httpx.AsyncClient(
@@ -509,7 +512,8 @@ async def fetch_open_media(query: str, kind: str = "image") -> dict[str, Any] | 
                     response = await client.get(COMMONS_API, params=params)
                     response.raise_for_status()
                     pages = _pages_from_payload(response.json())
-                except (httpx.HTTPError, ValueError, TypeError):
+                except (httpx.HTTPError, ValueError, TypeError) as exc:
+                    log.warning("Wikimedia %s search failed (%s).", normalized_kind, type(exc).__name__)
                     # A transient failure for one language/query should not
                     # prevent trying the next safe search variant.
                     continue
