@@ -10,6 +10,42 @@ from stella.reaction_media import (
 )
 
 
+def _animated_gif() -> bytes:
+    from io import BytesIO
+    from PIL import Image
+
+    frames = [
+        Image.new("RGBA", (24, 24), (255, 0, 0, 255)),
+        Image.new("RGBA", (24, 24), (0, 0, 255, 255)),
+    ]
+    output = BytesIO()
+    frames[0].save(
+        output, format="GIF", save_all=True, append_images=frames[1:],
+        duration=[100, 120], loop=0,
+    )
+    for frame in frames:
+        frame.close()
+    return output.getvalue()
+
+
+def _animated_webp() -> bytes:
+    from io import BytesIO
+    from PIL import Image
+
+    frames = [
+        Image.new("RGBA", (24, 24), (255, 0, 0, 255)),
+        Image.new("RGBA", (24, 24), (0, 0, 255, 255)),
+    ]
+    output = BytesIO()
+    frames[0].save(
+        output, format="WEBP", save_all=True, append_images=frames[1:],
+        duration=[100, 120], loop=0, quality=75,
+    )
+    for frame in frames:
+        frame.close()
+    return output.getvalue()
+
+
 def test_social_actions_map_to_searchable_categories():
     assert gif_category_for_action("abrazo") == "hug"
     assert gif_category_for_action("acariciar") == "petting"
@@ -30,7 +66,7 @@ def test_social_actions_map_to_searchable_categories():
 def test_action_gif_uses_the_shared_commons_search(monkeypatch):
     calls = []
     expected = {
-        "bytes": b"GIF89a-animated",
+        "bytes": _animated_gif(),
         "content_type": "image/gif",
         "provider": "Wikimedia Commons",
         "attribution": "Autor: Artist · Licencia: CC BY-SA 4.0",
@@ -49,7 +85,10 @@ def test_action_gif_uses_the_shared_commons_search(monkeypatch):
     result = asyncio.run(fetch_action_gif("abrazo"))
 
     assert calls == [("hug", "gif")]
-    assert result["bytes"] == expected["bytes"]
+    assert result["bytes"].startswith(b"RIFF")
+    assert result["bytes"][8:12] == b"WEBP"
+    assert result["content_type"] == "image/webp"
+    assert result["kind"] == "webp"
     assert result["category"] == "hug"
 
 
@@ -62,8 +101,8 @@ def test_social_action_uploads_native_gif_then_sends_licensing_attribution(monke
     async def fake_fetch(action):
         assert action == "abrazo"
         return {
-            "bytes": b"GIF89a" + b"fake-animation",
-            "content_type": "image/gif",
+            "bytes": _animated_webp(),
+            "content_type": "image/webp",
             "attribution": (
                 "Autor: Artist One · Licencia: CC BY-SA 4.0 · "
                 "Fuente: https://commons.wikimedia.org/wiki/File:Hug.gif · "
@@ -92,8 +131,9 @@ def test_social_action_uploads_native_gif_then_sends_licensing_attribution(monke
     assert len(captured_images) == 1
     room_id, image_bytes, content_type, image_kwargs = captured_images[0]
     assert room_id == "room-1"
-    assert image_bytes.startswith(b"GIF89a")
-    assert content_type == "image/gif"
+    assert image_bytes.startswith(b"RIFF")
+    assert image_bytes[8:12] == b"WEBP"
+    assert content_type == "image/webp"
     assert image_kwargs["reply_id"] == "90210"
     assert image_kwargs["idempotency_key"].startswith("social-")
 
@@ -114,7 +154,7 @@ def test_social_action_falls_back_to_text_when_native_upload_fails(monkeypatch):
     sent = []
 
     async def fake_fetch(_action):
-        return {"bytes": b"GIF89a" + b"fake-animation", "content_type": "image/gif"}
+        return {"bytes": _animated_webp(), "content_type": "image/webp"}
 
     async def failed_send_image(*_args, **_kwargs):
         return False
@@ -179,7 +219,7 @@ def test_action_gif_falls_back_to_commons_when_gifukai_has_no_eligible_file(monk
 
     async def commons(query, *, kind):
         calls.append(("commons", query, kind))
-        return {"bytes": b"GIF89a-licensed", "content_type": "image/gif", "provider": "Wikimedia Commons"}
+        return {"bytes": _animated_gif(), "content_type": "image/gif", "provider": "Wikimedia Commons"}
 
     monkeypatch.setattr(reaction_media, "_fetch_gifukai_action_gif", no_gifukai)
     monkeypatch.setattr(reaction_media, "fetch_open_media", commons)
