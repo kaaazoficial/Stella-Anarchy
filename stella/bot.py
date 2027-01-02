@@ -28,6 +28,7 @@ from stella.language import split_arguments
 from stella.moderation import inspect_links, sanitize_reason
 from stella.platform import AnarchyClient
 from stella.anarchy_api import AnarchyCommunityAPI
+from stella.reaction_media import fetch_action_gif
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
 from stella.storage import Store
@@ -1388,6 +1389,28 @@ class StellaBot:
         privileged.update(_uid_set(getattr(self.settings, "additional_admin_uids", "")))
         privileged.update(_uid_set(getattr(self.settings, "sinner_uid", "")))
         return bool(uid) and uid in privileged
+
+    def _is_community_staff(self, uid: str, message: dict[str, Any]) -> bool:
+        """Trust only the signed event author's documented community role."""
+        if self._is_admin(uid):
+            return True
+        account_uid = str(uid or "").strip()
+        if not account_uid or not isinstance(message, dict):
+            return False
+        for key in ("author", "sender", "user", "member"):
+            author = message.get(key)
+            if not isinstance(author, dict):
+                continue
+            author_uid = str(
+                author.get("uid") or author.get("userId") or author.get("user_id") or ""
+            ).strip()
+            try:
+                role = int(author.get("role"))
+            except (TypeError, ValueError, OverflowError):
+                role = 0
+            if author_uid == account_uid and role in {100, 101, 102}:
+                return True
+        return False
 
     def _is_owner(self, uid: str) -> bool:
         """Only SINNER_UID can change Stella's global speaking state."""
@@ -3195,6 +3218,7 @@ class StellaBot:
             "bajarvolumenlectura": self._tts_volume_down, "silenciolectura": self._tts_mute,
             "salas": self._rooms,
             "interaccion": self._interaction_help,
+            "anarchy": self._anarchy_tools, "anarchyapi": self._anarchy_tools,
             "roast": self._roast, "ship": self._ship,
             "trivia": self._trivia, "responder": self._trivia_answer,
             "adivina": self._guess, "intento": self._guess_attempt,
@@ -3219,6 +3243,7 @@ class StellaBot:
             "pagar", "transferir", "regalo", "regalarpuntos", "darpuntos",
             "quitarbanco", "quitarpuntos", "apostar", "advertir",
             "mencionar", "mention", "perfil", "warnings", "advertencias",
+            "anarchy", "anarchyapi",
         }
         message["_stella_sender_uid"] = str(uid or "").strip()
         message["_stella_room_id"] = str(room_id or "").strip()
@@ -4765,6 +4790,345 @@ class StellaBot:
             room_id, f"🎁 {name} envió un regalo a {target[1]} (20 puntos). Saldo: {balance}.", message
         )
 
+    async def _anarchy_tools(self, room_id, uid, name, args, message):
+        """Explicit command surface for the documented Anarchy Community API."""
+        parts = str(args or "").strip().split(maxsplit=1)
+        action = parts[0].casefold().replace("_", "-") if parts else "ayuda"
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        prefix = getattr(getattr(self, "settings", None), "command_prefix", "!") or "!"
+        api = getattr(self, "anarchy_api", None)
+        community_api = getattr(self, "community_api", None)
+
+        if action in {"", "ayuda", "help"}:
+            await self._reply(
+                room_id,
+                "✦ ANARCHY API · COMANDOS ✦\n"
+                f"{prefix}anarchy perfil [@usuario] · Perfil público oficial.\n"
+                f"{prefix}anarchy muro [@usuario] · Muro comunitario.\n"
+                f"{prefix}anarchy dm @usuario | mensaje · DM iniciado por Stella (staff).\n"
+                f"{prefix}anarchy muro-comentar @usuario | texto · (staff).\n"
+                f"{prefix}anarchy muro-responder @usuario ID | texto · (staff).\n"
+                f"{prefix}anarchy muro-borrar ID · Borra un comentario propio de Stella (staff).\n"
+                f"{prefix}anarchy moderacion @usuario · Estado de moderación (staff).\n"
+                f"{prefix}anarchy advertir|silenciar|desilenciar|expulsar|banear|desbanear @usuario ...\n"
+                f"{prefix}anarchy eliminar-mensaje ID | motivo · {prefix}anarchy eliminar-comentario ID | motivo\n"
+                f"{prefix}anarchy wallet|walletlog|recipient @usuario · Billetera (staff).\n"
+                f"{prefix}anarchy grant @usuario cantidad | motivo · {prefix}anarchy gift @usuario ... (staff).\n"
+                "Las sanciones y operaciones económicas requieren permisos de Anarchy y una invocación explícita del staff.",
+                message,
+            )
+            return
+
+        if action in {"perfil", "profile"}:
+            target = self._mentioned_user({**message, "content": rest})
+            target_uid, target_name = target if target else (uid, name)
+            result = await api.user_profile(target_uid) if api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude consultar el perfil público de Anarchy."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            profile = data.get("user") if isinstance(data.get("user"), dict) else data
+            title_items = profile.get("titles") if isinstance(profile.get("titles"), list) else []
+            titles = ", ".join(
+                safe_display_name(item.get("title"), fallback="", max_length=40)
+                for item in title_items[:4] if isinstance(item, dict) and item.get("title")
+            )
+            role_value = profile.get("role")
+            role_label = {100: "Líder", 101: "Curador/a", 102: "Agente"}.get(role_value, "Miembro")
+            lines = [
+                f"👤 PERFIL DE ANARCHY · {safe_display_name(profile.get('nickname') or target_name)}",
+                f"UID: {str(profile.get('uid') or target_uid)[:80]}",
+                f"Comunidad: {'Sí' if profile.get('isMember') else 'No / no informado'}",
+                f"Rol: {role_label}",
+                f"Nivel: {profile.get('level', '—')} · Reputación: {profile.get('reputation', '—')}",
+                f"Títulos: {titles or 'Ninguno'}",
+                f"Seguidores: {profile.get('followersCount', '—')} · Publicaciones: {profile.get('postsCount', '—')}",
+                f"Biografía: {safe_display_name(profile.get('content'), fallback='Sin biografía', max_length=350)}",
+            ]
+            await self._reply(room_id, "\n".join(lines), message)
+            return
+
+        if action in {"muro", "wall"}:
+            target = self._mentioned_user({**message, "content": rest})
+            target_uid, target_name = target if target else (uid, name)
+            result = await community_api.wall(target_uid, limit=10) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude consultar el muro comunitario."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            comments = data.get("commentList") if isinstance(data.get("commentList"), list) else []
+            lines = [f"✦ MURO DE ANARCHY · {safe_display_name(target_name)}"]
+            for item in comments[:10]:
+                if not isinstance(item, dict):
+                    continue
+                author = item.get("author") if isinstance(item.get("author"), dict) else {}
+                author_name = safe_display_name(author.get("nickname"), fallback="Usuario")
+                text_value = safe_display_name(item.get("content"), fallback="[Sin texto]", max_length=260)
+                lines.append(f"#{str(item.get('commentId') or '')[:48]} · {author_name}: {text_value}")
+            if not comments:
+                lines.append("Todavía no hay comentarios visibles.")
+            if data.get("nextCursor"):
+                lines.append("Hay más comentarios disponibles; la consulta actual muestra los 10 más recientes.")
+            await self._reply(room_id, "\n".join(lines)[:1800], message)
+            return
+
+        if action in {"dm", "privado", "mensaje-privado"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede iniciar un mensaje privado desde Stella.", message)
+                return
+            before, separator, text_body = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            if not target or not separator or not text_body.strip():
+                await self._reply(room_id, f"Uso: {prefix}anarchy dm @usuario | mensaje. Anarchy seguirá respetando bloqueos, privacidad y controles parentales.", message)
+                return
+            result = await community_api.start_direct_chat(target[0], content=text_body.strip()) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                error = str(result.get("error_code") or "") if isinstance(result, dict) else ""
+                await self._reply(room_id, self._anarchy_api_error(error, "No pude iniciar el mensaje privado."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            thread = str(data.get("threadId") or (data.get("thread") or {}).get("threadId") if isinstance(data.get("thread"), dict) else data.get("threadId") or "")
+            await self._reply(room_id, "Conversación privada abierta con " + safe_display_name(target[1]) + (f". Sala: {thread}" if thread else "") + ".", message)
+            return
+
+        if action in {"muro-comentar", "wall-comment", "comentar-muro"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede publicar comentarios de Stella en muros.", message)
+                return
+            before, separator, text_body = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            if not target or not separator or not text_body.strip():
+                await self._reply(room_id, f"Uso: {prefix}anarchy muro-comentar @usuario | texto.", message)
+                return
+            result = await community_api.comment_wall(target[0], text_body.strip()) if community_api is not None else None
+            await self._reply(room_id, "Comentario publicado en el muro de " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude publicar en ese muro."), message)
+            return
+
+        if action in {"muro-responder", "wall-reply"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede publicar respuestas de Stella en muros.", message)
+                return
+            before, separator, text_body = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            comment_match = re.search(r"([A-Za-z0-9_-]{6,128})\s*$", before)
+            if not target or not separator or not text_body.strip() or not comment_match:
+                await self._reply(room_id, f"Uso: {prefix}anarchy muro-responder @usuario ID_COMENTARIO | texto.", message)
+                return
+            result = await community_api.comment_wall(target[0], text_body.strip(), reply_to=comment_match.group(1)) if community_api is not None else None
+            await self._reply(room_id, "Respuesta publicada en el muro de " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude responder a ese comentario."), message)
+            return
+
+        if action in {"muro-borrar", "wall-delete-own"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede borrar comentarios de Stella.", message)
+                return
+            comment_id = rest.strip()
+            result = await community_api.delete_own_wall_comment(comment_id) if community_api is not None else None
+            await self._reply(room_id, "Comentario propio eliminado." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude eliminar ese comentario propio."), message)
+            return
+
+        if action in {"wallet", "billetera"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar la billetera comunitaria.", message)
+                return
+            result = await community_api.wallet() if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar la billetera comunitaria."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            wallet = data.get("wallet") if isinstance(data.get("wallet"), dict) else data
+            limits = wallet.get("limits") if isinstance(wallet.get("limits"), dict) else {}
+            me = wallet.get("me") if isinstance(wallet.get("me"), dict) else {}
+            await self._reply(room_id,
+                "💰 BILLETERA COMUNITARIA\n"
+                f"Saldo: {wallet.get('balance', '—')} · Tope: {wallet.get('cap', '—')}\n"
+                f"Disponible hoy: {me.get('remainingToday', '—')} · Semana: {me.get('remainingWeek', '—')}\n"
+                f"Límite mensual por destinatario: {limits.get('recipientMonthly', '—')}\n"
+                f"Permisos: grants={'sí' if me.get('canGrant') else 'no'} · regalos={'sí' if me.get('canGift') else 'no'}",
+                message)
+            return
+
+        if action in {"walletlog", "registro-billetera"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar el registro de la billetera.", message)
+                return
+            try:
+                limit = int(rest or "10")
+            except ValueError:
+                limit = 0
+            if not 1 <= limit <= 50:
+                await self._reply(room_id, f"Uso: {prefix}anarchy walletlog [1-50].", message)
+                return
+            result = await community_api.wallet_log(limit=limit) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude leer el registro de la billetera."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            grants = data.get("grants") if isinstance(data.get("grants"), list) else []
+            lines = ["📒 REGISTRO DE BILLETERA · ÚLTIMOS MOVIMIENTOS"]
+            for entry in grants[:limit]:
+                if not isinstance(entry, dict):
+                    continue
+                recipient = entry.get("recipient") if isinstance(entry.get("recipient"), dict) else {}
+                lines.append(f"{safe_display_name(recipient.get('nickname'), fallback='Miembro')} · {entry.get('amount', '—')} · {safe_display_name(entry.get('reason'), fallback='Sin motivo', max_length=100)}")
+            await self._reply(room_id, "\n".join(lines) if grants else "No hay concesiones recientes en el registro.", message)
+            return
+
+        if action in {"recipient", "limite-destinatario"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar límites de destinatarios.", message)
+                return
+            target = self._mentioned_user({**message, "content": rest})
+            if not target:
+                await self._reply(room_id, f"Uso: {prefix}anarchy recipient @usuario.", message)
+                return
+            result = await community_api.wallet_recipient(target[0]) if community_api is not None else None
+            if not isinstance(result, dict) or not result.get("ok"):
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar el límite del destinatario."), message)
+                return
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            await self._reply(room_id, f"🎁 {safe_display_name(target[1])}\nRecibido este mes: {data.get('received', '—')}\nDisponible: {data.get('remaining', '—')}", message)
+            return
+
+        if action in {"grant", "otorgar"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede otorgar coins desde la billetera comunitaria.", message)
+                return
+            before, separator, reason = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            amounts = re.findall(r"(?<!\w)(\d{1,9})\s*$", before)
+            if not target or not amounts or not separator or not reason.strip():
+                await self._reply(room_id, f"Uso: {prefix}anarchy grant @usuario cantidad | motivo.", message)
+                return
+            request_seed = str(message.get("_stella_event_id") or message.get("eventId") or uuid.uuid4().hex)
+            request_id = "stella-" + re.sub(r"[^A-Za-z0-9_.:-]", "", request_seed)
+            request_id = request_id[:64]
+            result = await community_api.grant_coins(target[0], int(amounts[-1]), reason.strip()[:140], request_id) if community_api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                grant = result.get("data", {}).get("grant", {}) if isinstance(result.get("data"), dict) else {}
+                await self._reply(room_id, f"Coins otorgadas a {safe_display_name(target[1])}: {grant.get('amount', amounts[-1])}.", message)
+            else:
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no aceptó la concesión; no se confirmó ningún pago."), message)
+            return
+
+        if action in {"gift", "regalo"}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede regalar artículos desde la billetera comunitaria.", message)
+                return
+            before, separator, reason = rest.partition("|")
+            target = self._mentioned_user({**message, "content": before})
+            tokens = before.split()
+            if not target or len(tokens) < 3 or not separator:
+                await self._reply(room_id, f"Uso: {prefix}anarchy gift @usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
+                return
+            product_match = re.search(r"product:([A-Za-z0-9_-]{1,80})\s+(\d{1,9})\s*$", before, re.I)
+            item_match = re.search(r"item:([A-Za-z0-9_-]{1,80}):([A-Za-z0-9_-]{1,40})\s+(\d{1,9})\s*$", before, re.I)
+            request_seed = str(message.get("_stella_event_id") or message.get("eventId") or uuid.uuid4().hex)
+            request_id = ("gift-" + re.sub(r"[^A-Za-z0-9_.:-]", "", request_seed))[:64]
+            if product_match:
+                result = await community_api.gift(target[0], int(product_match.group(2)), request_id, product_id=product_match.group(1), reason=reason.strip()[:140]) if community_api is not None else None
+            elif item_match:
+                result = await community_api.gift(target[0], int(item_match.group(3)), request_id, object_id=item_match.group(1), object_type=item_match.group(2), reason=reason.strip()[:140]) if community_api is not None else None
+            else:
+                await self._reply(room_id, f"Uso: {prefix}anarchy gift @usuario product:ID PRECIO | motivo o item:ID:TIPO PRECIO | motivo.", message)
+                return
+            await self._reply(room_id, "Regalo procesado por Anarchy para " + safe_display_name(target[1]) + "." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no pudo completar el regalo."), message)
+            return
+
+        moderation_actions = {
+            "advertir": "warn", "warn": "warn",
+            "silenciar": "silence", "silence": "silence",
+            "desilenciar": "unsilence", "unsilence": "unsilence",
+            "expulsar": "kick", "kick": "kick",
+            "banear": "ban", "ban": "ban",
+            "desbanear": "unban", "unban": "unban",
+        }
+        if action in {"moderacion", "moderation", *moderation_actions.keys()}:
+            if not self._is_community_staff(uid, message):
+                await self._reply(room_id, "Solo el staff verificado puede consultar o ejecutar acciones de moderación.", message)
+                return
+            if action in {"moderacion", "moderation"}:
+                target = self._mentioned_user({**message, "content": rest})
+                if not target:
+                    await self._reply(room_id, f"Uso: {prefix}anarchy moderacion @usuario.", message)
+                    return
+                result = await community_api.member_moderation(target[0]) if community_api is not None else None
+                member = result.get("data", {}).get("member", {}) if isinstance(result, dict) else {}
+                if not isinstance(result, dict) or not result.get("ok"):
+                    await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "No pude consultar el estado de moderación."), message)
+                    return
+                until = str(member.get("silencedUntil") or "—")
+                await self._reply(room_id,
+                    f"⚖️ MODERACIÓN · {safe_display_name(target[1])}\n"
+                    f"Miembro: {'sí' if member.get('isMember') else 'no'} · Rol: {member.get('role', '—')}\n"
+                    f"Silenciado: {'sí' if member.get('silenced') else 'no'} · Hasta: {until}\n"
+                    f"Bloqueado: {'sí' if member.get('banned') else 'no'} · Advertencias: {member.get('warningCount', 0)} · Strikes: {member.get('strikeCount', 0)}\n"
+                    f"Stella puede actuar sobre la cuenta: {'sí' if member.get('canModerate') else 'no'}",
+                    message)
+                return
+            before, separator, reason = rest.partition("|")
+            if action in {"eliminar-mensaje", "eliminar-comentario"}:
+                identifier = before.strip()
+                if not separator or not reason.strip():
+                    await self._reply(room_id, f"Uso: {prefix}anarchy {action} ID | motivo.", message)
+                    return
+                if action == "eliminar-mensaje":
+                    result = await community_api.moderate("delete_message", thread_id=str(room_id), message_id=identifier, reason=reason.strip()) if community_api is not None else None
+                else:
+                    result = await community_api.moderate("delete_wall_comment", comment_id=identifier, reason=reason.strip()) if community_api is not None else None
+                await self._reply(room_id, "Acción de moderación confirmada por Anarchy." if isinstance(result, dict) and result.get("ok") else self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no aceptó la eliminación."), message)
+                return
+            target = self._mentioned_user({**message, "content": before})
+            if not target:
+                await self._reply(room_id, f"Uso: {prefix}anarchy {action} @usuario | motivo.", message)
+                return
+            api_action = moderation_actions[action]
+            duration_seconds = None
+            if api_action == "silence":
+                duration_match = re.search(r"(?<!\w)(\d{1,5})(s|m|h|d)\s*$", before, re.I)
+                if not duration_match:
+                    await self._reply(room_id, f"Uso: {prefix}anarchy silenciar @usuario 30m | motivo (60 segundos a 30 días).", message)
+                    return
+                amount = int(duration_match.group(1))
+                unit = duration_match.group(2).casefold()
+                duration_seconds = amount * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+            result = await community_api.moderate(
+                api_action, target[0], reason=reason.strip(),
+                duration_seconds=duration_seconds,
+            ) if community_api is not None else None
+            if isinstance(result, dict) and result.get("ok"):
+                await self._reply(room_id, f"Anarchy confirmó la acción '{action}' sobre {safe_display_name(target[1])}.", message)
+            else:
+                await self._reply(room_id, self._anarchy_api_error(str(result.get("error_code") or "") if isinstance(result, dict) else "", "Anarchy no aceptó la acción de moderación."), message)
+            return
+
+        await self._reply(room_id, f"Subcomando desconocido. Usa {prefix}anarchy ayuda.", message)
+
+    @staticmethod
+    def _anarchy_api_error(code: str, fallback: str) -> str:
+        messages = {
+            "not_community_bot": "Esta operación solo está disponible para un bot de comunidad.",
+            "wallet_not_allowed": "El Agente todavía no ha habilitado el permiso de billetera para Stella en ACM.",
+            "moderation_not_allowed": "El permiso canModerate no está habilitado para Stella en ACM.",
+            "dm_not_allowed": "Anarchy rechazó el DM por la privacidad, bloqueos o controles parentales del destinatario.",
+            "member_not_found": "No encontré a esa persona como miembro activo de esta comunidad.",
+            "user_not_found": "No encontré ese perfil público de Anarchy.",
+            "wall_not_allowed": "La configuración de privacidad de esa persona no permite publicar o consultar su muro.",
+            "wall_comment_reported": "Ese comentario tiene un reporte pendiente y Anarchy bloqueó su eliminación.",
+            "moderation_target_protected": "Anarchy protege a esa cuenta y no permite moderarla.",
+            "wallet_recipient_is_staff": "Anarchy no permite enviar coins desde la billetera comunitaria a cuentas del staff.",
+            "wallet_recipient_staff_device": "Anarchy no permite enviar coins a una cuenta que comparte dispositivo con staff.",
+            "wallet_recipient_cap": "La persona alcanzó el límite mensual de coins que puede recibir.",
+            "wallet_insufficient_funds": "La billetera comunitaria no tiene saldo suficiente.",
+            "wallet_daily_limit": "La billetera alcanzó su límite diario.",
+            "wallet_weekly_limit": "La billetera alcanzó su límite semanal.",
+            "wallet_disabled": "La billetera comunitaria está desactivada.",
+            "rate_limited": "Anarchy aplicó un límite temporal de solicitudes. Inténtalo más tarde.",
+        }
+        return messages.get(str(code or ""), fallback)
+
     async def _wall(self, room_id, uid, name, args, message):
         gifts = self.store.received_gifts(uid)
         if not gifts:
@@ -4803,6 +5167,48 @@ class StellaBot:
             f"⚔️ DUELO\n{name}: {left}\n{target[1]}: {right}\n{finish}",
             message,
         )
+    async def _send_social_action_reply(
+        self, room_id: str, rendered: str, action: str, message: dict[str, Any] | None = None
+    ) -> None:
+        """Send the normal roleplay response with a remote SFW GIF when available."""
+        event = message if isinstance(message, dict) else {}
+        sender = getattr(getattr(self, "platform", None), "send_rich_message", None)
+        api = getattr(self, "anarchy_api", None)
+        if callable(sender) and callable(getattr(api, "send_embed", None)):
+            try:
+                media = await fetch_action_gif(action)
+                if media:
+                    source_message_id = str(
+                        event.get("messageId") or event.get("message_id") or event.get("id") or ""
+                    ).strip()
+                    reply_id = source_message_id if source_message_id.isdigit() else None
+                    event_id = str(
+                        event.get("_stella_event_id") or event.get("eventId") or ""
+                    ).strip()
+                    key_seed = f"{room_id}|{event_id}|{action}|{rendered}"
+                    idempotency_key = "social-" + hashlib.sha256(
+                        key_seed.encode("utf-8", "replace")
+                    ).hexdigest()[:40]
+                    result = await api.send_embed(
+                        str(room_id),
+                        {
+                            "imageUrl": media["url"],
+                            "style": "minimal",
+                            "url": media["provider_url"],
+                            "footer": {"text": "GIF · NEKOSBEST"},
+                        },
+                        content=format_stella_text(rendered),
+                        reply_id=reply_id,
+                        idempotency_key=idempotency_key,
+                    )
+                    if result is True or (isinstance(result, str) and result):
+                        return
+                    if isinstance(result, dict) and result.get("ok"):
+                        return
+            except Exception as exc:
+                log.info("Social GIF lookup/send fell back to text (%s).", type(exc).__name__)
+        await self._reply(room_id, rendered, event)
+
     async def _interaction_help(self, room_id, uid, name, args, message):
         prefix = getattr(self.settings, "command_prefix", "!") or "!"
         lines = [
@@ -5182,7 +5588,7 @@ class StellaBot:
             # social actions. Authorization is based only on the real Anarchy
             # UID stored in SINNER_UID, never on the displayed nickname.
             if self._is_owner(uid):
-                await self._reply(room_id, rendered, message)
+                await self._send_social_action_reply(room_id, rendered, action, message)
                 return
 
             reply_id = message.get("messageId") or message.get("id")
@@ -5275,7 +5681,7 @@ class StellaBot:
             add_affinity = getattr(getattr(self, "store", None), "add_affinity", None)
             if callable(add_affinity):
                 add_affinity(uid, mentioned[0], 1)
-        await self._reply(room_id, rendered, message)
+        await self._send_social_action_reply(room_id, rendered, action, message)
 
     async def _handle_social_interaction(self, room_id: str, event: dict[str, Any]) -> bool:
         """Handle consent buttons; only the addressed member may decide."""
@@ -5374,11 +5780,16 @@ class StellaBot:
                 f"🙅 @{target_name} "
                 f"rechazó la interacción de {sender_name}."
             )
-        await self.platform.send_message(
-            str(room_id),
-            format_stella_text(result_text),
-            reply_id=message_id,
-        )
+        if accepted:
+            await self._send_social_action_reply(
+                str(room_id), result_text, str(session.get("action") or ""), {"messageId": message_id, "eventId": event.get("eventId")}
+            )
+        else:
+            await self.platform.send_message(
+                str(room_id),
+                format_stella_text(result_text),
+                reply_id=message_id,
+            )
         audit_event(
             "chat.social_interaction.decided",
             room_id=str(room_id),
