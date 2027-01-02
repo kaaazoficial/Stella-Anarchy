@@ -2067,7 +2067,7 @@ class StellaBot:
             "message", "message.created", "message_create", "message.edited",
             "message.deleted", "message_delete", "interaction", "room.ready",
             "room.join", "room.leave", "room.speaker", "room.end", "room.kicked",
-            "thread.added", "thread.removed",
+            "thread.added", "thread.removed", "ping",
         }
         event_types = [
             _canonical_event_type(container.get("type"))
@@ -2078,6 +2078,12 @@ class StellaBot:
             (value for value in event_types if value in known_event_types),
             event_types[0] if event_types else "",
         )
+        if event_type == "ping":
+            audit_event(
+                "chat.webhook.ping",
+                event_id=event.get("eventId") or event.get("event_id"),
+            )
+            return
         message_keys = {
             "content", "text", "body", "author", "sender", "user", "member",
         }
