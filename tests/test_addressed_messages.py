@@ -2858,3 +2858,78 @@ def test_owner_room_silence_commands_work_with_prefixes_and_do_not_change_global
     assert b.shared_state.values["room_chat_silence:room-1"] == "0"
     assert b.shared_state.values.get("chat_silence", "0") == "0"
 
+@pytest.mark.parametrize("command_prefix", ["$", "%", "&", "*", "+", "-", "=", "~", ">", ";"])
+def test_anarchy_parsed_command_supports_every_official_custom_prefix(command_prefix):
+    b = bot()
+    calls = []
+
+    async def capture(*args):
+        calls.append(args)
+
+    b._command = capture
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "trigger": "command",
+        "command": {
+            "name": "ping",
+            "args": ["lofi"],
+            "text": "lofi",
+        },
+        "message": {
+            "content": f"{command_prefix}ping lofi",
+            "author": {"uid": "u", "nickname": "Persona"},
+        },
+    }))
+
+    assert len(calls) == 1
+    assert calls[0][3] == "ping lofi"
+    assert b.platform.sent == []
+
+
+def test_anarchy_parsed_command_uses_text_when_args_are_missing():
+    b = bot()
+    calls = []
+
+    async def capture(*args):
+        calls.append(args)
+
+    b._command = capture
+    asyncio.run(b.handle_event({
+        "type": "message",
+        "threadId": "r",
+        "trigger": "command",
+        "command": {"name": "traducir", "text": "inglés | hola"},
+        "message": {
+            "content": "$traducir inglés | hola",
+            "author": {"uid": "u", "nickname": "Persona"},
+        },
+    }))
+
+    assert len(calls) == 1
+    assert calls[0][3] == "traducir inglés | hola"
+
+
+def test_edited_anarchy_command_is_never_executed_again():
+    b = bot()
+    calls = []
+
+    async def capture(*args):
+        calls.append(args)
+
+    b._command = capture
+    asyncio.run(b.handle_event({
+        "type": "message.edited",
+        "threadId": "r",
+        "trigger": "command",
+        "command": {"name": "ping", "args": [], "text": ""},
+        "message": {
+            "messageId": "90210",
+            "content": "$ping",
+            "author": {"uid": "u", "nickname": "Persona"},
+        },
+    }))
+
+    assert calls == []
+    assert b.platform.sent == []
+
