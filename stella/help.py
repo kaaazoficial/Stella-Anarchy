@@ -94,7 +94,7 @@ def build_admin_commands_help_text(prefix: str = "!") -> str:
         f"▸ {p}antispam [estado|activar|desactivar|limite <n>|ventana <seg>|repeticiones <n>|enlaces <n>|menciones <n>].",
         f"▸ {p}filtros [estado|activar|desactivar] — Advertencia ante temas prohibidos serios; ignora bromas claras.",
         f"▸ {p}respuestas — Gestiona respuestas automáticas de la sala.",
-        f"▸ {p}perfilbot <nombre|estado> · {p}anarchy botperfil campo|valor — Bio, colores, animación y prefijo del perfil oficial.",
+        f"▸ {p}perfilbot <nombre|estado> · {p}anarchy botperfil [campo|valor] — Ver perfil; cambiar bio, colores, animación, prefijo, portada o galería.",
         f"▸ {p}avatarbot [icono|portada|galeria] URL — Imágenes del perfil oficial de Stella.",
         f"▸ {p}anarchy identidad · webhook prueba|fallos · salas — Identidad, diagnóstico de entrega y salas LiveKit.",
         f"▸ {p}eliminarmensajes — Elimina mensajes propios de Stella cuando la API lo permite.",
