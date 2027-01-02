@@ -503,7 +503,7 @@ class GrpcAnarchyClient(AnarchyClient):
             # Initialization/reflection failure happens before an RPC is sent,
             # so REST fallback is safe. Do not replay a write after an ambiguous
             # transport failure once an RPC may already have reached Anarchy.
-            if not self._grpc_ready:
+            if not self.grpc_ready:
                 log.warning("Anarchy gRPC unavailable; falling back to REST for %s.", rpc_name)
                 self._grpc_disabled = True
                 self.grpc_status = f"rest_fallback:{type(exc).__name__}"
