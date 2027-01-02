@@ -10,8 +10,14 @@ import json
 import logging
 import os
 import re
+import socket
+import ssl
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
+
+# Render's resolver can leave c-ares AAAA lookups pending. Prefer the host
+# resolver, which follows the platform's getaddrinfo configuration.
+os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
 
 import grpc
 from google.protobuf import descriptor_pb2, descriptor_pool, json_format, message_factory
@@ -222,6 +228,59 @@ class GrpcAnarchyClient(AnarchyClient):
     def grpc_ready(self) -> bool:
         return self._grpc_service is not None and not self._grpc_disabled
 
+    async def _diagnose_grpc_target(self) -> None:
+        """Log the DNS, TCP and TLS/ALPN stages without sending bot credentials."""
+        hostname, separator, raw_port = self.grpc_target.rpartition(":")
+        if not separator:
+            hostname, raw_port = self.grpc_target, "443"
+        try:
+            port = int(raw_port)
+            loop = asyncio.get_running_loop()
+            infos = await asyncio.wait_for(
+                loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM),
+                timeout=3.0,
+            )
+            addresses = sorted({str(item[4][0]) for item in infos})
+            log.warning(
+                "Anarchy gRPC DNS probe: host=%s addresses=%s",
+                hostname, ",".join(addresses[:6]) or "none",
+            )
+        except Exception as exc:
+            log.error(
+                "Anarchy gRPC DNS probe failed: host=%s error=%s detail=%s",
+                hostname, type(exc).__name__, str(exc)[:180],
+            )
+            return
+
+        writer = None
+        try:
+            context = ssl.create_default_context()
+            context.set_alpn_protocols(["h2"])
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(
+                    hostname, port, ssl=context, server_hostname=hostname,
+                ),
+                timeout=4.0,
+            )
+            ssl_object = writer.get_extra_info("ssl_object")
+            negotiated = ssl_object.selected_alpn_protocol() if ssl_object else None
+            log.warning(
+                "Anarchy gRPC TCP/TLS probe: host=%s port=%s connected=true alpn=%s",
+                hostname, port, negotiated or "none",
+            )
+        except Exception as exc:
+            log.error(
+                "Anarchy gRPC TCP/TLS probe failed: host=%s port=%s error=%s detail=%s",
+                hostname, port, type(exc).__name__, str(exc)[:180],
+            )
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
     async def _connect_grpc(self) -> None:
         if self.grpc_ready:
             return
@@ -234,14 +293,17 @@ class GrpcAnarchyClient(AnarchyClient):
             if self._grpc_disabled:
                 raise RuntimeError("gRPC transport is disabled after initialization failure")
 
+            stage = "channel_create"
             try:
                 channel = grpc.aio.secure_channel(
                     self.grpc_target, grpc.ssl_channel_credentials(),
                     options=_KEEPALIVE_OPTIONS,
                 )
                 self._grpc_channel = channel
+                stage = "channel_ready"
                 await asyncio.wait_for(channel.channel_ready(), timeout=12.0)
 
+                stage = "reflection"
                 reflection_call = channel.stream_stream(
                     f"/{_REFLECTION_SERVICE}/ServerReflectionInfo",
                     request_serializer=lambda message: message.SerializeToString(),
@@ -300,6 +362,17 @@ class GrpcAnarchyClient(AnarchyClient):
                 )
             except asyncio.CancelledError:
                 raise
+            except grpc.aio.AioRpcError as exc:
+                self.grpc_status = f"unavailable:{exc.code().name}"
+                self._grpc_disabled = True
+                channel, self._grpc_channel = self._grpc_channel, None
+                if channel is not None:
+                    await channel.close(grace=0.2)
+                log.error(
+                    "Anarchy gRPC initialization failed at stage=%s: code=%s details=%s; REST fallback enabled.",
+                    stage, exc.code().name, (exc.details() or "")[:240],
+                )
+                raise
             except Exception as exc:
                 self.grpc_status = f"unavailable:{type(exc).__name__}"
                 self._grpc_disabled = True
@@ -307,9 +380,11 @@ class GrpcAnarchyClient(AnarchyClient):
                 if channel is not None:
                     await channel.close(grace=0.2)
                 log.error(
-                    "Anarchy gRPC initialization failed; REST fallback enabled (%s).",
-                    type(exc).__name__,
+                    "Anarchy gRPC initialization failed at stage=%s: error=%s detail=%s; REST fallback enabled.",
+                    stage, type(exc).__name__, str(exc)[:180],
                 )
+                if isinstance(exc, TimeoutError):
+                    await self._diagnose_grpc_target()
                 raise
 
     def _rpc_for_request(
