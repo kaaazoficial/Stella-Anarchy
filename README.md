@@ -110,10 +110,6 @@ Set these variables in the hosting provider. Never commit real credentials.
 | `STELLA_AI_PRIMARY_PROVIDER` | No | `gemini` (normal default), `groq`, `zai` or `cloudflare` (manual selection) |
 | `ANARCHY_COMMUNITY_BOT_TOKEN` | No | Optional separate token for LiveKit voice endpoints; defaults to the bot token |
 | `JAMENDO_CLIENT_ID` | No | Optional Jamendo catalogue access |
-| `TENOR_API_KEY` | No | Existing Tenor API key for official v2 GIF search; Tenor no longer accepts new API clients since January 2026 |
-| `TENOR_CLIENT_KEY` | No | Optional Tenor app identifier; defaults to `stella_anarchy` |
-| `TENOR_CONTENT_FILTER` | No | Tenor content filter; defaults to `medium` |
-| `TENOR_LOCALE` / `TENOR_COUNTRY` | No | Tenor localization; defaults to `es_CL` / `CL` |
 | `TTS_VOICE` | No | Defaults to Chilean Spanish Catalina |
 | `PROMETHEUS_METRICS_TOKEN` | No | Optional Bearer token protecting `/metrics` |
 
