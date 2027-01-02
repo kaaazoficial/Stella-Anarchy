@@ -12,6 +12,12 @@ def test_social_actions_map_only_to_published_sfw_gif_categories():
     assert gif_category_for_action("patada") == "kick"
     assert gif_category_for_action("golpe") == "punch"
     assert gif_category_for_action("cachetada") == "slap"
+    assert gif_category_for_action("ayudar") == "hug"
+    assert gif_category_for_action("curar") == "hug"
+    assert gif_category_for_action("disculparse") == "shrug"
+    assert gif_category_for_action("ignorar") == "lurk"
+    assert gif_category_for_action("pasear") == "run"
+    assert gif_category_for_action("cantar") == "dance"
     assert gif_category_for_action("nalgada") is None
     assert gif_category_for_action("lamer") is None
     assert gif_category_for_action("unsupported-action") is None
