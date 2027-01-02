@@ -32,7 +32,7 @@ _LICENSE_RE = re.compile(
     re.IGNORECASE,
 )
 _QUERY_PREFIX_RE = re.compile(
-    r"^(?:gifs?|im[aá]genes?|fotos?)(?:\s+de)?\s+",
+    r"^(?:gifs?|im[aá]gen(?:es)?|fotos?)(?:\s+de)?\s+",
     re.IGNORECASE,
 )
 
