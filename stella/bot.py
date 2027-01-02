@@ -3222,6 +3222,7 @@ class StellaBot:
             # Anarchy API commands are exposed as independent commands. The
             # legacy !anarchy dispatcher remains as a backwards-compatible alias.
             "anarchy": self._anarchy_tools, "anarchyapi": self._anarchy_tools,
+            "botperfil": self._anarchy_tools,
             "perfilcomunidad": self._anarchy_tools,
             "murocomunidad": self._anarchy_tools, "murorespuestas": self._anarchy_tools,
             "dmcomunidad": self._anarchy_tools,
@@ -4857,6 +4858,7 @@ class StellaBot:
             "recipientwallet": "recipient",
             "grantwallet": "grant",
             "giftwallet": "gift",
+            "botperfil": "botperfil",
             "identidadanarchy": "identidad",
             "webhookanarchy": "webhook",
             "salaslive": "salas",
