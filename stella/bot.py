@@ -5857,7 +5857,7 @@ class StellaBot:
                     str(room_id),
                     format_stella_text(companion_text),
                     reply_id=reply_id,
-                    idempotency_key="social-text-" + digest,
+                    
                 )
             else:
                 reply_override = getattr(self, "__dict__", {}).get("_reply")
