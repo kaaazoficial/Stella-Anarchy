@@ -229,3 +229,40 @@ def test_economy_works_offline_and_qdrant_outbox_recovers_after_reconnect(tmp_pa
 
     recovery_memory.close()
     second_memory.close()
+
+
+
+def test_remote_restore_does_not_overwrite_local_snapshot_waiting_in_outbox(tmp_path, monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "https://qdrant.example")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-test")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_EMBEDDING_API_KEY", raising=False)
+
+    qdrant = FakeQdrantClient()
+    remote_source = Store(tmp_path / "remote-source.sqlite3")
+    remote_source.initialize()
+    assert remote_source.grant_points("member-race", "Miembro", 100)[0] == "ok"
+    first_memory = QdrantEconomyMemory(client=qdrant)
+    assert first_memory.restore_or_bootstrap(remote_source)["mode"] == "bootstrap"
+
+    local = Store(tmp_path / "local-during-outage.sqlite3")
+    local.initialize()
+    recovering_memory = QdrantEconomyMemory(client=qdrant)
+    local.economy_memory = recovering_memory
+    assert local.grant_points("member-race", "Miembro", 250)[0] == "ok"
+
+    # The remote snapshot is still 100, but the queued local snapshot is 250.
+    assert recovering_memory.restore_or_bootstrap(local)["mode"] == "restored"
+    assert local.points_balance("member-race") == 250
+    assert recovering_memory.sync_outbox(local, force=True) > 0
+
+    fresh = Store(tmp_path / "fresh-after-sync.sqlite3")
+    fresh.initialize()
+    final_memory = QdrantEconomyMemory(client=qdrant)
+    final_memory.restore_or_bootstrap(fresh)
+    assert fresh.points_balance("member-race") == 250
+
+    first_memory.close()
+    recovering_memory.close()
+    final_memory.close()
