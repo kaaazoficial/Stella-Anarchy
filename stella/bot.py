@@ -120,17 +120,18 @@ ROOM_CHAT_SILENCE_CACHE_MAX_ENTRIES = 1000
 # Keep the RP action "!regalar @usuario" outside this set; only
 # "!regalar puntos ..." is normalized to "regalarpuntos" below.
 ECONOMY_COMMANDS = frozenset({
-    "puntos", "saldo", "ranking", "top", "banco", "movimientos", "economia",
-    "regalarpuntos", "darpuntos", "darmepuntos", "quitarpuntos", "quitarbanco",
-    "ruleta", "apostar", "aceptarapuesta", "rechazarapuesta", "misapuestas",
-    "diario", "daily", "trabajar", "pagar", "transferir", "regalo", "muro",
-    "tienda", "titulo", "titulopersonalizado",
+    "puntos", "saldo", "cartera", "ranking", "top", "banco", "movimientos",
+    "historialpuntos", "economia", "regalarpuntos", "darpuntos", "darmepuntos",
+    "quitarpuntos", "quitarbanco", "ruleta", "apostar", "aceptarapuesta",
+    "rechazarapuesta", "misapuestas", "diario", "daily", "recompensadiaria",
+    "trabajar", "trabajo", "pagar", "transferir", "regalo", "muro", "tienda",
+    "titulo", "titulopersonalizado",
 })
 
 
 def economy_command_blocked(room_id: Any, command: str) -> bool:
-    """Return whether an economy command must be disabled in room 191."""
-    return str(room_id or "").strip() == "191" and str(command or "").casefold() in ECONOMY_COMMANDS
+    """Compatibility helper: the points economy is enabled in every room."""
+    return False
 
 
 # Central catalogue for public interactions. Aliases always share a canonical response set.
@@ -3202,12 +3203,6 @@ class StellaBot:
                 args = remainder.strip()
         message["_stella_command"] = command
 
-        # Restrict the complete economy command family to every room except 191.
-        # This runs before reply-target resolution or any balance/store operation.
-        if economy_command_blocked(room_id, command):
-            await self._reply(room_id, "La economía está desactivada en esta sala.", message)
-            return True
-
         routes = {
             "ayuda": self._help_command, "help": self._help_command, "comandos": self._help_command, "menu": self._help_command,
             "amistad": self._affinity, "daily": self._daily, "calc": self._calculate,
@@ -3246,15 +3241,18 @@ class StellaBot:
             "perfil": self._profile, "bio": self._bio, "miestado": self._my_status,
             "tienda": self._shop, "titulo": self._custom_title, "titulopersonalizado": self._custom_title,
             "auditarconomia": self._economy_audit,
-            "puntos": self._points, "saldo": self._points, "ranking": self._ranking, "banco": self._bank,
-            "movimientos": self._movements, "economia": self._economy_admin,
+            "puntos": self._points, "saldo": self._points, "cartera": self._points,
+            "ranking": self._ranking, "banco": self._bank,
+            "movimientos": self._movements, "historialpuntos": self._movements,
+            "economia": self._economy_admin,
             "regalarpuntos": self._give_points, "darpuntos": self._give_points,
             "darmepuntos": self._give_self_points, "quitarpuntos": self._remove_points,
             "quitarbanco": self._remove_bank_points,
             "ruleta": self._roulette, "apostar": self._bet_challenge,
             "aceptarapuesta": self._accept_bet, "rechazarapuesta": self._reject_bet,
             "misapuestas": self._bet_history,
-            "diario": self._daily, "trabajar": self._work, "pagar": self._pay,
+            "diario": self._daily, "recompensadiaria": self._daily,
+            "trabajar": self._work, "trabajo": self._work, "pagar": self._pay,
             "regalo": self._gift, "muro": self._wall, "afinidad": self._affinity,
             "duelo": self._duel,
             "playlist": self._playlist,
