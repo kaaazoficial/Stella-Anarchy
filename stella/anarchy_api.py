@@ -1,6 +1,7 @@
 """Permission-gated wrappers for Anarchy's official bot API additions."""
 from __future__ import annotations
 import re
+import uuid
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -38,6 +39,74 @@ class AnarchyCommunityAPI:
         if not fields or set(fields) - allowed:
             return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_profile_fields"}
         return await self.client.request("PATCH", "/me", json_body=fields)
+
+    async def upload_chat_image(self, image_bytes: bytes, content_type: str) -> dict[str, Any]:
+        """Upload image bytes to Anarchy; external image URLs are never fetched."""
+        if content_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+            return {"ok": False, "status": 415, "data": {}, "error_code": "invalid_image_type"}
+        return await self.client.upload_bytes(
+            "/media", image_bytes, content_type, method="POST"
+        )
+
+    async def send_image(self, thread_id: str, image_bytes: bytes, content_type: str, *, reply_id: str | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
+        uploaded = await self.upload_chat_image(image_bytes, content_type)
+        if not uploaded.get("ok"):
+            return uploaded
+        media = uploaded.get("data", {}).get("media", {})
+        image_url = media.get("url") if isinstance(media, dict) else None
+        if not isinstance(image_url, str) or not image_url.startswith("https://"):
+            return {"ok": False, "status": 502, "data": {}, "error_code": "invalid_media_response"}
+        body: dict[str, Any] = {"image": image_url}
+        if reply_id:
+            reference = str(reply_id).strip()
+            if not reference.isdigit():
+                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_reply_reference"}
+            body["replyMessageId"] = reference
+        room = quote(str(thread_id or "").strip(), safe="")
+        if not room:
+            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_thread_id"}
+        key = str(idempotency_key or uuid.uuid4().hex)
+        return await self.client.request(
+            "POST", f"/threads/{room}/messages", json_body=body, idempotency_key=key
+        )
+
+    async def send_embed(self, thread_id: str, embed: dict[str, Any], *, content: str | None = None, buttons: list[dict[str, str]] | None = None, reply_id: str | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
+        """Send an official Anarchy embed with optional text, buttons and quote."""
+        if not isinstance(embed, dict) or not embed or not any(
+            embed.get(key) for key in ("title", "description", "fields", "image")
+        ):
+            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_embed"}
+        if len(str(embed.get("title") or "")) > 256 or len(str(embed.get("description") or "")) > 2000:
+            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_embed"}
+        fields = embed.get("fields", [])
+        if not isinstance(fields, list) or len(fields) > 10:
+            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_embed"}
+        if content is not None and (not isinstance(content, str) or len(content) > 2000):
+            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_content"}
+        body: dict[str, Any] = {"embed": embed}
+        if content:
+            body["content"] = content
+        if buttons is not None:
+            if len(buttons) > 5 or any(
+                not isinstance(item, dict)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", str(item.get("id") or ""))
+                or not 1 <= len(str(item.get("label") or "")) <= 40
+                for item in buttons
+            ):
+                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_buttons"}
+            body["buttons"] = buttons
+        if reply_id:
+            reference = str(reply_id).strip()
+            if not reference.isdigit():
+                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_reply_reference"}
+            body["replyMessageId"] = reference
+        room = quote(str(thread_id or "").strip(), safe="")
+        if not room:
+            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_thread_id"}
+        key = str(idempotency_key or uuid.uuid4().hex)
+        return await self.client.request(
+            "POST", f"/threads/{room}/messages", json_body=body, idempotency_key=key
+        )
 
     async def wallet(self):
         return await self._community("GET", "/community/wallet", "canUseWallet")
