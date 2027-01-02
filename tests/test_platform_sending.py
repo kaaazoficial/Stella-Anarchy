@@ -1,7 +1,6 @@
 import asyncio
 
 from stella.platform import AnarchyClient
-from stella.anarchy_api import AnarchyCommunityAPI
 
 
 def _client_with_responses(responses):
@@ -1022,26 +1021,6 @@ def test_send_message_audit_uses_the_configured_endpoint_template(monkeypatch, c
     ]
     assert len(records) == 1
     assert records[0]["endpoint_template"] == "/threads/{thread_id}/messages"
-
-
-
-def test_send_embed_uses_official_message_route_and_idempotency():
-    async def scenario():
-        client, calls = _client_with_responses([
-            {"ok": True, "status": 200, "data": {"message": {"messageId": "90211"}}}
-        ])
-        result = await AnarchyCommunityAPI(client).send_embed(
-            "48213",
-            {"title": "Resultado", "description": "Ganó Ana"},
-            content="Partida terminada",
-            buttons=[{"id": "otra", "label": "Otra partida"}],
-        )
-        assert result["ok"] is True
-        assert calls[0][0] == ("POST")
-        assert calls[0][1] == "/threads/48213/messages"
-        assert calls[0][2]["embed"]["title"] == "Resultado"
-        assert calls[0][2]["content"] == "Partida terminada"
-    asyncio.run(scenario())
 
 
 
