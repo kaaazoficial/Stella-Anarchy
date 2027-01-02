@@ -71,11 +71,13 @@ Set these variables in the hosting provider. Never commit real credentials.
 | Variable | Required | Purpose |
 |---|---:|---|
 | `ANARCHY_BOT_TOKEN` | Yes | Anarchy bot API token |
-| `ANARCHY_WEBHOOK_SECRET` | Yes | HMAC webhook signing secret |
+| `ANARCHY_WEBHOOK_SECRET` | Webhook mode | HMAC signing secret; not needed for gRPC polling mode |
 | `ADMIN_UIDS` | No | Administrator UIDs separated by comma, semicolon or newline |
 | `SINNER_UID` | No | Exact owner UID; exclusive access to global chat silence controls |
 | `COMMAND_PREFIX` | No | Preferred prefix displayed in help; defaults to `!`. All commands also accept `!`, `-` and `/`. |
-| `ANARCHY_API_BASE` | No | Anarchy API base URL |
+| `ANARCHY_API_BASE` | No | Anarchy REST API base URL, used for routes without gRPC equivalents |
+| `ANARCHY_TRANSPORT` | No | `rest` (default) or `grpc`; gRPC uses native RPCs and preserves REST for unsupported routes |
+| `ANARCHY_GRPC_TARGET` | No | Defaults to `grpc.anarchyapps.org:443` |
 | `DATA_DIR` | No | SQLite directory; defaults to `./data` |
 | `CLOUDFLARE_AI_GATEWAY_URL` | No | Private Cloudflare Worker inference endpoint; defaults to the configured Anarchy Worker URL |
 | `CLOUDFLARE_AI_GATEWAY_TOKEN` | No | Shared secret for Stella-to-Worker authentication; this is not a Cloudflare API key |
@@ -131,17 +133,16 @@ cp .env.example .env
 uvicorn main:app --reload
 ```
 
-The app exposes `GET /health`, `GET /metrics` and receives Anarchy webhooks at `POST /webhook` (also `POST /`). Set `PROMETHEUS_METRICS_TOKEN` if the metrics endpoint should require a Bearer token.
+The app exposes `GET /health` and `GET /metrics`. In REST mode it receives signed webhooks at `POST /webhook` (also `POST /`); in gRPC mode it uses `BotService/StreamEvents` when the Anarchy bot is in polling mode, with REST long-polling as the event-reception fallback. Set `PROMETHEUS_METRICS_TOKEN` if the metrics endpoint should require a Bearer token.
 
 ## Connect Anarchy
 
-Set the bot's webhook URL to:
+Choose one event-reception mode in Anarchy:
 
-```
-https://YOUR-SERVICE.onrender.com/webhook
-```
+- **REST webhook:** set the bot's webhook URL to `https://YOUR-SERVICE.onrender.com/webhook` and configure the matching `ANARCHY_WEBHOOK_SECRET`. Stella validates `X-Anarchy-Bot-Timestamp` and `X-Anarchy-Bot-Signature` using HMAC-SHA256 over `timestamp + "." + raw_body`.
+- **gRPC polling:** set `ANARCHY_TRANSPORT=grpc` and remove/leave empty the webhook URL in ACM. Anarchy makes webhook and polling mutually exclusive. Stella then opens the native `BotService/StreamEvents` connection, persists its cursor in `DATA_DIR/anarchy_events.cursor`, and uses REST long-polling if the gRPC event stream becomes unavailable.
 
-Use the matching webhook secret configured for the bot in Anarchy. Stella validates `X-Anarchy-Bot-Timestamp` and `X-Anarchy-Bot-Signature` using HMAC-SHA256 over `timestamp + "." + raw_body`.
+The gRPC transport uses the same bot token and permissions as REST. File uploads (`POST /media`), profile/gallery uploads, wallet history/gifts, wall operations and other routes without a documented RPC remain on REST. If gRPC initialization fails, Stella automatically falls back to REST before issuing an RPC. For a deliberate rollback, set `ANARCHY_TRANSPORT=rest` and redeploy.
 
 ## Render deployment
 
@@ -149,7 +150,7 @@ The included `render.yaml` targets the `stella-anarchy` Free web service in Ohio
 
 ## Room archive recovery and export
 
-The archive itself starts recording events as authenticated Anarchy webhooks arrive. Every accepted event is first persisted in the local SQLite outbox and then retried into Qdrant until acknowledged. Monitor `checks.room_archive_diagnostics.pending_events` and resolve any growing backlog; on Render Free, pending local rows are not guaranteed to survive a redeploy or host replacement. To import older audit entries still retained by Render, run the backfill utility locally with the Render and Qdrant credentials in environment variables (never commit them):
+The archive starts recording events as authenticated Anarchy webhooks or polling events arrive. Every accepted event is first persisted in the local SQLite outbox and then retried into Qdrant until acknowledged. Monitor `checks.room_archive_diagnostics.pending_events` and resolve any growing backlog; on Render Free, pending local rows are not guaranteed to survive a redeploy or host replacement. To import older audit entries still retained by Render, run the backfill utility locally with the Render and Qdrant credentials in environment variables (never commit them):
 
 ```bash
 export RENDER_API_KEY="..."
