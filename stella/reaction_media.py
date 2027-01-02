@@ -14,6 +14,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from stella.tenor import fetch_tenor_action_gif
+
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 COMMONS_PAGE_BASE = "https://commons.wikimedia.org/wiki/"
 USER_AGENT = "Stella-Anarchy/1.0 (https://github.com/kaaazoficial/Stella-Anarchy)"
@@ -152,6 +154,12 @@ async def fetch_action_gif(action: str) -> dict[str, Any] | None:
     category = gif_category_for_action(action)
     if not category:
         return None
+
+    # Prefer Tenor's official GIF catalogue; Commons remains a keyless fallback.
+    tenor_media = await fetch_tenor_action_gif(action)
+    if tenor_media:
+        return tenor_media
+
     search_term = f"animated GIF {category}"
     params = {
         "action": "query",
