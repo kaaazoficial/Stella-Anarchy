@@ -27,6 +27,7 @@ from stella.config import Settings, _uid_set
 from stella.language import split_arguments
 from stella.moderation import inspect_links, sanitize_reason
 from stella.platform import AnarchyClient
+from stella.anarchy_api import AnarchyCommunityAPI
 from stella.services import StellaServices
 from stella.music_voice import MusicVoice
 from stella.storage import Store
@@ -686,6 +687,7 @@ class StellaBot:
         self.settings = settings
         self.store = store
         self.platform = platform
+        self.anarchy_api = AnarchyCommunityAPI(platform)
         self.room_archive = RoomArchive()
         self.platform.room_archive = self.room_archive
         self.shared_state = QdrantSharedState()
@@ -704,6 +706,7 @@ class StellaBot:
             if community_token and community_token != settings.bot_token
             else platform
         )
+        self.community_api = AnarchyCommunityAPI(self.voice_platform)
         self.voice = MusicVoice(self.voice_platform)
         self.voice_platform.room_archive = self.room_archive
         self.voice.ai = self.ai
@@ -2064,7 +2067,7 @@ class StellaBot:
             "message", "message.created", "message_create", "message.edited",
             "message.deleted", "message_delete", "interaction", "room.ready",
             "room.join", "room.leave", "room.speaker", "room.end", "room.kicked",
-            "thread.added", "thread.removed",
+            "thread.added", "thread.removed", "ping",
         }
         event_types = [
             _canonical_event_type(container.get("type"))
@@ -2075,6 +2078,12 @@ class StellaBot:
             (value for value in event_types if value in known_event_types),
             event_types[0] if event_types else "",
         )
+        if event_type == "ping":
+            audit_event(
+                "chat.webhook.ping",
+                event_id=event.get("eventId") or event.get("event_id"),
+            )
+            return
         message_keys = {
             "content", "text", "body", "author", "sender", "user", "member",
         }
@@ -2285,7 +2294,24 @@ class StellaBot:
         enqueue_archive_event = getattr(archive, "enqueue_event", None)
         record_archive_event = getattr(archive, "record_event", None)
         archive_writer = enqueue_archive_event if callable(enqueue_archive_event) else record_archive_event
-        if callable(archive_writer):
+        if event_type in {"message.deleted", "message_delete"} and archive_message_id is not None:
+            enqueue_deletion = getattr(archive, "enqueue_deletion", None)
+            if callable(enqueue_deletion):
+                await enqueue_deletion(
+                    room_id,
+                    str(archive_message_id),
+                    event_time=archive_event_time,
+                    source_event_id=event.get("eventId") or event.get("event_id"),
+                )
+            elif callable(archive_writer):
+                await archive_writer(
+                    room_id,
+                    archive_type,
+                    event_time=archive_event_time,
+                    source_event_id=event.get("eventId") or event.get("event_id"),
+                    message_id=str(archive_message_id),
+                )
+        elif callable(archive_writer):
             await archive_writer(
                 room_id,
                 archive_type,
@@ -5598,14 +5624,14 @@ class StellaBot:
             await self._reply(room_id, "El sistema de valoración no está disponible.", message)
             return
         parts = str(args or "").strip().casefold().split()
-        if len(parts) != 1:
+        if not parts:
             await self._reply(
                 room_id,
                 "Uso: !feedback correcta|incorrecta|incompleta|larga|corta|tono|repetitiva.",
                 message,
             )
             return
-        result = engine.submit_feedback(parts[0], str(uid or ""))
+        result = engine.submit_feedback(parts[0] if len(parts) == 1 else " ".join(parts), str(uid or ""))
         replies = {
             "accepted": "Gracias. Tu valoración quedó registrada y ayudará a evaluar futuras mejoras.",
             "cooldown": "Ya registraste una valoración hace poco. Puedes volver a valorar después de 90 segundos.",

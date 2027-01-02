@@ -446,20 +446,35 @@ class AnarchyClient:
         return {"ok": False, "status": 502, "data": {}, "error_code": "retry_exhausted"}
 
     async def upload_bytes(
-        self, path: str, content: bytes, content_type: str
+        self, path: str, content: bytes, content_type: str, *, method: str = "PUT"
     ) -> dict[str, Any]:
-        """Upload bounded binary data to an Anarchy bot API endpoint."""
+        """Upload bytes only to documented Anarchy media/profile endpoints."""
+        allowed_routes = {"/media", "/me/icon", "/me/cover", "/me/gallery"}
+        normalized_path = str(path or "").strip()
+        normalized_method = str(method or "PUT").strip().upper()
+        allowed_methods = {
+            "/media": {"POST"},
+            "/me/icon": {"PUT"},
+            "/me/cover": {"PUT"},
+            "/me/gallery": {"POST"},
+        }
+        allowed_types = {"image/png", "image/jpeg", "image/webp", "image/gif"}
         if not self.token:
-            return {"ok": False, "status": 503, "data": {}}
+            return {"ok": False, "status": 503, "data": {}, "error_code": "missing_token"}
+        if normalized_path not in allowed_routes or normalized_method not in allowed_methods[normalized_path]:
+            return {"ok": False, "status": 405, "data": {}, "error_code": "unsupported_upload_route"}
+        if content_type not in allowed_types:
+            return {"ok": False, "status": 415, "data": {}, "error_code": "invalid_image_type"}
         if not isinstance(content, bytes) or not content or len(content) > 512 * 1024:
-            return {"ok": False, "status": 413, "data": {"error": "Invalid upload size"}}
+            return {"ok": False, "status": 413, "data": {}, "error_code": "invalid_image_size"}
         try:
-            response = await self._client.put(
-                f"{self.api_base}{path}",
+            response = await self._client.request(
+                normalized_method,
+                f"{self.api_base}{normalized_path}",
                 headers={
                     "Authorization": f"Bot {self.token}",
                     "Accept": "application/json",
-                    "Content-Type": str(content_type),
+                    "Content-Type": content_type,
                 },
                 content=content,
             )
@@ -467,10 +482,24 @@ class AnarchyClient:
                 data = response.json()
             except ValueError:
                 data = {"message": response.text[:500]}
-            return {"ok": response.is_success, "status": response.status_code, "data": data}
+            result = {
+                "ok": response.is_success,
+                "status": response.status_code,
+                "data": data,
+                "retry_after": response.headers.get("retry-after"),
+            }
+            if not response.is_success:
+                result.update(_extract_error_metadata(data, response.headers))
+            return result
         except httpx.HTTPError as exc:
             log.warning("Anarchy binary upload failed: %s", type(exc).__name__)
-            return {"ok": False, "status": 502, "data": {}}
+            return {
+                "ok": False,
+                "status": 502,
+                "data": {},
+                "error_code": "transport_error",
+                "error_type": type(exc).__name__,
+            }
 
     async def get_message_result(self, thread_id: str, message_id: str) -> dict[str, Any]:
         """Read a message and preserve safe diagnostics when its author cannot be found."""
@@ -1032,17 +1061,198 @@ class AnarchyClient:
             return last_message_id or False
         return True
 
+    async def send_rich_message(
+        self,
+        thread_id: str,
+        *,
+        content: str | None = None,
+        image: str | None = None,
+        embed: dict[str, Any] | None = None,
+        buttons: list[dict[str, str]] | None = None,
+        reply_id: str | None = None,
+        idempotency_key: str | None = None,
+        return_message_id: bool = False,
+    ) -> bool | str:
+        """Send one native Anarchy image/embed/message with the same rate and retry guards."""
+        room_id = str(thread_id or "").strip()
+        if not room_id:
+            return False
+        text = normalize_message_text(str(content or "")) if content is not None else ""
+        if len(text) > 2000 or not (text.strip() or image or embed):
+            return False
+        if image and (
+            not isinstance(image, str)
+            or not image.startswith("https://")
+            or text.strip()
+            or embed is not None
+            or buttons is not None
+        ):
+            return False
+        if embed is not None and not isinstance(embed, dict):
+            return False
+        if buttons is not None:
+            if len(buttons) > 5 or any(
+                not isinstance(button, dict)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", str(button.get("id") or ""))
+                or not 1 <= len(str(button.get("label") or "")) <= 40
+                for button in buttons
+            ):
+                return False
+            normalized_buttons = [
+                {"id": str(button["id"]), "label": str(button["label"])}
+                for button in buttons
+            ]
+        else:
+            normalized_buttons = None
+
+        body: dict[str, Any] = {}
+        if text:
+            body["content"] = text
+        if image:
+            body["image"] = image
+        if embed is not None:
+            body["embed"] = embed
+        if normalized_buttons is not None:
+            body["buttons"] = normalized_buttons
+        if reply_id is not None:
+            normalized_reply_id = str(reply_id).strip()
+            if not normalized_reply_id.isdigit():
+                return False
+            body["replyMessageId"] = normalized_reply_id
+
+        route_template = getattr(self, "send_message_path", DEFAULT_SEND_MESSAGE_PATH)
+        message_path = route_template.replace("{thread_id}", quote(room_id, safe=""))
+        root_key = str(idempotency_key or uuid.uuid4().hex)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", root_key):
+            return False
+
+        async with self._message_send_lock:
+            rate_limited_attempts = 0
+            for attempt in range(self._message_max_attempts):
+                now = time.monotonic()
+                room_sends = getattr(self, "_message_last_sent_by_thread", None)
+                if not isinstance(room_sends, dict):
+                    room_sends = {}
+                    self._message_last_sent_by_thread = room_sends
+                cooldown = max(
+                    0.0,
+                    float(getattr(self, "_message_backoff_until", 0.0)) - now,
+                )
+                global_wait = float(getattr(self, "_message_min_interval", 1.05)) - (
+                    now - float(getattr(self, "_last_message_send_at", 0.0))
+                )
+                thread_wait = float(getattr(self, "_message_thread_min_interval", 2.05)) - (
+                    now - float(room_sends.get(room_id, 0.0))
+                )
+                wait_for_slot = max(cooldown, global_wait, thread_wait, 0.0)
+                if wait_for_slot > 0:
+                    await asyncio.sleep(wait_for_slot)
+                sent_at = time.monotonic()
+                self._last_message_send_at = sent_at
+                room_sends[room_id] = sent_at
+
+                result = await self.request(
+                    "POST",
+                    message_path,
+                    json_body=body,
+                    idempotency_key=root_key,
+                )
+                message_id = self._extract_message_id(result.get("data"))
+                _audit_send_attempt(
+                    token=getattr(self, "token", ""),
+                    room_id=room_id,
+                    endpoint_template=route_template,
+                    body=body,
+                    result=result,
+                    attempt_number=attempt + 1,
+                    chunk_index=1,
+                    chunk_count=1,
+                    body_variant="rich",
+                )
+                if result.get("ok"):
+                    if message_id:
+                        self._remember_sent_message(room_id, message_id)
+                    if return_message_id:
+                        return message_id or False
+                    return True
+
+                status = result.get("status")
+                error_code = str(result.get("error_code") or "").casefold()
+                if status == 429:
+                    rate_limited_attempts += 1
+                    if rate_limited_attempts >= int(getattr(self, "_message_rate_limit_attempts", 3)):
+                        break
+                    fallback = 2.0 * (2 ** (rate_limited_attempts - 1))
+                elif status in {408, 425, 500, 502, 503, 504} or error_code == "transport_error":
+                    fallback = min(8.0, 0.5 * (2 ** attempt))
+                else:
+                    break
+                retry_delay = self._retry_after_seconds(result.get("retry_after"), fallback)
+                self._message_backoff_until = max(
+                    float(getattr(self, "_message_backoff_until", 0.0)),
+                    time.monotonic() + retry_delay,
+                )
+                await asyncio.sleep(retry_delay)
+
+        log.warning(
+            "Anarchy rich message was not accepted after bounded retries (status=%s, api_code=%s).",
+            result.get("status") if isinstance(result, dict) else None,
+            str(result.get("error_code") or "-")[:80] if isinstance(result, dict) else "-",
+        )
+        return False
+
     async def edit_message(
-        self, thread_id: str, message_id: str, *, remove_buttons: bool = True
+        self,
+        thread_id: str,
+        message_id: str,
+        *,
+        content: str | None = None,
+        remove_buttons: bool | list[str] = True,
     ) -> bool:
-        """Remove native buttons from one of this bot's messages."""
+        """Edit this bot's plain-text message or remove all/specified buttons."""
+        room_id = str(thread_id or "").strip()
+        target_id = str(message_id or "").strip()
+        if not room_id or not target_id:
+            return False
+        body: dict[str, Any] = {}
+        if content is not None:
+            text = normalize_message_text(str(content))
+            if not text.strip() or len(text) > MAX_MESSAGE_CHARS:
+                return False
+            body["content"] = text
+        if remove_buttons is True:
+            body["removeButtons"] = True
+        elif isinstance(remove_buttons, list):
+            if not remove_buttons or any(
+                not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", item)
+                for item in remove_buttons
+            ):
+                return False
+            body["removeButtons"] = remove_buttons
+        elif remove_buttons not in (False, None):
+            return False
+        if not body:
+            return False
+        result = await self.request(
+            "PATCH",
+            f"/threads/{quote(room_id, safe='')}/messages/{quote(target_id, safe='')}",
+            json_body=body,
+        )
+        return bool(result.get("ok"))
+
+    async def delete_message(self, thread_id: str, message_id: str) -> bool:
+        """Delete only a message sent by this bot, as enforced by Anarchy."""
         room_id = str(thread_id or "").strip()
         target_id = str(message_id or "").strip()
         if not room_id or not target_id:
             return False
         result = await self.request(
-            "PATCH",
+            "DELETE",
             f"/threads/{quote(room_id, safe='')}/messages/{quote(target_id, safe='')}",
-            json_body={"removeButtons": True} if remove_buttons else {},
         )
+        if result.get("ok"):
+            archive = getattr(self, "room_archive", None)
+            writer = getattr(archive, "enqueue_deletion", None)
+            if callable(writer):
+                await writer(room_id, target_id, source_event_id=None)
         return bool(result.get("ok"))

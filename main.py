@@ -298,6 +298,17 @@ async def lifespan(_: FastAPI):
         # Resolve the bot ID before it joins any room; no chat command is required.
         identity = await platform.get_bot_identity()
         log_bot_identity(identity)
+        community_platform = getattr(bot, "voice_platform", None)
+        if community_platform is not None and community_platform is not platform:
+            community_identity = await community_platform.get_bot_identity()
+            if community_identity:
+                log.info(
+                    "Anarchy community API identity verified: kind=%s canModerate=%s canUseWallet=%s botId=%s",
+                    str(community_identity.get("kind") or "unknown"),
+                    bool(community_identity.get("canModerate")),
+                    bool(community_identity.get("canUseWallet")),
+                    str(community_identity.get("botId") or "unavailable"),
+                )
         yield
     finally:
         maintenance_task.cancel()

@@ -1021,3 +1021,73 @@ def test_send_message_audit_uses_the_configured_endpoint_template(monkeypatch, c
     ]
     assert len(records) == 1
     assert records[0]["endpoint_template"] == "/threads/{thread_id}/messages"
+
+
+
+def test_send_rich_message_sends_embed_with_stable_idempotency_key():
+    async def scenario():
+        sleeps = []
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+        monkeypatch = None
+        client = object.__new__(AnarchyClient)
+        client._message_send_lock = asyncio.Lock()
+        client._last_message_send_at = 0.0
+        client._message_min_interval = 0.0
+        client._message_thread_min_interval = 0.0
+        client._message_last_sent_by_thread = {}
+        client._message_backoff_until = 0.0
+        client._message_max_attempts = 5
+        client._message_rate_limit_attempts = 3
+        client._sent_message_ids = {}
+        client._sent_message_ttl = 604800
+        client._sent_message_limit = 500
+        calls = []
+        responses = [
+            {"ok": False, "status": 503, "error_code": "internal", "data": {}},
+            {"ok": True, "status": 200, "data": {"message": {"messageId": "90212"}}},
+        ]
+        async def request(method, path, *, json_body=None, idempotency_key=None):
+            calls.append((method, path, json_body, idempotency_key))
+            return responses.pop(0)
+        client.request = request
+        client._remember_sent_message = lambda *args: None
+        result = await client.send_rich_message(
+            "48213", content="Resultado", embed={"title": "Final"},
+            buttons=[{"id": "again", "label": "Otra"}],
+            idempotency_key="event-2027-002", return_message_id=True,
+        )
+        assert result == "90212"
+        assert len(calls) == 2
+        assert calls[0][1] == "/threads/48213/messages"
+        assert calls[0][2]["embed"]["title"] == "Final"
+        assert calls[0][3] == calls[1][3] == "event-2027-002"
+    asyncio.run(scenario())
+
+
+def test_edit_message_can_update_text_and_remove_buttons():
+    async def scenario():
+        client = object.__new__(AnarchyClient)
+        calls = []
+        async def request(method, path, *, json_body=None):
+            calls.append((method, path, json_body))
+            return {"ok": True, "status": 200, "data": {}}
+        client.request = request
+        assert await client.edit_message("48213", "90211", content="Cerrada", remove_buttons=True)
+        assert calls == [("PATCH", "/threads/48213/messages/90211", {
+            "content": "Cerrada", "removeButtons": True
+        })]
+    asyncio.run(scenario())
+
+
+def test_delete_message_uses_official_route():
+    async def scenario():
+        client = object.__new__(AnarchyClient)
+        calls = []
+        async def request(method, path, *, json_body=None):
+            calls.append((method, path))
+            return {"ok": True, "status": 200, "data": {}}
+        client.request = request
+        assert await client.delete_message("48213", "90211")
+        assert calls == [("DELETE", "/threads/48213/messages/90211")]
+    asyncio.run(scenario())

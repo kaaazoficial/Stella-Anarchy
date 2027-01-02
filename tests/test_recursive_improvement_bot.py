@@ -7,9 +7,27 @@ from stella.bot import StellaBot
 from stella.recursive_improvement import RecursiveImprovement
 
 
+class _JsonSafeSettings(dict):
+    @staticmethod
+    def _key(value):
+        return "\\x1f".join(str(part) for part in value) if isinstance(value, tuple) else str(value)
+
+    def __getitem__(self, key):
+        return super().__getitem__(self._key(key))
+
+    def __setitem__(self, key, value):
+        super().__setitem__(self._key(key), value)
+
+    def get(self, key, default=None):
+        return super().get(self._key(key), default)
+
+    def __contains__(self, key):
+        return super().__contains__(self._key(key))
+
+
 class FakeStore:
     def __init__(self):
-        self.values = {}
+        self.values = _JsonSafeSettings()
 
     def get_setting(self, room_id, key, default=""):
         return self.values.get((room_id, key), default)
