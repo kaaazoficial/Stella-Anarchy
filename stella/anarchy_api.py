@@ -1,20 +1,31 @@
-"""Permission-gated wrappers for Anarchy's official bot API additions."""
+"""Typed, permission-gated access to Anarchy's documented bot API."""
 from __future__ import annotations
+
 import re
 import uuid
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
+
+_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+_IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,64}$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 class AnarchyCommunityAPI:
-    """Safe wrappers for shared diagnostics and Community bot-only operations."""
+    """One adapter for Anarchy events, rich chat, profiles and Community-only APIs."""
+
     def __init__(self, client: Any) -> None:
         self.client = client
 
-    async def _gate(self, permission: str | None = None):
+    async def _identity(self) -> dict[str, Any]:
         identity = getattr(self.client, "identity", {})
-        if not isinstance(identity, dict) or not identity:
-            identity = await self.client.get_bot_identity() or {}
+        if isinstance(identity, dict) and identity:
+            return identity
+        loaded = await self.client.get_bot_identity()
+        return loaded if isinstance(loaded, dict) else {}
+
+    async def _gate(self, permission: str | None = None) -> dict[str, Any] | None:
+        identity = await self._identity()
         if str(identity.get("kind") or "").casefold() != "community":
             return {"ok": False, "status": 403, "data": {}, "error_code": "not_community_bot"}
         if permission and identity.get(permission) is not True:
@@ -22,96 +33,261 @@ class AnarchyCommunityAPI:
             return {"ok": False, "status": 403, "data": {}, "error_code": code}
         return None
 
-    async def _community(self, method, path, permission=None, body=None):
+    async def _community(
+        self,
+        method: str,
+        path: str,
+        *,
+        permission: str | None = None,
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         blocked = await self._gate(permission)
         if blocked:
             return blocked
         return await self.client.request(method, path, json_body=body)
 
-    async def webhook_failures(self, limit: int = 20):
-        return await self.client.request("GET", f"/webhook/failures?limit={max(1, min(50, int(limit)))}")
+    @staticmethod
+    def _invalid(code: str, status: int = 400) -> dict[str, Any]:
+        return {"ok": False, "status": status, "data": {}, "error_code": code}
 
-    async def test_event_delivery(self):
+    @staticmethod
+    def _image_hosted_by_anarchy(client: Any, image_url: Any) -> bool:
+        if not isinstance(image_url, str) or not image_url.startswith("https://"):
+            return False
+        try:
+            expected_host = urlsplit(str(getattr(client, "api_base", ""))).netloc.casefold()
+            parsed = urlsplit(image_url)
+            return bool(
+                expected_host
+                and parsed.scheme == "https"
+                and parsed.netloc.casefold() == expected_host
+                and parsed.path.startswith("/media/")
+            )
+        except (TypeError, ValueError):
+            return False
+
+    async def webhook_failures(self, limit: int = 20) -> dict[str, Any]:
+        safe_limit = max(1, min(50, int(limit)))
+        return await self.client.request("GET", f"/webhook/failures?limit={safe_limit}")
+
+    async def test_event_delivery(self) -> dict[str, Any]:
+        """Trigger Anarchy's harmless ping delivery test; it does not post to a chat."""
         return await self.client.request("POST", "/events/test")
 
-    async def update_profile(self, **fields):
-        allowed = {"name", "status", "commandPrefix", "bio", "backgroundColor", "accentColor", "coverAnimation", "cover", "gallery"}
-        if not fields or set(fields) - allowed:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_profile_fields"}
+    async def get_profile(self) -> dict[str, Any]:
+        """Return the cached startup identity unless a fresh API read is explicitly requested."""
+        identity = await self._identity()
+        if identity:
+            return {"ok": True, "status": 200, "data": {"bot": identity}}
+        return await self.client.request("GET", "/me")
+
+    async def update_profile(self, **fields: Any) -> dict[str, Any]:
+        allowed = {
+            "name", "status", "commandPrefix", "bio", "backgroundColor",
+            "accentColor", "coverAnimation", "cover", "gallery",
+        }
+        if set(fields) - allowed:
+            return self._invalid("invalid_profile_fields")
+        if not fields:
+            return self._invalid("empty_profile_update")
+        prefix = fields.get("commandPrefix")
+        if prefix is not None and (
+            not isinstance(prefix, str)
+            or not 1 <= len(prefix) <= 3
+            or any(char.isalnum() or char.isspace() or char == "/" for char in prefix)
+        ):
+            return self._invalid("invalid_prefix")
+        for key in ("backgroundColor", "accentColor"):
+            color = fields.get(key)
+            if color is not None and (
+                not isinstance(color, str)
+                or not (
+                    _HEX_COLOR_RE.fullmatch(color)
+                    or (key == "backgroundColor" and re.fullmatch(r"#[0-9A-Fa-f]{8}", color))
+                )
+            ):
+                return self._invalid("invalid_profile_color")
+        if "coverAnimation" in fields and fields["coverAnimation"] not in (None, "none", "slow", "blur", "slow,blur", "blur,slow"):
+            return self._invalid("invalid_cover_animation")
+        if "bio" in fields and fields["bio"] is not None and (
+            not isinstance(fields["bio"], str) or len(fields["bio"]) > 10000
+        ):
+            return self._invalid("invalid_bio")
         return await self.client.request("PATCH", "/me", json_body=fields)
 
-    async def upload_chat_image(self, image_bytes: bytes, content_type: str) -> dict[str, Any]:
-        """Upload image bytes to Anarchy; external image URLs are never fetched."""
-        if content_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
-            return {"ok": False, "status": 415, "data": {}, "error_code": "invalid_image_type"}
-        return await self.client.upload_bytes(
-            "/media", image_bytes, content_type, method="POST"
-        )
+    async def _upload_profile_image(
+        self, path: str, method: str, image_bytes: bytes, content_type: str
+    ) -> dict[str, Any]:
+        if content_type not in _IMAGE_TYPES:
+            return self._invalid("invalid_image_type", 415)
+        return await self.client.upload_bytes(path, image_bytes, content_type, method=method)
 
-    async def send_image(self, thread_id: str, image_bytes: bytes, content_type: str, *, reply_id: str | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
+    async def set_icon(self, image_bytes: bytes, content_type: str) -> dict[str, Any]:
+        return await self._upload_profile_image("/me/icon", "PUT", image_bytes, content_type)
+
+    async def set_cover(self, image_bytes: bytes, content_type: str) -> dict[str, Any]:
+        return await self._upload_profile_image("/me/cover", "PUT", image_bytes, content_type)
+
+    async def add_gallery_image(self, image_bytes: bytes, content_type: str) -> dict[str, Any]:
+        return await self._upload_profile_image("/me/gallery", "POST", image_bytes, content_type)
+
+    async def upload_chat_image(self, image_bytes: bytes, content_type: str) -> dict[str, Any]:
+        """Upload only image bytes to Anarchy; never fetch a user-supplied URL."""
+        if content_type not in _IMAGE_TYPES:
+            return self._invalid("invalid_image_type", 415)
+        return await self.client.upload_bytes("/media", image_bytes, content_type, method="POST")
+
+    async def send_image(
+        self,
+        thread_id: str,
+        image_bytes: bytes,
+        content_type: str,
+        *,
+        reply_id: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> bool | str:
+        room = str(thread_id or "").strip()
+        if not room or not isinstance(image_bytes, bytes) or not image_bytes or len(image_bytes) > 512 * 1024:
+            return self._invalid("invalid_image_size")
+        if reply_id is not None and not str(reply_id).strip().isdigit():
+            return self._invalid("invalid_reply_reference")
         uploaded = await self.upload_chat_image(image_bytes, content_type)
         if not uploaded.get("ok"):
             return uploaded
         media = uploaded.get("data", {}).get("media", {})
         image_url = media.get("url") if isinstance(media, dict) else None
-        if not isinstance(image_url, str) or not image_url.startswith("https://"):
-            return {"ok": False, "status": 502, "data": {}, "error_code": "invalid_media_response"}
-        body: dict[str, Any] = {"image": image_url}
-        if reply_id:
-            reference = str(reply_id).strip()
-            if not reference.isdigit():
-                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_reply_reference"}
-            body["replyMessageId"] = reference
-        room = quote(str(thread_id or "").strip(), safe="")
-        if not room:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_thread_id"}
-        key = str(idempotency_key or uuid.uuid4().hex)
-        return await self.client.request(
-            "POST", f"/threads/{room}/messages", json_body=body, idempotency_key=key
+        if not self._image_hosted_by_anarchy(self.client, image_url):
+            return self._invalid("invalid_media_response", 502)
+        sender = getattr(self.client, "send_rich_message", None)
+        if not callable(sender):
+            return self._invalid("rich_message_sender_unavailable", 503)
+        return await sender(
+            room,
+            image=image_url,
+            reply_id=reply_id,
+            idempotency_key=idempotency_key or uuid.uuid4().hex,
         )
 
-    async def send_embed(self, thread_id: str, embed: dict[str, Any], *, content: str | None = None, buttons: list[dict[str, str]] | None = None, reply_id: str | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
-        """Send an official Anarchy embed with optional text, buttons and quote."""
-        if not isinstance(embed, dict) or not embed or not any(
-            embed.get(key) for key in ("title", "description", "fields", "image")
-        ):
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_embed"}
+    @staticmethod
+    def _validate_embed(embed: Any) -> bool:
+        if not isinstance(embed, dict) or not embed or set(embed) - {
+            "title", "description", "url", "color", "author", "footer", "fields", "image",
+        }:
+            return False
+        if not any(embed.get(key) for key in ("title", "description", "fields", "image")):
+            return False
         if len(str(embed.get("title") or "")) > 256 or len(str(embed.get("description") or "")) > 2000:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_embed"}
+            return False
+        if embed.get("url") is not None:
+            url = embed["url"]
+            if not isinstance(url, str) or len(url) > 512 or not url.startswith("https://"):
+                return False
+        if embed.get("color") is not None and (
+            not isinstance(embed["color"], str) or not _HEX_COLOR_RE.fullmatch(embed["color"])
+        ):
+            return False
+        author = embed.get("author")
+        if author is not None and (
+            not isinstance(author, dict)
+            or set(author) - {"name"}
+            or not isinstance(author.get("name"), str)
+            or not 1 <= len(author["name"]) <= 100
+        ):
+            return False
+        footer = embed.get("footer")
+        if footer is not None and (
+            not isinstance(footer, dict)
+            or set(footer) - {"text"}
+            or not isinstance(footer.get("text"), str)
+            or not 1 <= len(footer["text"]) <= 200
+        ):
+            return False
         fields = embed.get("fields", [])
         if not isinstance(fields, list) or len(fields) > 10:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_embed"}
-        if content is not None and (not isinstance(content, str) or len(content) > 2000):
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_content"}
-        body: dict[str, Any] = {"embed": embed}
-        if content:
-            body["content"] = content
-        if buttons is not None:
-            if len(buttons) > 5 or any(
+            return False
+        for item in fields:
+            if (
                 not isinstance(item, dict)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", str(item.get("id") or ""))
-                or not 1 <= len(str(item.get("label") or "")) <= 40
-                for item in buttons
+                or set(item) - {"name", "value", "inline"}
+                or not isinstance(item.get("name"), str)
+                or not 1 <= len(item["name"]) <= 100
+                or not isinstance(item.get("value"), str)
+                or not 1 <= len(item["value"]) <= 500
+                or ("inline" in item and not isinstance(item["inline"], bool))
             ):
-                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_buttons"}
-            body["buttons"] = buttons
-        if reply_id:
-            reference = str(reply_id).strip()
-            if not reference.isdigit():
-                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_reply_reference"}
-            body["replyMessageId"] = reference
-        room = quote(str(thread_id or "").strip(), safe="")
-        if not room:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_thread_id"}
-        key = str(idempotency_key or uuid.uuid4().hex)
-        return await self.client.request(
-            "POST", f"/threads/{room}/messages", json_body=body, idempotency_key=key
+                return False
+        return True
+
+    async def send_embed(
+        self,
+        thread_id: str,
+        embed: dict[str, Any],
+        *,
+        content: str | None = None,
+        buttons: list[dict[str, str]] | None = None,
+        reply_id: str | None = None,
+        image_bytes: bytes | None = None,
+        image_content_type: str | None = None,
+        idempotency_key: str | None = None,
+        return_message_id: bool = False,
+    ) -> bool | str | dict[str, Any]:
+        room = str(thread_id or "").strip()
+        if not room or not self._validate_embed(embed):
+            return self._invalid("invalid_embed")
+        if content is not None and (not isinstance(content, str) or len(content) > 2000):
+            return self._invalid("invalid_content")
+        if reply_id is not None and not str(reply_id).strip().isdigit():
+            return self._invalid("invalid_reply_reference")
+        rendered = dict(embed)
+        if image_bytes is not None:
+            if not image_content_type:
+                return self._invalid("invalid_image_type", 415)
+            uploaded = await self.upload_chat_image(image_bytes, image_content_type)
+            if not uploaded.get("ok"):
+                return uploaded
+            media = uploaded.get("data", {}).get("media", {})
+            image_url = media.get("url") if isinstance(media, dict) else None
+            if not self._image_hosted_by_anarchy(self.client, image_url):
+                return self._invalid("invalid_media_response", 502)
+            rendered["image"] = image_url
+        if rendered.get("image") is not None and not self._image_hosted_by_anarchy(
+            self.client, rendered["image"]
+        ):
+            return self._invalid("invalid_embed_image", 400)
+        sender = getattr(self.client, "send_rich_message", None)
+        if not callable(sender):
+            return self._invalid("rich_message_sender_unavailable", 503)
+        return await sender(
+            room,
+            content=content,
+            embed=rendered,
+            buttons=buttons,
+            reply_id=reply_id,
+            idempotency_key=idempotency_key or uuid.uuid4().hex,
+            return_message_id=return_message_id,
         )
 
-    async def wallet(self):
-        return await self._community("GET", "/community/wallet", "canUseWallet")
+    async def edit_own_message(
+        self,
+        thread_id: str,
+        message_id: str,
+        *,
+        content: str | None = None,
+        remove_buttons: bool | list[str] = True,
+    ) -> bool:
+        return await self.client.edit_message(
+            thread_id, message_id, content=content, remove_buttons=remove_buttons
+        )
 
-    async def wallet_log(self, *, cursor=None, limit=20, include_all=False):
+    async def delete_own_message(self, thread_id: str, message_id: str) -> bool:
+        return await self.client.delete_message(thread_id, message_id)
+
+    async def wallet(self) -> dict[str, Any]:
+        return await self._community("GET", "/community/wallet", permission="canUseWallet")
+
+    async def wallet_log(
+        self, *, cursor: str | None = None, limit: int = 20, include_all: bool = False
+    ) -> dict[str, Any]:
         blocked = await self._gate("canUseWallet")
         if blocked:
             return blocked
@@ -122,98 +298,188 @@ class AnarchyCommunityAPI:
             params["all"] = "1"
         return await self.client.request("GET", "/community/wallet/log?" + urlencode(params))
 
-    async def wallet_recipient(self, uid):
-        uid = str(uid or "").strip()
-        if not uid:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_uid"}
-        return await self._community("GET", f"/community/wallet/recipient/{quote(uid, safe='')}", "canUseWallet")
+    async def wallet_recipient(self, uid: str) -> dict[str, Any]:
+        target = str(uid or "").strip()
+        if not target:
+            return self._invalid("invalid_uid")
+        return await self._community(
+            "GET", f"/community/wallet/recipient/{quote(target, safe='')}",
+            permission="canUseWallet",
+        )
 
-    async def grant_coins(self, recipient_uid, amount, reason, request_id):
-        uid, why, request = str(recipient_uid or "").strip(), " ".join(str(reason or "").split()), str(request_id or "").strip()
-        if not uid or isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0 or not 1 <= len(why) <= 500 or not re.fullmatch(r"[A-Za-z0-9_.:-]{8,64}", request):
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_wallet_grant"}
-        body = {"recipientUid": uid, "amount": amount, "reason": why, "requestId": request}
-        return await self._community("POST", "/community/wallet/grant", "canUseWallet", body)
+    async def grant_coins(
+        self, recipient_uid: str, amount: int, reason: str, request_id: str
+    ) -> dict[str, Any]:
+        uid = str(recipient_uid or "").strip()
+        why = " ".join(str(reason or "").split())
+        request = str(request_id or "").strip()
+        if (
+            not uid or isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0
+            or not 1 <= len(why) <= 140 or not _IDEMPOTENCY_RE.fullmatch(request)
+        ):
+            return self._invalid("invalid_wallet_grant")
+        return await self._community(
+            "POST", "/community/wallet/grant", permission="canUseWallet",
+            body={"recipientUid": uid, "amount": amount, "reason": why, "requestId": request},
+        )
 
-    async def gift(self, recipient_uid, expected_price, request_id, *, product_id=None, object_id=None, object_type=None, reason=""):
-        uid, request = str(recipient_uid or "").strip(), str(request_id or "").strip()
-        product, item = product_id is not None, object_id is not None and object_type is not None
-        if not uid or product == item or isinstance(expected_price, bool) or not isinstance(expected_price, int) or expected_price < 0 or not re.fullmatch(r"[A-Za-z0-9_.:-]{8,64}", request):
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_wallet_gift"}
-        body = {"recipientUid": uid, "expectedPrice": expected_price, "requestId": request}
-        if product:
+    async def gift(
+        self,
+        recipient_uid: str,
+        expected_price: int,
+        request_id: str,
+        *,
+        product_id: str | int | None = None,
+        object_id: str | int | None = None,
+        object_type: str | int | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        uid = str(recipient_uid or "").strip()
+        request = str(request_id or "").strip()
+        has_product = product_id is not None
+        has_item = object_id is not None and object_type is not None
+        why = " ".join(str(reason or "").split())
+        if (
+            not uid or has_product == has_item
+            or isinstance(expected_price, bool) or not isinstance(expected_price, int)
+            or expected_price < 0 or not _IDEMPOTENCY_RE.fullmatch(request)
+            or len(why) > 140
+        ):
+            return self._invalid("invalid_wallet_gift")
+        body: dict[str, Any] = {
+            "recipientUid": uid, "expectedPrice": expected_price, "requestId": request,
+        }
+        if has_product:
             body["productId"] = product_id
         else:
             body.update({"objectId": object_id, "objectType": object_type})
-        if reason.strip():
-            body["reason"] = " ".join(reason.split())[:500]
-        return await self._community("POST", "/community/wallet/gift", "canUseWallet", body)
+        if why:
+            body["reason"] = why
+        return await self._community(
+            "POST", "/community/wallet/gift", permission="canUseWallet", body=body,
+        )
 
-    async def member_moderation(self, uid):
-        uid = str(uid or "").strip()
-        if not uid:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_uid"}
-        return await self._community("GET", f"/community/members/{quote(uid, safe='')}/moderation", "canModerate")
+    async def member_moderation(self, uid: str) -> dict[str, Any]:
+        target = str(uid or "").strip()
+        if not target:
+            return self._invalid("invalid_uid")
+        return await self._community(
+            "GET", f"/community/members/{quote(target, safe='')}/moderation",
+            permission="canModerate",
+        )
 
-    async def moderate(self, action, uid, *, reason="", duration_seconds=None, thread_id="", message_id="", comment_id=""):
-        uid, action = str(uid or "").strip(), str(action or "").strip().casefold()
-        if not uid:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_uid"}
-        if action in {"warn", "silence", "unsilence", "kick", "ban", "unban"}:
-            body = {"uid": uid}
+    async def moderate(
+        self,
+        action: str,
+        uid: str = "",
+        *,
+        reason: str = "",
+        duration_seconds: int | None = None,
+        thread_id: str = "",
+        message_id: str = "",
+        comment_id: str = "",
+    ) -> dict[str, Any]:
+        action = str(action or "").strip().casefold()
+        target = str(uid or "").strip()
+        why = " ".join(str(reason or "").split())
+        if action in {"delete_message", "delete_wall_comment"}:
+            if not 1 <= len(why) <= 500:
+                return self._invalid("invalid_moderation_reason")
+            if action == "delete_message":
+                room = str(thread_id or "").strip()
+                message = str(message_id or "").strip()
+                if not room or not message:
+                    return self._invalid("invalid_message_reference")
+                path = "/community/moderation/delete-message"
+                body = {"threadId": room, "messageId": message, "reason": why}
+            else:
+                comment = str(comment_id or "").strip()
+                if not comment:
+                    return self._invalid("invalid_comment_id")
+                path = "/community/moderation/delete-wall-comment"
+                body = {"commentId": comment, "reason": why}
+        else:
+            if not target:
+                return self._invalid("invalid_uid")
+            routes = {"warn", "silence", "unsilence", "kick", "ban", "unban"}
+            if action not in routes:
+                return self._invalid("unsupported_moderation_action")
+            body = {"uid": target}
             if action in {"warn", "silence", "kick", "ban"}:
-                why = " ".join(str(reason or "").split())
                 if not 1 <= len(why) <= 500:
-                    return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_moderation_reason"}
+                    return self._invalid("invalid_moderation_reason")
                 body["reason"] = why
             if action == "silence":
-                if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int) or not 60 <= duration_seconds <= 30 * 86400:
-                    return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_moderation_duration"}
+                if (
+                    isinstance(duration_seconds, bool)
+                    or not isinstance(duration_seconds, int)
+                    or not 60 <= duration_seconds <= 30 * 86400
+                ):
+                    return self._invalid("invalid_moderation_duration")
                 body["durationSeconds"] = duration_seconds
             path = "/community/moderation/" + action
-        elif action == "delete_message":
-            why, room, message = " ".join(str(reason or "").split()), str(thread_id or "").strip(), str(message_id or "").strip()
-            if not 1 <= len(why) <= 500 or not room or not message:
-                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_moderation_request"}
-            path, body = "/community/moderation/delete-message", {"threadId": room, "messageId": message, "reason": why}
-        elif action == "delete_wall_comment":
-            why, comment = " ".join(str(reason or "").split()), str(comment_id or "").strip()
-            if not 1 <= len(why) <= 500 or not comment:
-                return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_moderation_request"}
-            path, body = "/community/moderation/delete-wall-comment", {"commentId": comment, "reason": why}
-        else:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "unsupported_moderation_action"}
-        return await self._community("POST", path, "canModerate", body)
+        return await self._community(
+            "POST", path, permission="canModerate", body=body,
+        )
 
-    async def wall(self, uid, *, limit=25, cursor=None):
-        uid = str(uid or "").strip()
-        if not uid:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_uid"}
+    async def wall(
+        self, uid: str, *, limit: int = 25, cursor: str | None = None
+    ) -> dict[str, Any]:
+        target = str(uid or "").strip()
+        if not target:
+            return self._invalid("invalid_uid")
         params = {"limit": str(max(1, min(50, int(limit))))}
         if cursor:
             params["cursor"] = str(cursor)[:200]
-        return await self._community("GET", f"/community/members/{quote(uid, safe='')}/wall?{urlencode(params)}")
+        return await self._community(
+            "GET", f"/community/members/{quote(target, safe='')}/wall?{urlencode(params)}"
+        )
 
-    async def wall_replies(self, comment_id, *, limit=25, cursor=None):
+    async def wall_replies(
+        self, comment_id: str, *, limit: int = 25, cursor: str | None = None
+    ) -> dict[str, Any]:
         comment = str(comment_id or "").strip()
         if not comment:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_comment_id"}
+            return self._invalid("invalid_comment_id")
         params = {"limit": str(max(1, min(50, int(limit))))}
         if cursor:
             params["cursor"] = str(cursor)[:200]
-        return await self._community("GET", f"/community/wall-comments/{quote(comment, safe='')}/replies?{urlencode(params)}")
+        return await self._community(
+            "GET", f"/community/wall-comments/{quote(comment, safe='')}/replies?{urlencode(params)}"
+        )
 
-    async def comment_wall(self, uid, content, *, reply_to=None):
-        uid, content = str(uid or "").strip(), str(content or "")
-        if not uid or not 1 <= len(content) <= 2000:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_wall_comment"}
-        body = {"content": content}
+    async def comment_wall(
+        self, uid: str, content: str, *, reply_to: str | None = None
+    ) -> dict[str, Any]:
+        target, text = str(uid or "").strip(), str(content or "")
+        if not target or not 1 <= len(text) <= 2000:
+            return self._invalid("invalid_wall_comment")
+        body: dict[str, Any] = {"content": text}
         if reply_to:
             body["replyTo"] = str(reply_to).strip()
-        return await self._community("POST", f"/community/members/{quote(uid, safe='')}/wall", body=body)
+        return await self._community(
+            "POST", f"/community/members/{quote(target, safe='')}/wall", body=body
+        )
 
-    async def delete_own_wall_comment(self, comment_id):
+    async def delete_own_wall_comment(self, comment_id: str) -> dict[str, Any]:
         comment = str(comment_id or "").strip()
         if not comment:
-            return {"ok": False, "status": 400, "data": {}, "error_code": "invalid_comment_id"}
-        return await self._community("DELETE", f"/community/wall-comments/{quote(comment, safe='')}")
+            return self._invalid("invalid_comment_id")
+        return await self._community(
+            "DELETE", f"/community/wall-comments/{quote(comment, safe='')}"
+        )
+
+    async def live_rooms(self) -> dict[str, Any]:
+        return await self._community("GET", "/live-rooms")
+
+    async def join_live_room(self, thread_id: str) -> dict[str, Any]:
+        room = str(thread_id or "").strip()
+        if not room:
+            return self._invalid("invalid_thread_id")
+        return await self._community("POST", f"/live-rooms/{quote(room, safe='')}/join")
+
+    async def leave_live_room(self, thread_id: str) -> dict[str, Any]:
+        room = str(thread_id or "").strip()
+        if not room:
+            return self._invalid("invalid_thread_id")
+        return await self._community("POST", f"/live-rooms/{quote(room, safe='')}/leave")
