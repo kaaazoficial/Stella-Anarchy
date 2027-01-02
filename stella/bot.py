@@ -28,6 +28,7 @@ from stella.config import Settings, _uid_set
 from stella.language import split_arguments
 from stella.moderation import inspect_links, sanitize_reason
 from stella.platform import AnarchyClient
+from stella.grpc_client import GrpcAnarchyClient
 from stella.anarchy_api import AnarchyCommunityAPI
 from stella.reaction_media import fetch_action_gif
 from stella.media_search import fetch_open_media
@@ -708,7 +709,14 @@ class StellaBot:
         self._room_chat_silence_cache: OrderedDict[str, tuple[float, bool]] = OrderedDict()
         community_token = settings.community_bot_token or settings.bot_token
         self.voice_platform = (
-            AnarchyClient(settings.api_base, community_token)
+            (
+                GrpcAnarchyClient(
+                    settings.api_base, community_token,
+                    grpc_target=settings.grpc_target,
+                )
+                if settings.anarchy_transport == "grpc"
+                else AnarchyClient(settings.api_base, community_token)
+            )
             if community_token and community_token != settings.bot_token
             else platform
         )
