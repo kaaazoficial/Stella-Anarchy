@@ -140,17 +140,24 @@ def test_profile_helpers_and_webhook_diagnostics_are_exposed():
     asyncio.run(scenario())
 
 
-def test_live_room_routes_are_community_only():
+def test_live_room_routes_follow_current_api_for_both_bot_kinds():
     async def scenario():
         client = FakeClient({"kind": "developer"})
         api = AnarchyCommunityAPI(client)
         result = await api.live_rooms()
-        assert result["error_code"] == "not_community_bot"
-        assert client.calls == []
-        client.identity["kind"] = "community"
+        assert result["ok"]
+        assert client.calls[-1][0:2] == ("GET", "/live-rooms")
         result = await api.join_live_room("48213")
         assert result["ok"]
-        assert client.calls[-1][1] == "/live-rooms/48213/join"
+        assert client.calls[-1][0:2] == ("POST", "/live-rooms/48213/join")
+        result = await api.leave_live_room("48213")
+        assert result["ok"]
+        assert client.calls[-1][0:2] == ("POST", "/live-rooms/48213/leave")
+
+        client.identity["kind"] = "community"
+        result = await api.live_rooms()
+        assert result["ok"]
+        assert client.calls[-1][0:2] == ("GET", "/live-rooms")
     asyncio.run(scenario())
 
 
