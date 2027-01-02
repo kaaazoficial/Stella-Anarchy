@@ -55,11 +55,13 @@ def _metadata_text(metadata: Any) -> str:
         return ""
     plain = re.sub(r"<[^>]*>", " ", metadata)
     plain = html.unescape(plain)
-    plain = re.sub(r"[\x00-\x1f\x7f]", " ", plain)
-    # Metadata is external input: keep it from injecting formatting or mentions.
-    plain = re.sub(r"[@*_\x60~\[\]{}|]", "", plain)
     return " ".join(plain.split())[:300]
 
+
+def _safe_artist_text(metadata: Any) -> str:
+    plain = _metadata_text(metadata)
+    plain = re.sub(r"[\x00-\x1f\x7f]", " ", plain)
+    return re.sub(r"[@*_\x60~\[\]{}|]", "", plain)[:200]
 
 def _metadata_url(metadata: Any) -> str:
     if isinstance(metadata, dict):
@@ -202,8 +204,8 @@ async def fetch_action_gif(action: str) -> dict[str, Any] | None:
                 license_name, license_url = license_info
                 extmetadata = info.get("extmetadata") or {}
                 artist = (
-                    _metadata_text(extmetadata.get("Artist"))
-                    or _metadata_text(extmetadata.get("Credit"))
+                    _safe_artist_text(extmetadata.get("Artist"))
+                    or _safe_artist_text(extmetadata.get("Credit"))
                 )
                 if not artist:
                     continue
