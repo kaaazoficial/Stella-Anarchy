@@ -40,6 +40,10 @@ def test_action_gif_uses_the_shared_commons_search(monkeypatch):
         calls.append((query, kind))
         return expected
 
+    async def no_gifukai(_action):
+        return None
+
+    monkeypatch.setattr("stella.reaction_media._fetch_gifukai_action_gif", no_gifukai)
     monkeypatch.setattr("stella.reaction_media.fetch_open_media", fake_fetch)
 
     result = asyncio.run(fetch_action_gif("abrazo"))
@@ -130,3 +134,76 @@ def test_social_action_falls_back_to_text_when_native_upload_fails(monkeypatch):
 
     assert len(sent) == 1
     assert "Ana abraza a @Luis." in sent[0][1]
+
+
+
+def test_gifukai_is_preferred_for_anime_interactions(monkeypatch):
+    from stella import reaction_media
+
+    expected = {
+        "bytes": b"GIF89a-animated",
+        "content_type": "image/gif",
+        "provider": "Gifukai",
+        "anime": "Kobayashi-san Chi no Maid Dragon",
+        "attribution": "Anime: Kobayashi-san Chi no Maid Dragon · GIF: Gifukai",
+    }
+    calls = []
+
+    async def fake_gifukai(action):
+        calls.append(("gifukai", action))
+        return expected
+
+    async def forbidden_commons(*_args, **_kwargs):
+        calls.append(("commons", None))
+        return None
+
+    monkeypatch.setattr(reaction_media, "_fetch_gifukai_action_gif", fake_gifukai)
+    monkeypatch.setattr(reaction_media, "fetch_open_media", forbidden_commons)
+
+    result = asyncio.run(reaction_media.fetch_action_gif("abrazo"))
+
+    assert result["provider"] == "Gifukai"
+    assert result["anime"] == expected["anime"]
+    assert result["category"] == "hug"
+    assert calls == [("gifukai", "abrazo")]
+
+
+def test_action_gif_falls_back_to_commons_when_gifukai_has_no_eligible_file(monkeypatch):
+    from stella import reaction_media
+
+    calls = []
+
+    async def no_gifukai(action):
+        calls.append(("gifukai", action))
+        return None
+
+    async def commons(query, *, kind):
+        calls.append(("commons", query, kind))
+        return {"bytes": b"GIF89a-licensed", "content_type": "image/gif", "provider": "Wikimedia Commons"}
+
+    monkeypatch.setattr(reaction_media, "_fetch_gifukai_action_gif", no_gifukai)
+    monkeypatch.setattr(reaction_media, "fetch_open_media", commons)
+
+    result = asyncio.run(reaction_media.fetch_action_gif("abrazo"))
+
+    assert result["provider"] == "Wikimedia Commons"
+    assert calls == [("gifukai", "abrazo"), ("commons", "hug", "gif")]
+
+
+def test_gifukai_cdn_url_validation_rejects_external_and_lookalike_hosts():
+    from stella.reaction_media import _safe_gifukai_url
+
+    assert _safe_gifukai_url("https://cdn.gifukai.com/hug/abc.gif")
+    assert _safe_gifukai_url("https://cdn.gifukai.com/hug/abc.gif?x=1") is None
+    assert _safe_gifukai_url("https://cdn.gifukai.com.evil.test/hug/abc.gif") is None
+    assert _safe_gifukai_url("http://cdn.gifukai.com/hug/abc.gif") is None
+    assert _safe_gifukai_url("https://example.com/hug/abc.gif") is None
+
+
+def test_gifukai_action_aliases_cover_common_social_actions():
+    from stella.reaction_media import _GIFUKAI_ACTIONS
+
+    assert _GIFUKAI_ACTIONS["hug"] == "hug"
+    assert _GIFUKAI_ACTIONS["kiss"] == "kiss"
+    assert _GIFUKAI_ACTIONS["petting"] == "pat"
+    assert _GIFUKAI_ACTIONS["high five"] == "high-five"
