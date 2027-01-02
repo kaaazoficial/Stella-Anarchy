@@ -407,9 +407,26 @@ class GrpcAnarchyClient(AnarchyClient):
         request_class = message_factory.GetMessageClass(descriptor.input_type)
         request = request_class()
         available = {field.name: field for field in descriptor.input_type.fields}
+        aliases = {
+            "uid": ("uid", "target_uid", "member_uid", "recipient_uid", "user_uid"),
+            "action": ("action", "moderation_action"),
+            "thread_id": ("thread_id", "room_id"),
+            "message_id": ("message_id",),
+            "comment_id": ("comment_id",),
+            "reply_message_id": ("reply_message_id", "reply_to_message_id", "reply_id"),
+            "request_id": ("request_id", "idempotency_key"),
+        }
         normalized: dict[str, Any] = {}
         for key, value in payload.items():
             name = _snake(str(key))
+            if name not in available:
+                name = next(
+                    (
+                        alias for alias in aliases.get(name, ())
+                        if alias in available
+                    ),
+                    name,
+                )
             if name in available:
                 field = available[name]
                 if field.enum_type is not None and not isinstance(value, (int, float)):
@@ -496,13 +513,27 @@ class GrpcAnarchyClient(AnarchyClient):
             )
         rpc_name, payload = route
         try:
-            return await self._invoke_rpc(rpc_name, payload)
+            result = await self._invoke_rpc(rpc_name, payload)
+            if not result.get("ok") and result.get("status") == 501:
+                # UNIMPLEMENTED is an explicit server rejection, not an
+                # ambiguous write. This RPC has no handler, so REST is safe.
+                self._grpc_disabled = True
+                self.grpc_status = "rest_fallback:unimplemented"
+                log.warning("Anarchy does not implement gRPC %s; using REST from now on.", rpc_name)
+                return await super().request(
+                    method, path, json_body=json_body, idempotency_key=idempotency_key
+                )
+            if not result.get("ok") and result.get("status") == 503:
+                # Do not replay this operation: UNAVAILABLE can be ambiguous.
+                # Future operations use REST, so the bot recovers without duplicates.
+                self._grpc_disabled = True
+                self.grpc_status = "rest_fallback:rpc_unavailable"
+            return result
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Initialization/reflection failure happens before an RPC is sent,
-            # so REST fallback is safe. Do not replay a write after an ambiguous
-            # transport failure once an RPC may already have reached Anarchy.
+            # Initialization/reflection and local encoding failures are detected
+            # before the RPC is sent, so REST fallback is safe here.
             if not self.grpc_ready:
                 log.warning("Anarchy gRPC unavailable; falling back to REST for %s.", rpc_name)
                 self._grpc_disabled = True
@@ -510,7 +541,10 @@ class GrpcAnarchyClient(AnarchyClient):
                 return await super().request(
                     method, path, json_body=json_body, idempotency_key=idempotency_key
                 )
-            log.exception("Anarchy gRPC request failed before a response (%s).", rpc_name)
+            # Once a write may have reached Anarchy, never replay it automatically.
+            self._grpc_disabled = True
+            self.grpc_status = f"rest_fallback:rpc_error_{type(exc).__name__}"
+            log.exception("Anarchy gRPC request failed; subsequent requests will use REST (%s).", rpc_name)
             return {"ok": False, "status": 503, "data": {}, "error_code": "grpc_transport_error"}
 
     async def get_bot_identity(self) -> dict[str, Any] | None:
