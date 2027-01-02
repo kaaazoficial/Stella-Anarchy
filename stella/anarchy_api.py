@@ -1,4 +1,4 @@
-"""Typed, permission-gated access to Anarchy's documented bot API."""
+"""Typed access to Anarchy APIs; the platform enforces moderation authorization."""
 from __future__ import annotations
 
 import re
@@ -28,9 +28,11 @@ class AnarchyCommunityAPI:
         identity = await self._identity()
         if str(identity.get("kind") or "").casefold() != "community":
             return {"ok": False, "status": 403, "data": {}, "error_code": "not_community_bot"}
-        if permission and identity.get(permission) is not True:
-            code = "wallet_not_allowed" if permission == "canUseWallet" else "moderation_not_allowed"
-            return {"ok": False, "status": 403, "data": {}, "error_code": code}
+        # Wallet access is exposed as a specific capability in GET /me.
+        # Moderation is not an ACM toggle/capability field: the official
+        # moderation endpoints enforce whether this Community bot may act.
+        if permission == "canUseWallet" and identity.get(permission) is not True:
+            return {"ok": False, "status": 403, "data": {}, "error_code": "wallet_not_allowed"}
         return None
 
     async def _community(
@@ -362,7 +364,6 @@ class AnarchyCommunityAPI:
             return self._invalid("invalid_uid")
         return await self._community(
             "GET", f"/community/members/{quote(target, safe='')}/moderation",
-            permission="canModerate",
         )
 
     async def moderate(
@@ -415,9 +416,9 @@ class AnarchyCommunityAPI:
                     return self._invalid("invalid_moderation_duration")
                 body["durationSeconds"] = duration_seconds
             path = "/community/moderation/" + action
-        return await self._community(
-            "POST", path, permission="canModerate", body=body,
-        )
+        # Do not pre-check a non-existent `canModerate` ACM toggle or
+        # assume GET /me exposes it. Anarchy is authoritative for each action.
+        return await self._community("POST", path, body=body)
 
     async def wall(
         self, uid: str, *, limit: int = 25, cursor: str | None = None
