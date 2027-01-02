@@ -253,3 +253,108 @@ def test_search_terms_remove_command_prefixes_and_expand_common_actions():
     assert media_search._search_terms("gifs de baile") == ["baile", "dance", "dancing"]
     assert media_search._search_terms("imagen de gatos") == ["gatos", "cats", "cat"]
     assert media_search._search_terms("perro feliz") == ["perro feliz", "dog happy", "puppy happy"]
+
+
+def test_image_search_uses_openverse_when_commons_has_no_match(monkeypatch):
+    image_bytes = _image_bytes("PNG")
+    identifier = "4bc43a04-ef46-4544-a0c1-63c63f56e276"
+    payload = {
+        "results": [{
+            "id": identifier,
+            "title": "Dog picture",
+            "creator": "Test Artist",
+            "license": "cc0",
+            "license_version": "1.0",
+            "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+            "foreign_landing_url": "https://stocksnap.io/photo/example",
+            "mature": False,
+        }]
+    }
+
+    class OpenverseClient:
+        def __init__(self):
+            self.searches = []
+            self.downloads = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, url, *, params):
+            self.searches.append((url, params))
+            if url == media_search.COMMONS_API:
+                return _SearchResponse({"query": {"pages": []}})
+            assert url == media_search.OPENVERSE_API
+            return _SearchResponse(payload)
+
+        def stream(self, method, url, *, headers):
+            self.downloads.append((method, url, headers))
+            return _StreamResponse(image_bytes, "image/png")
+
+    client = OpenverseClient()
+    monkeypatch.setattr(media_search.httpx, "AsyncClient", lambda **_kwargs: client)
+
+    result = asyncio.run(media_search.fetch_open_media("perro", kind="image"))
+
+    assert result is not None
+    assert result["provider"] == "Openverse"
+    assert result["bytes"] == image_bytes
+    assert result["content_type"] == "image/png"
+    assert result["license"] == "CC0 1.0"
+    assert "Catálogo Openverse" in result["attribution"]
+    assert "no afiliado ni avalado" in result["attribution"]
+    assert "stocksnap.io/photo/example" in result["source_url"]
+    openverse_search = next(call for call in client.searches if call[0] == media_search.OPENVERSE_API)
+    assert openverse_search[1]["license"] == "cc0,pdm,by,by-sa"
+    assert openverse_search[1]["page_size"] == 10
+    assert client.downloads == [(
+        "GET",
+        f"https://api.openverse.org/v1/images/{identifier}/thumb/",
+        {"Accept": "image/jpeg, image/png, image/webp"},
+    )]
+
+
+def test_openverse_fallback_rejects_non_commercial_and_uncredited_licenses(monkeypatch):
+    payload = {
+        "results": [
+            {
+                "id": "4bc43a04-ef46-4544-a0c1-63c63f56e276",
+                "title": "Non-commercial",
+                "creator": "Artist",
+                "license": "by-nc",
+                "license_version": "4.0",
+                "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+                "foreign_landing_url": "https://example.org/noncommercial",
+            },
+            {
+                "id": "4bc43a04-ef46-4544-a0c1-63c63f56e277",
+                "title": "No attribution",
+                "creator": "",
+                "license": "by",
+                "license_version": "4.0",
+                "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                "foreign_landing_url": "https://example.org/uncredited",
+            },
+        ]
+    }
+
+    class OpenverseClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, url, *, params):
+            if url == media_search.COMMONS_API:
+                return _SearchResponse({"query": {"pages": []}})
+            return _SearchResponse(payload)
+
+        def stream(self, *_args, **_kwargs):
+            raise AssertionError("Unlicensed or uncredited results must not be downloaded")
+
+    monkeypatch.setattr(media_search.httpx, "AsyncClient", lambda **_kwargs: OpenverseClient())
+
+    assert asyncio.run(media_search.fetch_open_media("portrait", kind="image")) is None
